@@ -1,0 +1,19 @@
+#include "guomi_gpu/backend.h"
+#include "guomi_gpu/sm9.h"
+#include <cstdio>
+
+int main() {
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    printf("===========================================================================\n");
+    printf("guomi-gpu SM9 Benchmark | GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB, PersistL2=%.1f MB)\n",
+           dev.name.c_str(), dev.compute_major, dev.compute_minor, dev.sm_count,
+           dev.l2_cache_bytes / 1048576.0, dev.persisting_l2_max_bytes / 1048576.0);
+    printf("===========================================================================\n");
+
+    if (!guomi::sm9::verify_sm9_standard_vectors(true)) {
+        fprintf(stderr, "ERROR: SM9 GM/T 0044-2016 standard verification FAILED!\n");
+        return 1;
+    }
+    guomi::sm9::run_sm9_full_benchmark(10);
+    return 0;
+}

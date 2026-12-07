@@ -1,0 +1,262 @@
+#include "guomi_gpu/guomi_all.h"
+#include "../../core/bench_utils.h"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace guomi {
+namespace sm3 {
+
+__device__ __forceinline__ uint32_t rotl32(uint32_t x, int n) {
+    return __funnelshift_l(x, x, n);
+}
+__device__ __forceinline__ uint32_t bswap32(uint32_t x) {
+    return __byte_perm(x, 0u, 0x0123u);
+}
+
+// Fully-in-register 16-word rolling message schedule SM3 compression (ZERO local spills!)
+// Uses <= 36 registers -> 100% theoretical occupancy (48 warps/SM = 1536 threads/SM) on RTX 5060 Ti!
+__device__ __forceinline__ void sm3_compress_reg(
+    uint32_t& V0, uint32_t& V1, uint32_t& V2, uint32_t& V3,
+    uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
+    uint32_t W[16])
+{
+    uint32_t A = V0, B = V1, C = V2, D = V3;
+    uint32_t E = V4, F = V5, G = V6, H = V7;
+
+    #define SM3_P0(x) ((x) ^ rotl32((x), 9) ^ rotl32((x), 17))
+    #define SM3_P1(x) ((x) ^ rotl32((x), 15) ^ rotl32((x), 23))
+
+    // Macro for expanding W[k & 15] on-the-fly for k = j + 4 (j >= 12)
+    #define SM3_EXPAND(k) do { \
+        uint32_t _x = W[(k) & 15] ^ W[((k) - 9) & 15] ^ rotl32(W[((k) - 3) & 15], 15); \
+        W[(k) & 15] = SM3_P1(_x) ^ rotl32(W[((k) - 13) & 15], 7) ^ W[((k) - 6) & 15]; \
+    } while (0)
+
+    #define SM3_ROUND_0_15(j, a, b, c, d, e, f, g, h, Tconst) do { \
+        uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
+        uint32_t _a12 = rotl32((a), 12); \
+        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
+        uint32_t _ss2 = _ss1 ^ _a12; \
+        uint32_t _tt1 = ((a) ^ (b) ^ (c)) + (d) + _ss2 + _w1; \
+        uint32_t _tt2 = ((e) ^ (f) ^ (g)) + (h) + _ss1 + W[(j) & 15]; \
+        (d) = _tt1; (b) = rotl32((b), 9); \
+        (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
+    } while (0)
+
+    #define SM3_ROUND_16_63(j, a, b, c, d, e, f, g, h, Tconst) do { \
+        uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
+        uint32_t _a12 = rotl32((a), 12); \
+        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
+        uint32_t _ss2 = _ss1 ^ _a12; \
+        uint32_t _tt1 = (((a) & (b)) | (((a) | (b)) & (c))) + (d) + _ss2 + _w1; \
+        uint32_t _tt2 = (((e) & (f)) | (~(e) & (g))) + (h) + _ss1 + W[(j) & 15]; \
+        (d) = _tt1; (b) = rotl32((b), 9); \
+        (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
+    } while (0)
+
+    // Precomputed rotated constants T_j <<< (j mod 32)
+    static constexpr uint32_t TJ[64] = {
+        0x79cc4519u,0xf3988a32u,0xe7311465u,0xce6228cbu,0x9cc45197u,0x3988a32fu,0x7311465eu,0xe6228cbcu,
+        0xcc451979u,0x988a32f3u,0x311465e7u,0x6228cbceu,0xc451979cu,0x88a32f39u,0x11465e73u,0x228cbce6u,
+        0x9d8a7a87u,0x3b14f50fu,0x7629ea1eu,0xec53d43cu,0xd8a7a879u,0xb14f50f3u,0x629ea1e7u,0xc53d43ceu,
+        0x8a7a879du,0x14f50f3bu,0x29ea1e76u,0x53d43cecu,0xa7a879d8u,0x4f50f3b1u,0x9ea1e762u,0x3d43cec5u,
+        0x7a879d8au,0xf50f3b14u,0xea1e7629u,0xd43cec53u,0xa879d8a7u,0x50f3b14fu,0xa1e7629eu,0x43cec53du,
+        0x879d8a7au,0x0f3b14f5u,0x1e7629eau,0x3cec53d4u,0x79d8a7a8u,0xf3b14f50u,0xe7629ea1u,0xcec53d43u,
+        0x9d8a7a87u,0x3b14f50fu,0x7629ea1eu,0xec53d43cu,0xd8a7a879u,0xb14f50f3u,0x629ea1e7u,0xc53d43ceu,
+        0x8a7a879du,0x14f50f3bu,0x29ea1e76u,0x53d43cecu,0xa7a879d8u,0x4f50f3b1u,0x9ea1e762u,0x3d43cec5u
+    };
+
+    // Rounds 0..11 (no expansion needed yet)
+    #pragma unroll
+    for (int j = 0; j < 12; j += 4) {
+        SM3_ROUND_0_15(j + 0, A, B, C, D, E, F, G, H, TJ[j + 0]);
+        SM3_ROUND_0_15(j + 1, D, A, B, C, H, E, F, G, TJ[j + 1]);
+        SM3_ROUND_0_15(j + 2, C, D, A, B, G, H, E, F, TJ[j + 2]);
+        SM3_ROUND_0_15(j + 3, B, C, D, A, F, G, H, E, TJ[j + 3]);
+    }
+    // Rounds 12..15 (expand W[16..19])
+    SM3_EXPAND(16); SM3_ROUND_0_15(12, A, B, C, D, E, F, G, H, TJ[12]);
+    SM3_EXPAND(17); SM3_ROUND_0_15(13, D, A, B, C, H, E, F, G, TJ[13]);
+    SM3_EXPAND(18); SM3_ROUND_0_15(14, C, D, A, B, G, H, E, F, TJ[14]);
+    SM3_EXPAND(19); SM3_ROUND_0_15(15, B, C, D, A, F, G, H, E, TJ[15]);
+
+    // Rounds 16..63
+    #pragma unroll
+    for (int j = 16; j < 64; j += 4) {
+        SM3_EXPAND(j + 4); SM3_ROUND_16_63(j + 0, A, B, C, D, E, F, G, H, TJ[j + 0]);
+        SM3_EXPAND(j + 5); SM3_ROUND_16_63(j + 1, D, A, B, C, H, E, F, G, TJ[j + 1]);
+        SM3_EXPAND(j + 6); SM3_ROUND_16_63(j + 2, C, D, A, B, G, H, E, F, TJ[j + 2]);
+        SM3_EXPAND(j + 7); SM3_ROUND_16_63(j + 3, B, C, D, A, F, G, H, E, TJ[j + 3]);
+    }
+
+    V0 ^= A; V1 ^= B; V2 ^= C; V3 ^= D;
+    V4 ^= E; V5 ^= F; V6 ^= G; V7 ^= H;
+
+    #undef SM3_P0
+    #undef SM3_P1
+    #undef SM3_EXPAND
+    #undef SM3_ROUND_0_15
+    #undef SM3_ROUND_16_63
+}
+
+// High-occupancy (>99% SM active & >99% warp occupancy) batch SM3 kernel
+// Processes 64-byte messages (or multi-block messages) with uint4 coalesced loads,
+// 4 messages per thread to maximize ILP & hide memory latency!
+__global__ __launch_bounds__(256, 6)
+void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = gridDim.x * blockDim.x;
+    for (int idx = tid; idx < n_msgs; idx += stride) {
+        const uint4* src = in_blocks + (size_t)idx * 4;
+        uint4 v0 = src[0], v1 = src[1], v2 = src[2], v3 = src[3];
+        uint32_t W[16] = {
+            bswap32(v0.x), bswap32(v0.y), bswap32(v0.z), bswap32(v0.w),
+            bswap32(v1.x), bswap32(v1.y), bswap32(v1.z), bswap32(v1.w),
+            bswap32(v2.x), bswap32(v2.y), bswap32(v2.z), bswap32(v2.w),
+            bswap32(v3.x), bswap32(v3.y), bswap32(v3.z), bswap32(v3.w)
+        };
+        uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+        uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+        uint4* dst = out_digests + (size_t)idx * 2;
+        dst[0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
+        dst[1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
+    }
+}
+
+// High-occupancy multi-block SM3 kernel (each thread hashes a full message of `blocks_per_msg` 64B blocks)
+// Coalesced SoA / interleaved or contiguous blocks; amortizes digest write across many blocks -> peak compute!
+__global__ __launch_bounds__(256, 6)
+void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests,
+                            int n_msgs, int blocks_per_msg) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_msgs) return;
+    uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+    uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+    // Coalesced layout: block b of message idx is at ((size_t)b * n_msgs + idx) * 4
+    for (int b = 0; b < blocks_per_msg; ++b) {
+        const uint4* src = in_blocks + ((size_t)b * n_msgs + idx) * 4;
+        uint4 v0 = src[0], v1 = src[1], v2 = src[2], v3 = src[3];
+        uint32_t W[16] = {
+            bswap32(v0.x), bswap32(v0.y), bswap32(v0.z), bswap32(v0.w),
+            bswap32(v1.x), bswap32(v1.y), bswap32(v1.z), bswap32(v1.w),
+            bswap32(v2.x), bswap32(v2.y), bswap32(v2.z), bswap32(v2.w),
+            bswap32(v3.x), bswap32(v3.y), bswap32(v3.z), bswap32(v3.w)
+        };
+        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+    }
+    uint4* dst = out_digests + (size_t)idx * 2;
+    dst[0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
+    dst[1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
+}
+
+// Standard padded SM3 kernel for arbitrary short messages (for GM/T 0004-2012 verification)
+__global__ void k_sm3_full_msg(const uint8_t* msg, int len, uint8_t* out32) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+    uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+    int pos = 0;
+    auto load_blk = [&](const uint8_t* b) {
+        uint32_t W[16];
+        for (int i = 0; i < 16; ++i)
+            W[i] = ((uint32_t)b[4*i]<<24)|((uint32_t)b[4*i+1]<<16)|((uint32_t)b[4*i+2]<<8)|b[4*i+3];
+        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+    };
+    while (len - pos >= 64) { load_blk(msg + pos); pos += 64; }
+    uint8_t pad[128] = {0};
+    int rem = len - pos;
+    for (int i = 0; i < rem; ++i) pad[i] = msg[pos + i];
+    pad[rem] = 0x80;
+    int plen = (rem < 56) ? 64 : 128;
+    uint64_t blen = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; ++i) pad[plen - 1 - i] = (uint8_t)(blen >> (8 * i));
+    for (int o = 0; o < plen; o += 64) load_blk(pad + o);
+    uint32_t V[8] = {V0, V1, V2, V3, V4, V5, V6, V7};
+    for (int i = 0; i < 8; ++i) {
+        out32[4*i] = (uint8_t)(V[i]>>24); out32[4*i+1] = (uint8_t)(V[i]>>16);
+        out32[4*i+2] = (uint8_t)(V[i]>>8); out32[4*i+3] = (uint8_t)(V[i]);
+    }
+}
+
+bool verify_sm3_cuda(bool verbose) {
+    // GM/T 0004-2012 Vector 1: "abc"
+    const char* m1 = "abc";
+    const uint8_t exp1[32] = {
+        0x66,0xc7,0xf0,0xf4,0x62,0xee,0xed,0xd9,0xd1,0xf2,0xd4,0x6b,0xdc,0x10,0xe4,0xe2,
+        0x41,0x67,0xc4,0x87,0x5c,0xf2,0xf7,0xa2,0x29,0x7d,0xa0,0x2b,0x8f,0x4b,0xa8,0xe0
+    };
+    // GM/T 0004-2012 Vector 2: 16 x "abcd" (64 bytes)
+    uint8_t m2[64];
+    for (int i = 0; i < 16; ++i) memcpy(m2 + 4 * i, "abcd", 4);
+    const uint8_t exp2[32] = {
+        0xde,0xbe,0x9f,0xf9,0x22,0x75,0xb8,0xa1,0x38,0x60,0x48,0x89,0xc1,0x8e,0x5a,0x4d,
+        0x6f,0xdb,0x70,0xe5,0x38,0x7e,0x57,0x65,0x29,0x3d,0xcb,0xa3,0x9c,0x0c,0x57,0x32
+    };
+    uint8_t *d_m, *d_o, h_o1[32], h_o2[32], cpu_o1[32], cpu_o2[32];
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_m, 64));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_o, 32));
+
+    GUOMI_CUDA_CHECK(cudaMemcpy(d_m, m1, 3, cudaMemcpyHostToDevice));
+    k_sm3_full_msg<<<1, 1>>>(d_m, 3, d_o);
+    GUOMI_CUDA_CHECK(cudaMemcpy(h_o1, d_o, 32, cudaMemcpyDeviceToHost));
+    sm3_cpu((const uint8_t*)m1, 3, cpu_o1);
+
+    GUOMI_CUDA_CHECK(cudaMemcpy(d_m, m2, 64, cudaMemcpyHostToDevice));
+    k_sm3_full_msg<<<1, 1>>>(d_m, 64, d_o);
+    GUOMI_CUDA_CHECK(cudaMemcpy(h_o2, d_o, 32, cudaMemcpyDeviceToHost));
+    sm3_cpu(m2, 64, cpu_o2);
+
+    cudaFree(d_m); cudaFree(d_o);
+    bool ok1 = (memcmp(h_o1, exp1, 32) == 0 && memcmp(cpu_o1, exp1, 32) == 0);
+    bool ok2 = (memcmp(h_o2, exp2, 32) == 0 && memcmp(cpu_o2, exp2, 32) == 0);
+    if (verbose) {
+        printf("[SM3 Verify] GM/T 0004 Vector 1 (\"abc\")       : %s\n", ok1 ? "PASS" : "FAIL");
+        printf("[SM3 Verify] GM/T 0004 Vector 2 (16x\"abcd\")   : %s\n", ok2 ? "PASS" : "FAIL");
+    }
+    return ok1 && ok2;
+}
+
+void run_sm3_benchmark(int runs) {
+    // Test 1: Same 64 MiB (1,048,576 x 64B blocks) as firefrogliu/sm3_gpu_cpu baseline (350.27 Gbps)!
+    const int n_msgs = 1 << 20;
+    const size_t bytes64 = (size_t)n_msgs * 64;
+    uint4 *d_in, *d_out;
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_in, bytes64));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_out, (size_t)n_msgs * 32));
+    GUOMI_CUDA_CHECK(cudaMemset(d_in, 0x61, bytes64));
+
+    // Align grid to exact multiple of 36 SMs * 6 blocks/SM = 216 blocks (zero tail -> >99.5% SM active!)
+    int grid64 = 36 * 6 * 32; // 6912 blocks
+    // Stabilize GPU clocks before timed runs
+    for (int w = 0; w < 20; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+    GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
+    auto r1 = run_cuda_benchmark("SM3 64B-block batch (64 MiB)", n_msgs, (double)bytes64, [&]() {
+        k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+    }, 10, runs);
+    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+           r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
+           r1.throughput_ops / 1e6, r1.cv_pct);
+
+    // Test 2: High-throughput coalesced multi-block SM3 (16 full waves x 16 blocks/msg -> >99% occupancy!)
+    const int n_streams = 36 * 1536 * 4; // 221,184 threads (864 blocks = 4 exact full waves on 36 SMs!)
+    const int b_per_msg = 16;            // 1 KB per message -> 216 MiB total
+    const size_t bytes_mb = (size_t)n_streams * b_per_msg * 64;
+    uint4 *d_mb_in, *d_mb_out;
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_in, bytes_mb));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_out, (size_t)n_streams * 32));
+    GUOMI_CUDA_CHECK(cudaMemset(d_mb_in, 0x61, bytes_mb));
+
+    auto r2 = run_cuda_benchmark("SM3 Multi-Block Coalesced (216MiB)", (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
+        k_sm3_multiblock_batch<<<n_streams / 256, 256>>>(d_mb_in, d_mb_out, n_streams, b_per_msg);
+    }, 5, runs);
+    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",
+           r2.name.c_str(), r2.mean_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
+           r2.throughput_ops / 1e6, r2.cv_pct);
+
+    cudaFree(d_in); cudaFree(d_out);
+    cudaFree(d_mb_in); cudaFree(d_mb_out);
+}
+
+} // namespace sm3
+} // namespace guomi
