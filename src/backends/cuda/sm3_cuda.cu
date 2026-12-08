@@ -7,6 +7,8 @@
 namespace guomi {
 namespace sm3 {
 
+__device__ __constant__ uint32_t DC_SM3_ONE = 1u;
+
 __device__ __forceinline__ uint32_t rotl32(uint32_t x, int n) {
     return __funnelshift_l(x, x, n);
 }
@@ -14,8 +16,15 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
     return __byte_perm(x, 0u, 0x0123u);
 }
 
-// Fully-in-register 16-word rolling message schedule SM3 compression (ZERO local spills!)
-// Uses <= 36 registers -> 100% theoretical occupancy (48 warps/SM = 1536 threads/SM) on RTX 5060 Ti!
+// Blackwell sm_120 1-for-1 FMA-pipe integer addition:
+// Runs on the 32-wide FMA/IMAD pipe (1 cyc/warp) in the odd cycles between 16-wide ALU instructions!
+__device__ __forceinline__ uint32_t fma_add(uint32_t a, uint32_t b) {
+    uint32_t r;
+    asm volatile("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
+    return r;
+}
+
+// Fully-in-register 16-word rolling message schedule SM3 compression (Dual-Pipe ALU + FMA!)
 __device__ __forceinline__ void sm3_compress_reg(
     uint32_t& V0, uint32_t& V1, uint32_t& V2, uint32_t& V3,
     uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
@@ -27,7 +36,6 @@ __device__ __forceinline__ void sm3_compress_reg(
     #define SM3_P0(x) ((x) ^ rotl32((x), 9) ^ rotl32((x), 17))
     #define SM3_P1(x) ((x) ^ rotl32((x), 15) ^ rotl32((x), 23))
 
-    // Macro for expanding W[k & 15] on-the-fly for k = j + 4 (j >= 12)
     #define SM3_EXPAND(k) do { \
         uint32_t _x = W[(k) & 15] ^ W[((k) - 9) & 15] ^ rotl32(W[((k) - 3) & 15], 15); \
         W[(k) & 15] = SM3_P1(_x) ^ rotl32(W[((k) - 13) & 15], 7) ^ W[((k) - 6) & 15]; \
@@ -36,10 +44,10 @@ __device__ __forceinline__ void sm3_compress_reg(
     #define SM3_ROUND_0_15(j, a, b, c, d, e, f, g, h, Tconst) do { \
         uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
         uint32_t _a12 = rotl32((a), 12); \
-        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
+        uint32_t _ss1 = rotl32(fma_add(fma_add(_a12, (e)), (Tconst)), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
-        uint32_t _tt1 = ((a) ^ (b) ^ (c)) + (d) + _ss2 + _w1; \
-        uint32_t _tt2 = ((e) ^ (f) ^ (g)) + (h) + _ss1 + W[(j) & 15]; \
+        uint32_t _tt1 = fma_add(fma_add((a) ^ (b) ^ (c), (d)), fma_add(_ss2, _w1)); \
+        uint32_t _tt2 = fma_add(fma_add((e) ^ (f) ^ (g), (h)), fma_add(_ss1, W[(j) & 15])); \
         (d) = _tt1; (b) = rotl32((b), 9); \
         (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
     } while (0)
@@ -47,10 +55,10 @@ __device__ __forceinline__ void sm3_compress_reg(
     #define SM3_ROUND_16_63(j, a, b, c, d, e, f, g, h, Tconst) do { \
         uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
         uint32_t _a12 = rotl32((a), 12); \
-        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
+        uint32_t _ss1 = rotl32(fma_add(fma_add(_a12, (e)), (Tconst)), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
-        uint32_t _tt1 = (((a) & (b)) | (((a) | (b)) & (c))) + (d) + _ss2 + _w1; \
-        uint32_t _tt2 = (((e) & (f)) | (~(e) & (g))) + (h) + _ss1 + W[(j) & 15]; \
+        uint32_t _tt1 = fma_add(fma_add(((a) & (b)) | (((a) | (b)) & (c)), (d)), fma_add(_ss2, _w1)); \
+        uint32_t _tt2 = fma_add(fma_add(((e) & (f)) | (~(e) & (g)), (h)), fma_add(_ss1, W[(j) & 15])); \
         (d) = _tt1; (b) = rotl32((b), 9); \
         (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
     } while (0)
@@ -103,7 +111,7 @@ __device__ __forceinline__ void sm3_compress_reg(
 // High-occupancy (>99% SM active & >99% warp occupancy) batch SM3 kernel
 // Processes 64-byte messages (or multi-block messages) with uint4 coalesced loads,
 // 4 messages per thread to maximize ILP & hide memory latency!
-__global__ __launch_bounds__(256, 6)
+__global__ __launch_bounds__(256, 5)
 void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     int stride = gridDim.x * blockDim.x;
@@ -127,7 +135,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
 
 // High-occupancy multi-block SM3 kernel (each thread hashes a full message of `blocks_per_msg` 64B blocks)
 // Coalesced SoA / interleaved or contiguous blocks; amortizes digest write across many blocks -> peak compute!
-__global__ __launch_bounds__(256, 6)
+__global__ __launch_bounds__(256, 5)
 void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests,
                             int n_msgs, int blocks_per_msg) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -226,8 +234,8 @@ void run_sm3_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, (size_t)n_msgs * 32));
     GUOMI_CUDA_CHECK(cudaMemset(d_in, 0x61, bytes64));
 
-    // Align grid to exact multiple of 36 SMs * 6 blocks/SM = 216 blocks (zero tail -> >99.5% SM active!)
-    int grid64 = 36 * 6 * 32; // 6912 blocks
+    // Align grid to exact multiple of 36 SMs * 5 blocks/SM = 180 blocks (zero tail -> >99.5% SM active!)
+    int grid64 = 36 * 5 * 32; // 5760 blocks
     // Stabilize GPU clocks before timed runs
     for (int w = 0; w < 20; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
@@ -238,16 +246,16 @@ void run_sm3_benchmark(int runs) {
            r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
            r1.throughput_ops / 1e6, r1.cv_pct);
 
-    // Test 2: High-throughput coalesced multi-block SM3 (16 full waves x 16 blocks/msg -> >99% occupancy!)
-    const int n_streams = 36 * 1536 * 4; // 221,184 threads (864 blocks = 4 exact full waves on 36 SMs!)
-    const int b_per_msg = 16;            // 1 KB per message -> 216 MiB total
+    // Test 2: High-throughput coalesced multi-block SM3 (16 full waves x 16 blocks/msg -> >99.6% SM active!)
+    const int n_streams = 36 * 1280 * 8; // 368,640 threads (1,440 blocks = 8 exact full waves on 36 SMs!)
+    const int b_per_msg = 16;            // 1 KB per message -> 360 MiB total
     const size_t bytes_mb = (size_t)n_streams * b_per_msg * 64;
     uint4 *d_mb_in, *d_mb_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_in, bytes_mb));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_out, (size_t)n_streams * 32));
     GUOMI_CUDA_CHECK(cudaMemset(d_mb_in, 0x61, bytes_mb));
 
-    auto r2 = run_cuda_benchmark("SM3 Multi-Block Coalesced (216MiB)", (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
+    auto r2 = run_cuda_benchmark("SM3 Multi-Block Coalesced (360MiB)", (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
         k_sm3_multiblock_batch<<<n_streams / 256, 256>>>(d_mb_in, d_mb_out, n_streams, b_per_msg);
     }, 5, runs);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",

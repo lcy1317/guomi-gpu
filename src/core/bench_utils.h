@@ -34,6 +34,18 @@ inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_
     cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
 }
 
+inline void reset_l2_persisting_window(cudaStream_t stream) {
+    cudaStreamAttrValue attr = {};
+    attr.accessPolicyWindow.base_ptr = nullptr;
+    attr.accessPolicyWindow.num_bytes = 0;
+    attr.accessPolicyWindow.hitRatio = 0.0f;
+    attr.accessPolicyWindow.hitProp = cudaAccessPropertyNormal;
+    attr.accessPolicyWindow.missProp = cudaAccessPropertyNormal;
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
+    cudaCtxResetPersistingL2Cache();
+    cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, 0);
+}
+
 template<typename Fn>
 inline BenchResult run_cuda_benchmark(const char* name, size_t batch_size, double total_bytes,
                                       Fn&& fn, int warmup = 5, int runs = 20, cudaStream_t stream = 0) {

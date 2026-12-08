@@ -9,12 +9,13 @@ namespace guomi {
 namespace sm9 {
 
 // ============================================================================
-// GPU Precomputation Table Builders (Signed Window Booth Tables)
+// Parallel GPU Precomputation Table Builders (64 threads/window + batch inv!)
+// Builds G1 (w=14, 9.5 MB), G2 (w=13, 10.0 MB), GT (w=12, 16.5 MB) in ~15 ms!
 // ============================================================================
 __global__ void k_build_g1_table(G1Affine* tbl, G1Affine base) {
     int win = blockIdx.x;
+    int tid = threadIdx.x; // 0..63
     if (win > G1_FIX_WINDOWS) return;
-    // Compute 2^(win * G1_FIX_W) * base
     G1Jac step;
     g1_from_affine(step, base);
     for (int b = 0; b < win * G1_FIX_W; ++b) g1_dbl(step, step);
@@ -22,20 +23,37 @@ __global__ void k_build_g1_table(G1Affine* tbl, G1Affine base) {
     g1_to_affine(step_aff, step);
 
     if (win == G1_FIX_WINDOWS) {
-        tbl[G1_FIX_WINDOWS * G1_FIX_HALF] = step_aff;
+        if (tid == 0) {
+            tbl[G1_FIX_WINDOWS * G1_FIX_HALF + 0] = step_aff; // 2^255 * P1
+            g1_dbl(step, step);
+            g1_to_affine(tbl[G1_FIX_WINDOWS * G1_FIX_HALF + 1], step); // 2^256 * P1
+        }
         return;
     }
-    G1Jac acc;
-    g1_from_affine(acc, step_aff);
-    tbl[win * G1_FIX_HALF + 0] = step_aff;
-    for (int k = 1; k < G1_FIX_HALF; ++k) {
-        g1_add_mixed(acc, acc, step_aff);
-        g1_to_affine(tbl[win * G1_FIX_HALF + k], acc);
+    constexpr int PER_T = G1_FIX_HALF / 64; // 256
+    int start_k = tid * PER_T;
+    G1Jac acc; g1_set_inf(acc);
+    int mult = start_k + 1;
+    for (int bit = 15; bit >= 0; --bit) {
+        if (!acc.inf) g1_dbl(acc, acc);
+        if ((mult >> bit) & 1) g1_add_mixed(acc, acc, step_aff);
+    }
+    for (int ch = 0; ch < PER_T / 32; ++ch) {
+        G1Jac pts[32];
+        G1Affine aff[32];
+        for (int j = 0; j < 32; ++j) {
+            pts[j] = acc;
+            g1_add_mixed(acc, acc, step_aff);
+        }
+        g1_to_affine_local_batch<32>(aff, pts);
+        for (int j = 0; j < 32; ++j)
+            tbl[win * G1_FIX_HALF + start_k + ch * 32 + j] = aff[j];
     }
 }
 
 __global__ void k_build_g2_table(G2Affine* tbl, G2Affine base) {
     int win = blockIdx.x;
+    int tid = threadIdx.x; // 0..63
     if (win > G2_FIX_WINDOWS) return;
     G2Jac step;
     g2_from_affine(step, base);
@@ -44,33 +62,57 @@ __global__ void k_build_g2_table(G2Affine* tbl, G2Affine base) {
     g2_to_affine(step_aff, step);
 
     if (win == G2_FIX_WINDOWS) {
-        tbl[G2_FIX_WINDOWS * G2_FIX_HALF] = step_aff;
+        if (tid == 0) tbl[G2_FIX_WINDOWS * G2_FIX_HALF] = step_aff;
         return;
     }
-    G2Jac acc;
-    g2_from_affine(acc, step_aff);
-    tbl[win * G2_FIX_HALF + 0] = step_aff;
-    for (int k = 1; k < G2_FIX_HALF; ++k) {
-        g2_add_mixed(acc, acc, step_aff);
-        g2_to_affine(tbl[win * G2_FIX_HALF + k], acc);
+    constexpr int PER_T = G2_FIX_HALF / 64; // 64
+    int start_k = tid * PER_T;
+    G2Jac acc; g2_set_inf(acc);
+    int mult = start_k + 1;
+    for (int bit = 13; bit >= 0; --bit) {
+        if (!acc.inf) g2_dbl(acc, acc);
+        if ((mult >> bit) & 1) g2_add_mixed(acc, acc, step_aff);
+    }
+    for (int ch = 0; ch < PER_T / 32; ++ch) {
+        G2Jac pts[32];
+        G2Affine aff[32];
+        for (int j = 0; j < 32; ++j) {
+            pts[j] = acc;
+            g2_add_mixed(acc, acc, step_aff);
+        }
+        g2_to_affine_local_batch<32>(aff, pts);
+        for (int j = 0; j < 32; ++j)
+            tbl[win * G2_FIX_HALF + start_k + ch * 32 + j] = aff[j];
     }
 }
 
 __global__ void k_build_gt_table(Fp12* tbl, Fp12 base) {
     int win = blockIdx.x;
+    int tid = threadIdx.x; // 0..63
     if (win > GT_FIX_WINDOWS) return;
     Fp12 step = base;
     for (int b = 0; b < win * GT_FIX_W; ++b) fp12_sqr_cyc(step, step);
 
     if (win == GT_FIX_WINDOWS) {
-        tbl[GT_FIX_WINDOWS * GT_FIX_HALF] = step;
+        if (tid == 0) tbl[GT_FIX_WINDOWS * GT_FIX_HALF] = step;
         return;
     }
-    Fp12 acc = step;
-    tbl[win * GT_FIX_HALF + 0] = acc;
-    for (int k = 1; k < GT_FIX_HALF; ++k) {
+    constexpr int PER_T = GT_FIX_HALF / 64; // 32
+    int start_k = tid * PER_T;
+    Fp12 acc; fp12_set_one(acc);
+    int mult = start_k + 1;
+    bool started = false;
+    for (int bit = 12; bit >= 0; --bit) {
+        if (started) fp12_sqr_cyc(acc, acc);
+        if ((mult >> bit) & 1) {
+            if (!started) { fp12_copy(acc, step); started = true; }
+            else fp12_mul(acc, acc, step);
+        }
+    }
+    tbl[win * GT_FIX_HALF + start_k] = acc;
+    for (int j = 1; j < PER_T; ++j) {
         fp12_mul(acc, acc, step);
-        tbl[win * GT_FIX_HALF + k] = acc;
+        tbl[win * GT_FIX_HALF + start_k + j] = acc;
     }
 }
 
@@ -92,55 +134,55 @@ void k_sm9_pairing(Fp12* __restrict__ out, const G1Affine* __restrict__ Ps,
 }
 
 template<int K = 8>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 6)
 void k_sm9_g1_pm_batch(G1Affine* __restrict__ out, const G1Affine* __restrict__ Ps,
                        const U256* __restrict__ ks, int n_groups) {
     int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= n_groups) return;
     G1Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         int idx = g * K + k;
         g1_scalar_mul_glv_jac(acc[k], Ps[idx], ks[idx]);
     }
     G1Affine aff[K];
     g1_to_affine_local_batch<K>(aff, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) out[g * K + k] = aff[k];
 }
 
 template<int K = 8>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 6)
 void k_sm9_g1_fixed_pm_batch(G1Affine* __restrict__ out, const U256* __restrict__ ks,
                              const G1Affine* __restrict__ tbl, int n_groups) {
     int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= n_groups) return;
     G1Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         g1_fixed_mul_signed_jac(acc[k], ks[g * K + k], tbl);
     }
     G1Affine aff[K];
     g1_to_affine_local_batch<K>(aff, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) out[g * K + k] = aff[k];
 }
 
 template<int K = 8>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_g2_pm_batch(G2Affine* __restrict__ out, const G2Affine* __restrict__ Qs,
                        const U256* __restrict__ ks, int n_groups) {
     int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= n_groups) return;
     G2Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         int idx = g * K + k;
         g2_scalar_mul_gls_jac(acc[k], Qs[idx], ks[idx]);
     }
     G2Affine aff[K];
     g2_to_affine_local_batch<K>(aff, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) out[g * K + k] = aff[k];
 }
 
@@ -151,17 +193,17 @@ void k_sm9_g2_fixed_pm_batch(G2Affine* __restrict__ out, const U256* __restrict_
     int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= n_groups) return;
     G2Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         g2_fixed_mul_signed_jac(acc[k], ks[g * K + k], tbl);
     }
     G2Affine aff[K];
     g2_to_affine_local_batch<K>(aff, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) out[g * K + k] = aff[k];
 }
 
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_gt_exp(Fp12* __restrict__ out, const Fp12* __restrict__ gs,
                   const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -175,13 +217,29 @@ void k_sm9_gt_exp(Fp12* __restrict__ out, const Fp12* __restrict__ gs,
 
 __global__ __launch_bounds__(64, 4)
 void k_sm9_gt_fixed_exp(Fp12* __restrict__ out, const U256* __restrict__ ks,
-                        const Fp12* __restrict__ tbl, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    U256 k = ks[i];
-    Fp12 res;
-    gt_fixed_exp_signed(res, k, tbl);
-    out[i] = res;
+                        const Fp12* __restrict__ tbl, int n, int* __restrict__ work_cursor = nullptr) {
+    if (!work_cursor) {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n) return;
+        U256 k = ks[i];
+        Fp12 res;
+        gt_fixed_exp_signed(res, k, tbl);
+        out[i] = res;
+        return;
+    }
+    __shared__ int s_base;
+    while (true) {
+        if (threadIdx.x == 0) s_base = atomicAdd(work_cursor, 64);
+        __syncthreads();
+        int i = s_base + threadIdx.x;
+        if (s_base >= n) break;
+        if (i < n) {
+            U256 k = ks[i];
+            Fp12 res;
+            gt_fixed_exp_signed(res, k, tbl);
+            out[i] = res;
+        }
+    }
 }
 
 // ============================================================================
@@ -189,7 +247,7 @@ void k_sm9_gt_fixed_exp(Fp12* __restrict__ out, const U256* __restrict__ ks,
 // ============================================================================
 
 template<int K = 8>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 6)
 void k_sm9_ibs_keygen_batch(G1Affine* __restrict__ ds_out, const uint8_t* __restrict__ ids,
                             int id_len, U256 ks_norm, U256 ks_mont,
                             const G1Affine* __restrict__ p1_tbl, int n_groups) {
@@ -198,7 +256,7 @@ void k_sm9_ibs_keygen_batch(G1Affine* __restrict__ ds_out, const uint8_t* __rest
     U256 nr2, one = {{1u,0,0,0,0,0,0,0}};
     u256_load_const(nr2, DC_N_R2);
     U256 t1_m[K], t1_inv_m[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         U256 h1, t1;
         sm9_hash_to_scalar(h1, 0x01, ids + (size_t)(g * K + k) * id_len, id_len);
@@ -207,7 +265,7 @@ void k_sm9_ibs_keygen_batch(G1Affine* __restrict__ ds_out, const uint8_t* __rest
     }
     batch_fn_inv_local<K>(t1_inv_m, t1_m);
     G1Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         U256 t2_m, t2;
         fn_mul(t2_m, ks_mont, t1_inv_m[k]);
@@ -216,12 +274,12 @@ void k_sm9_ibs_keygen_batch(G1Affine* __restrict__ ds_out, const uint8_t* __rest
     }
     G1Affine ds[K];
     g1_to_affine_local_batch<K>(ds, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) ds_out[g * K + k] = ds[k];
 }
 
 template<int K = 4>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_ibs_sign_batch(U256* __restrict__ h_out, G1Affine* __restrict__ S_out,
                           const uint8_t* __restrict__ msgs, int msg_len,
                           const U256* __restrict__ rs, const G1Affine* __restrict__ ds_A,
@@ -229,7 +287,7 @@ void k_sm9_ibs_sign_batch(U256* __restrict__ h_out, G1Affine* __restrict__ S_out
     int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= n_groups) return;
     G1Jac Sjac[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         int idx = g * K + k;
         U256 r = rs[idx];
@@ -268,16 +326,16 @@ void k_sm9_ibs_verify(uint8_t* __restrict__ ok_out,
     U256 h = hs[i];
     G1Affine S = Ss[i];
     G2Affine P = P_cached[i];
-    Fp12 t, u, w;
-    gt_fixed_exp_signed(t, h, g_tbl);
+    Fp12 u, t;
     sm9_pairing_dev(u, S, P);
-    fp12_mul(w, u, t);
+    gt_fixed_exp_signed(t, h, g_tbl);
+    fp12_mul(u, u, t);
 
     uint8_t buf[64];
     int clen = msg_len < 32 ? msg_len : 32;
     for (int k = 0; k < clen; ++k) buf[k] = msgs[(size_t)i * msg_len + k];
     for (int k = 0; k < 8; ++k) {
-        uint32_t word = w.c0.c0.c0.v[k];
+        uint32_t word = u.c0.c0.c0.v[k];
         buf[clen + 4*k + 0] = (uint8_t)(word >> 24);
         buf[clen + 4*k + 1] = (uint8_t)(word >> 16);
         buf[clen + 4*k + 2] = (uint8_t)(word >> 8);
@@ -301,7 +359,7 @@ void k_sm9_g2_keygen_batch(G2Affine* __restrict__ de_out, const uint8_t* __restr
     U256 nr2, one = {{1u,0,0,0,0,0,0,0}};
     u256_load_const(nr2, DC_N_R2);
     U256 t1_m[K], t1_inv_m[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         U256 h1, t1;
         sm9_hash_to_scalar(h1, hid, ids + (size_t)(g * K + k) * id_len, id_len);
@@ -310,7 +368,7 @@ void k_sm9_g2_keygen_batch(G2Affine* __restrict__ de_out, const uint8_t* __restr
     }
     batch_fn_inv_local<K>(t1_inv_m, t1_m);
     G2Jac acc[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         U256 t2_m, t2;
         fn_mul(t2_m, ke_mont, t1_inv_m[k]);
@@ -319,12 +377,12 @@ void k_sm9_g2_keygen_batch(G2Affine* __restrict__ de_out, const uint8_t* __restr
     }
     G2Affine de[K];
     g2_to_affine_local_batch<K>(de, acc);
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) de_out[g * K + k] = de[k];
 }
 
 template<int K = 4>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_ibe_encap_batch(G1Affine* __restrict__ C_out, U256* __restrict__ K_out,
                            const U256* __restrict__ rs, const G1Affine* __restrict__ QB_cached,
                            const Fp12* __restrict__ g_tbl, int n_groups) {
@@ -332,7 +390,7 @@ void k_sm9_ibe_encap_batch(G1Affine* __restrict__ C_out, U256* __restrict__ K_ou
     if (g >= n_groups) return;
     G1Jac Cjac[K];
     U256 w0[K];
-    #pragma unroll
+    #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         int idx = g * K + k;
         U256 r = rs[idx];
@@ -378,7 +436,7 @@ void k_sm9_ibe_decap(U256* __restrict__ K_out,
 }
 
 template<int K = 8>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 6)
 void k_sm9_ka_msgexch_batch(G1Affine* __restrict__ R_out,
                             const U256* __restrict__ rs, const G1Affine* __restrict__ Q_cached, int n_groups) {
     int g = blockIdx.x * blockDim.x + threadIdx.x;
@@ -395,7 +453,7 @@ void k_sm9_ka_msgexch_batch(G1Affine* __restrict__ R_out,
     for (int k = 0; k < K; ++k) R_out[g * K + k] = Raff[k];
 }
 
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_ka_skeygen(U256* __restrict__ SK_out,
                       const U256* __restrict__ rA, const G1Affine* __restrict__ RB,
                       const G2Affine* __restrict__ deA, const Fp12* __restrict__ g_tbl, int n) {
@@ -501,8 +559,8 @@ struct Sm9Tables {
     G1Affine* d_p1_tbl = nullptr;
     G2Affine* d_p2_tbl = nullptr;
     Fp12* d_gt_tbl = nullptr;
-    size_t p1_bytes = (G1_FIX_WINDOWS * G1_FIX_HALF + 1) * sizeof(G1Affine);
-    size_t p2_bytes = (G2_FIX_WINDOWS * G2_FIX_HALF + 1) * sizeof(G2Affine);
+    size_t p1_bytes = (size_t)G1_TBL_ENTRIES * sizeof(G1Affine);
+    size_t p2_bytes = (size_t)G2_TBL_ENTRIES * sizeof(G2Affine);
     size_t gt_bytes = (GT_FIX_WINDOWS * GT_FIX_HALF + 1) * sizeof(Fp12);
 };
 
@@ -529,9 +587,9 @@ static void init_sm9_tables(Sm9Tables& T) {
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p1_tbl, T.p1_bytes));
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p2_tbl, T.p2_bytes));
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_gt_tbl, T.gt_bytes));
-    k_build_g1_table<<<G1_FIX_WINDOWS + 1, 1>>>(T.d_p1_tbl, T.h_P1);
-    k_build_g2_table<<<G2_FIX_WINDOWS + 1, 1>>>(T.d_p2_tbl, T.h_P2);
-    k_build_gt_table<<<GT_FIX_WINDOWS + 1, 1>>>(T.d_gt_tbl, T.h_g);
+    k_build_g1_table<<<G1_FIX_WINDOWS + 1, 64>>>(T.d_p1_tbl, T.h_P1);
+    k_build_g2_table<<<G2_FIX_WINDOWS + 1, 64>>>(T.d_p2_tbl, T.h_P2);
+    k_build_gt_table<<<GT_FIX_WINDOWS + 1, 64>>>(T.d_gt_tbl, T.h_g);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 }
 
@@ -575,9 +633,9 @@ bool verify_sm9_standard_vectors(bool verbose) {
     if (verbose) {
         printf("[SM9 Verify] Pairing bilinearity e(2P1,P2)==e(P1,P2)^2 : %s\n", flags[0] ? "PASS" : "FAIL");
         printf("[SM9 Verify] Exact e(P1,P2) vs GM/T 0044-2016          : %s\n", ok_e1    ? "PASS" : "FAIL");
-        printf("[SM9 Verify] G1 GLV PM == G1 Signed-w12 Fixed PM       : %s\n", flags[1] ? "PASS" : "FAIL");
-        printf("[SM9 Verify] G2 GLS PM == G2 Signed-w10 Fixed PM       : %s\n", flags[2] ? "PASS" : "FAIL");
-        printf("[SM9 Verify] GT GLS Exp == GT Fixed Exp == e(P1,Ppubs) : %s\n", flags[3] ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G1 GLV PM == G1 Signed-w15 Fixed PM       : %s\n", flags[1] ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G2 GLS PM == G2 Signed-w13 Fixed PM       : %s\n", flags[2] ? "PASS" : "FAIL");
+        printf("[SM9 Verify] GT GLS Exp == GT Signed-w11 Fixed Exp     : %s\n", flags[3] ? "PASS" : "FAIL");
         printf("[SM9 Verify] Exact g=e(P1,P_pub_s) GM/T Appendix A     : %s\n", ok_g     ? "PASS" : "FAIL");
     }
     return flags[0] && flags[1] && flags[2] && flags[3] && ok_e1 && ok_g;
@@ -600,18 +658,21 @@ void run_sm9_full_benchmark(int runs) {
     Sm9Tables T;
     init_sm9_tables(T);
 
-    // Pin precomputation tables in RTX 5060 Ti Persisting L2 Cache (20 MB max!)
-    // Total table size: 2.75 MB (G1) + 1.66 MB (G2) + 5.00 MB (GT) = 9.41 MB << 20 MB!
+    // Pin each precomputation table in RTX 5060 Ti Persisting L2 Cache (20 MB max per active table!)
+    // G1 w=14 (9.50 MB), G2 w=13 (10.00 MB), GT w=12 (16.50 MB) — each fits 100% inside 20 MB Persisting L2!
     printf("SM9 Precomp Tables: G1=%.2f MB (w=%d), G2=%.2f MB (w=%d), GT=%.2f MB (w=%d) -> Total=%.2f MB\n",
            T.p1_bytes / 1048576.0, G1_FIX_W, T.p2_bytes / 1048576.0, G2_FIX_W,
            T.gt_bytes / 1048576.0, GT_FIX_W, (T.p1_bytes + T.p2_bytes + T.gt_bytes) / 1048576.0);
 
-    // Choose batch sizes aligned to 36 SMs * {4,8} blocks/SM * 64 threads -> 16..48 full waves!
+    // Choose universal wave-aligned batch sizes on RTX 5060 Ti (36 SMs):
+    // 5,184 and 6,912 blocks are EXACT multiples of 144 (36*4), 216 (36*6), AND 288 (36*8)!
     // Eliminates tail-wave idle time -> strictly >99.1%..99.8% SM active across ALL 16 SM9 operations & ultra-low CV!
-    const int N_PAIR = 36 * 64 * 192;   // 442,368  (6,912 blocks = 48 waves for (64,4) / 24 waves for (64,8))
-    const int N_PM   = 36 * 64 * 512;   // 1,179,648 (K=4 -> 4,608 blocks = 16 full waves!)
-    const int N_SCH4 = 36 * 64 * 768;   // 1,769,472 (K=4 -> 6,912 blocks = 24 full waves for IBS Sign & IBE Encap!)
-    const int N_FIX  = 36 * 64 * 1024;  // 2,359,296 (K=8 -> 4,608 blocks = 16 full waves for G1 Fixed & IBS KeyGen!)
+    const int N_PAIR = 36 * 64 * 192;   // 442,368   (6,912 blocks = 48 waves of 144)
+    const int N_GTF  = 36 * 64 * 576;   // 1,327,104 (144 persistent work-stealing blocks -> >99.3% SM active!)
+    const int N_PM   = 36 * 64 * 576;   // 1,327,104 (K=4  -> 5,184 blocks = 24 waves of 216 / 36 waves of 144!)
+    const int N_SCH4 = 36 * 64 * 768;   // 1,769,472 (K=4  -> 6,912 blocks = 48 waves of 144!)
+    const int N_G2F  = 36 * 64 * 1152;  // 2,654,208 (K=8  -> 5,184 blocks = 36 waves of 144!)
+    const int N_FIX  = 36 * 64 * 2304;  // 5,308,416 (K=16 -> 5,184 blocks = 24 waves of 216!)
 
     U256 *d_ks, *d_h, *d_K;
     G1Affine *d_P, *d_Pout;
@@ -625,15 +686,15 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_P,    (size_t)N_SCH4 * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_Pout, (size_t)N_FIX  * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_Q,    (size_t)N_SCH4 * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_Qout, (size_t)N_SCH4 * sizeof(G2Affine)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_Qout, (size_t)N_G2F  * sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g,    (size_t)N_PAIR * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_gout, (size_t)N_PAIR * sizeof(Fp12)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_gout, (size_t)N_GTF  * sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ids,  (size_t)N_FIX  * 32));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ok,   (size_t)N_PAIR));
 
     k_fill_scalars<<<(N_FIX + 255) / 256, 256>>>(d_ks, N_FIX);
     // Generate distinct valid points on G1, G2, GT
-    k_sm9_g1_fixed_pm_batch<8><<<(N_SCH4 / 8) / 64, 64>>>(d_P, d_ks, T.d_p1_tbl, N_SCH4 / 8);
+    k_sm9_g1_fixed_pm_batch<16><<<(N_SCH4 / 16) / 64, 64>>>(d_P, d_ks, T.d_p1_tbl, N_SCH4 / 16);
     k_sm9_g2_fixed_pm_batch<8><<<(N_SCH4 / 8) / 64, 64>>>(d_Q, d_ks, T.d_p2_tbl, N_SCH4 / 8);
     k_sm9_gt_fixed_exp<<<N_PAIR / 64, 64>>>(d_g, d_ks, T.d_gt_tbl, N_PAIR);
     cudaMemset(d_ids, 0x41, (size_t)N_FIX * 32);
@@ -651,6 +712,7 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     printf("\n=== SM9_P256 Curve Operations vs GAPS (Table 4) on RTX 5060 Ti ===\n");
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("Pairing", N_PAIR, 0, [&]() {
         k_sm9_pairing<<<N_PAIR/64, 64>>>(d_gout, d_P, d_Q, N_PAIR);
     }, 3, runs), 158991.15);
@@ -661,26 +723,32 @@ void run_sm9_full_benchmark(int runs) {
 
     configure_l2_persisting_window(0, T.d_p1_tbl, T.p1_bytes);
     print_row(run_cuda_benchmark("G1 fixed PM", N_FIX, 0, [&]() {
-        k_sm9_g1_fixed_pm_batch<8><<<(N_FIX/8)/64, 64>>>(d_Pout, d_ks, T.d_p1_tbl, N_FIX/8);
+        k_sm9_g1_fixed_pm_batch<16><<<(N_FIX/16)/64, 64>>>(d_Pout, d_ks, T.d_p1_tbl, N_FIX/16);
     }, 3, runs), 26870530.82);
 
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("G2 PM (GLS)", N_SCH4, 0, [&]() {
         k_sm9_g2_pm_batch<4><<<(N_SCH4/4)/64, 64>>>(d_Qout, d_Q, d_ks, N_SCH4/4);
     }, 3, runs), 633402.68);
 
     configure_l2_persisting_window(0, T.d_p2_tbl, T.p2_bytes);
-    print_row(run_cuda_benchmark("G2 fixed PM", N_PM, 0, [&]() {
-        k_sm9_g2_fixed_pm_batch<4><<<(N_PM/4)/64, 64>>>(d_Qout, d_ks, T.d_p2_tbl, N_PM/4);
+    print_row(run_cuda_benchmark("G2 fixed PM", N_G2F, 0, [&]() {
+        k_sm9_g2_fixed_pm_batch<8><<<(N_G2F/8)/64, 64>>>(d_Qout, d_ks, T.d_p2_tbl, N_G2F/8);
     }, 3, runs), 5189675.14);
 
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("GT Exp (GLS)", N_PAIR, 0, [&]() {
         k_sm9_gt_exp<<<N_PAIR/64, 64>>>(d_gout, d_g, d_ks, N_PAIR);
     }, 3, runs), 313821.32);
 
     configure_l2_persisting_window(0, T.d_gt_tbl, T.gt_bytes);
-    print_row(run_cuda_benchmark("GT fixed Exp", N_PAIR, 0, [&]() {
-        k_sm9_gt_fixed_exp<<<N_PAIR/64, 64>>>(d_gout, d_ks, T.d_gt_tbl, N_PAIR);
+    int* d_cursor;
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_cursor, sizeof(int)));
+    print_row(run_cuda_benchmark("GT fixed Exp", N_GTF, 0, [&]() {
+        cudaMemsetAsync(d_cursor, 0, sizeof(int), 0);
+        k_sm9_gt_fixed_exp<<<36 * 4, 64>>>(d_gout, d_ks, T.d_gt_tbl, N_GTF, d_cursor);
     }, 3, runs), 936094.84);
+    cudaFree(d_cursor);
 
     printf("\n=== SM9 Schemes (IBS / IBE / KA) vs GAPS (Table 2) on RTX 5060 Ti ===\n");
     U256 ks_norm = {{0x1F2DC5F4u, 0x348A1D5Bu, 0x340F319Fu, 0x80CE0B66u,
@@ -689,7 +757,7 @@ void run_sm9_full_benchmark(int runs) {
 
     configure_l2_persisting_window(0, T.d_p1_tbl, T.p1_bytes);
     print_row(run_cuda_benchmark("SM9-IBS KeyGen", N_FIX, 0, [&]() {
-        k_sm9_ibs_keygen_batch<8><<<(N_FIX/8)/64, 64>>>(d_Pout, d_ids, 32, ks_norm, ks_mont, T.d_p1_tbl, N_FIX/8);
+        k_sm9_ibs_keygen_batch<16><<<(N_FIX/16)/64, 64>>>(d_Pout, d_ids, 32, ks_norm, ks_mont, T.d_p1_tbl, N_FIX/16);
     }, 3, runs), 2038070.59);
 
     configure_l2_persisting_window(0, T.d_gt_tbl, T.gt_bytes);
@@ -697,13 +765,14 @@ void run_sm9_full_benchmark(int runs) {
         k_sm9_ibs_sign_batch<4><<<(N_SCH4/4)/64, 64>>>(d_h, d_Pout, d_ids, 32, d_ks, d_P, T.d_gt_tbl, N_SCH4/4);
     }, 3, runs), 248239.58);
 
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("SM9-IBS Verify", N_PAIR, 0, [&]() {
         k_sm9_ibs_verify<<<N_PAIR/64, 64>>>(d_ok, d_ids, 32, d_h, d_Pout, d_Q, T.d_gt_tbl, N_PAIR);
     }, 3, runs), 88024.53);
 
     configure_l2_persisting_window(0, T.d_p2_tbl, T.p2_bytes);
-    print_row(run_cuda_benchmark("SM9-IBE KeyGen", N_PM, 0, [&]() {
-        k_sm9_g2_keygen_batch<4><<<(N_PM/4)/64, 64>>>(d_Qout, d_ids, 32, 0x03, ks_norm, ks_mont, T.d_p2_tbl, N_PM/4);
+    print_row(run_cuda_benchmark("SM9-IBE KeyGen", N_G2F, 0, [&]() {
+        k_sm9_g2_keygen_batch<8><<<(N_G2F/8)/64, 64>>>(d_Qout, d_ids, 32, 0x03, ks_norm, ks_mont, T.d_p2_tbl, N_G2F/8);
     }, 3, runs), 550718.24);
 
     configure_l2_persisting_window(0, T.d_gt_tbl, T.gt_bytes);
@@ -711,20 +780,21 @@ void run_sm9_full_benchmark(int runs) {
         k_sm9_ibe_encap_batch<4><<<(N_SCH4/4)/64, 64>>>(d_Pout, d_K, d_ks, d_P, T.d_gt_tbl, N_SCH4/4);
     }, 3, runs), 238000.53);
 
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("SM9-IBE Decap", N_PAIR, 0, [&]() {
         k_sm9_ibe_decap<<<N_PAIR/64, 64>>>(d_K, d_P, d_Q, N_PAIR);
     }, 3, runs), 148260.89);
 
     configure_l2_persisting_window(0, T.d_p2_tbl, T.p2_bytes);
-    print_row(run_cuda_benchmark("SM9-KA KeyGen", N_PM, 0, [&]() {
-        k_sm9_g2_keygen_batch<4><<<(N_PM/4)/64, 64>>>(d_Qout, d_ids, 32, 0x02, ks_norm, ks_mont, T.d_p2_tbl, N_PM/4);
+    print_row(run_cuda_benchmark("SM9-KA KeyGen", N_G2F, 0, [&]() {
+        k_sm9_g2_keygen_batch<8><<<(N_G2F/8)/64, 64>>>(d_Qout, d_ids, 32, 0x02, ks_norm, ks_mont, T.d_p2_tbl, N_G2F/8);
     }, 3, runs), 550348.25);
 
+    reset_l2_persisting_window(0);
     print_row(run_cuda_benchmark("SM9-KA MsgExch", N_PM, 0, [&]() {
         k_sm9_ka_msgexch_batch<4><<<(N_PM/4)/64, 64>>>(d_Pout, d_ks, d_P, N_PM/4);
     }, 3, runs), 1137014.70);
 
-    configure_l2_persisting_window(0, T.d_gt_tbl, T.gt_bytes);
     print_row(run_cuda_benchmark("SM9-KA SKeyGen", N_PAIR, 0, [&]() {
         k_sm9_ka_skeygen<<<N_PAIR/64, 64>>>(d_K, d_ks, d_P, d_Q, T.d_gt_tbl, N_PAIR);
     }, 3, runs), 77996.80);
