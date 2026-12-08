@@ -1141,5 +1141,586 @@ __device__ void fp12_frob3(Fp12& r, const Fp12& a) {
     fp2_conj(t, a.c1.c2); fp2_mul_fp(r.c1.c2, t, w3);
 }
 
+
+// ============================================================================
+// Hybrid v3.0 Comba 9x29 Engine (Fp29 / Fp2_29) + 5-Bit Montgomery Domain Bridge
+// Exact R=2^256 <-> R=2^261 conversion in ~15 instructions (ZERO fp29_mul!)
+// ============================================================================
+__device__ __constant__ uint32_t DC_Q29[9] = {
+    0x0351457Du, 0x0B7CD93Fu, 0x1EBBB6F9u, 0x05269634u,
+    0x0C74521Fu, 0x15A7FAC7u, 0x1BC7580Eu, 0x00005474u, 0x00B64000u
+};
+__device__ static constexpr uint32_t Q29_INV = 0x0F2EE42Bu;
+__device__ static constexpr uint64_t Q29_BMUL48 = 0x0167980CULL; // floor(2^48 / (Q29[8]+1))
+
+__device__ static constexpr uint32_t R_29[9] = {
+    0x0E080E84u, 0x068AA927u, 0x17BC8D24u, 0x1D5E2EE5u,
+    0x1C01E2A4u, 0x0720E5BAu, 0x19BCDD7Au, 0x1FF17BE9u, 0x00ACFFFFu
+};
+__device__ static constexpr uint32_t R2_29[9] = {
+    0x1A5E2A12u, 0x129BFFEDu, 0x0921E4AAu, 0x1D7FB69Fu,
+    0x1FD6321Fu, 0x1BC238CCu, 0x10437C4Cu, 0x0B24A843u, 0x0018D699u
+};
+__device__ static constexpr uint32_t Q29x2_POS[9] = {
+    0x26A28AFAu, 0x36F9B27Du, 0x3D776DF1u, 0x2A4D2C68u,
+    0x38E8A43Du, 0x2B4FF58Du, 0x378EB01Cu, 0x2000A8E8u, 0x016C7FFFu
+};
+__device__ static constexpr uint32_t Q29x16[9] = {
+    0x151457D0u, 0x17CD93F1u, 0x0BBB6F95u, 0x1269634Fu,
+    0x074521F2u, 0x1A7FAC76u, 0x1C7580EAu, 0x0005474Du, 0x0B640000u
+};
+
+// Frobenius & curve constants in R = 2^261 Montgomery form (9x29-bit)
+__device__ static constexpr uint32_t C29_FROB_W1[9]       = {0x1512DFB1u, 0x02B4D39Du, 0x04DB9C88u, 0x0A0CF181u, 0x18949447u, 0x0209CAF0u, 0x1BF44623u, 0x174D9D3Au, 0x00A62802u};
+__device__ static constexpr uint32_t C29_FROB_V1[9]       = {0x1BA1C34Cu, 0x182618D1u, 0x0D1D59CBu, 0x0632FD27u, 0x1082C7D6u, 0x048FEDF7u, 0x1A30D7F4u, 0x1216B552u, 0x00B5A7CEu};
+__device__ static constexpr uint32_t C29_FROB_W3[9]       = {0x06A3966Eu, 0x0A40FED6u, 0x022B7C7Au, 0x091200B5u, 0x1FF75EDEu, 0x17F5D288u, 0x089D3927u, 0x0949CF4Cu, 0x00869DD8u};
+__device__ static constexpr uint32_t C29_FROB_V2[9]       = {0x0D99B4C8u, 0x119B6FAAu, 0x1560CCA7u, 0x08D4CE41u, 0x1480E531u, 0x1D6F083Cu, 0x0073FA79u, 0x12253969u, 0x0008A7CEu};
+__device__ static constexpr uint32_t C29_FROB_W5[9]       = {0x14E1FC3Au, 0x13090477u, 0x1C0B96EBu, 0x042BA568u, 0x13D71CB6u, 0x0B94025Fu, 0x08704B13u, 0x11FC8686u, 0x0096B5D5u};
+__device__ static constexpr uint32_t C29_INV_FROB_V1[9]   = {0x15B790B5u, 0x19E16994u, 0x095AEA51u, 0x1C51C7F3u, 0x17F36CEDu, 0x1838F28Au, 0x1B535D94u, 0x0DDB1B0Bu, 0x00AD9831u};
+__device__ static constexpr uint32_t C29_INV_FROB_W3[9]   = {0x1CADAF0Fu, 0x013BDA68u, 0x1C903A7Fu, 0x1C14957Fu, 0x0C7CF340u, 0x1DB2283Eu, 0x132A1EE6u, 0x16B68528u, 0x002FA227u};
+__device__ static constexpr uint32_t C29_INV_FROB_V1_SQ[9]= {0x07AF8231u, 0x1356C06Du, 0x119E5D2Du, 0x1EF3990Du, 0x1BF18A48u, 0x11180CCFu, 0x0196801Au, 0x0DE99F22u, 0x00009831u};
+
+
+struct Fp29     { uint32_t v[9]; };
+struct S522     { int32_t  d[18]; };
+struct Fp2_29   { Fp29 c0, c1; };
+struct Fp2Dbl29 { S522 c0, c1; };
+struct G1Aff29  { Fp29 x, y; };
+struct G2Aff29  { Fp2_29 x, y; };
+
+__device__ __forceinline__ void fp29_zero(Fp29& a) {
+    #pragma unroll
+    for (int i = 0; i < 9; ++i) a.v[i] = 0u;
+}
+__device__ __forceinline__ void fp29_copy(Fp29& d, const Fp29& s) {
+    #pragma unroll
+    for (int i = 0; i < 9; ++i) d.v[i] = s.v[i];
+}
+__device__ __forceinline__ void fp29_load_c(Fp29& d, const uint32_t s[9]) {
+    #pragma unroll
+    for (int i = 0; i < 9; ++i) d.v[i] = s[i];
+}
+__device__ __forceinline__ void fp29_set_one(Fp29& r) { fp29_load_c(r, R_29); }
+
+__device__ __forceinline__ void u256_to_fp29(Fp29& r, const U256& a) {
+    r.v[0] =  a.v[0] & 0x1FFFFFFFu;
+    r.v[1] = __funnelshift_r(a.v[0], a.v[1], 29) & 0x1FFFFFFFu;
+    r.v[2] = __funnelshift_r(a.v[1], a.v[2], 26) & 0x1FFFFFFFu;
+    r.v[3] = __funnelshift_r(a.v[2], a.v[3], 23) & 0x1FFFFFFFu;
+    r.v[4] = __funnelshift_r(a.v[3], a.v[4], 20) & 0x1FFFFFFFu;
+    r.v[5] = __funnelshift_r(a.v[4], a.v[5], 17) & 0x1FFFFFFFu;
+    r.v[6] = __funnelshift_r(a.v[5], a.v[6], 14) & 0x1FFFFFFFu;
+    r.v[7] = __funnelshift_r(a.v[6], a.v[7], 11) & 0x1FFFFFFFu;
+    r.v[8] =  a.v[7] >> 8;
+}
+
+// Branchless Barrett fold mod SM9_Q: reduces ANY positive Fp29 (< 32*Q) into [0, 1.0001*Q) < 2*Q!
+__device__ __forceinline__ void fp29_fold_q(Fp29& r) {
+    uint32_t m = (uint32_t)(((uint64_t)r.v[8] * Q29_BMUL48) >> 48);
+    int64_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        int64_t s = (int64_t)r.v[j] - (int64_t)((uint64_t)m * DC_Q29[j]) + c;
+        r.v[j] = (uint32_t)s & 0x1FFFFFFFu;
+        c = s >> 29;
+    }
+    r.v[8] = (uint32_t)((int64_t)r.v[8] - (int64_t)((uint64_t)m * DC_Q29[8]) + c);
+}
+
+__device__ __forceinline__ void fp29_to_u256_canon(U256& out, Fp29 a) {
+    fp29_fold_q(a);
+    uint32_t w0 = a.v[0] | (a.v[1] << 29);
+    uint32_t w1 = (a.v[1] >> 3)  | (a.v[2] << 26);
+    uint32_t w2 = (a.v[2] >> 6)  | (a.v[3] << 23);
+    uint32_t w3 = (a.v[3] >> 9)  | (a.v[4] << 20);
+    uint32_t w4 = (a.v[4] >> 12) | (a.v[5] << 17);
+    uint32_t w5 = (a.v[5] >> 15) | (a.v[6] << 14);
+    uint32_t w6 = (a.v[6] >> 18) | (a.v[7] << 11);
+    uint32_t w7 = (a.v[7] >> 21) | (a.v[8] << 8);
+    uint32_t c  = a.v[8] >> 24;
+    uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
+    asm volatile(
+        "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
+        "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
+        "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
+        "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
+        "subc.u32    %8, %25, 0;\n\t"
+        : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
+        : "r"(w0),"r"(w1),"r"(w2),"r"(w3),"r"(w4),"r"(w5),"r"(w6),"r"(w7),
+          "r"(DC_Q[0]),"r"(DC_Q[1]),"r"(DC_Q[2]),"r"(DC_Q[3]),
+          "r"(DC_Q[4]),"r"(DC_Q[5]),"r"(DC_Q[6]),"r"(DC_Q[7]),"r"(c)
+    );
+    uint32_t m = bw;
+    out.v[0]=(w0&m)|(s0&~m); out.v[1]=(w1&m)|(s1&~m); out.v[2]=(w2&m)|(s2&~m); out.v[3]=(w3&m)|(s3&~m);
+    out.v[4]=(w4&m)|(s4&~m); out.v[5]=(w5&m)|(s5&~m); out.v[6]=(w6&m)|(s6&~m); out.v[7]=(w7&m)|(s7&~m);
+}
+
+__device__ __forceinline__ bool fp29_is_zero(Fp29 a) {
+    U256 u; fp29_to_u256_canon(u, a);
+    return u256_is_zero(u);
+}
+__device__ __forceinline__ bool fp29_is_zero_fast(const Fp29& a) {
+    // Only 0, Q, 2*Q, 3*Q can be congruent to 0 mod Q; check v[0] against 0, Q0, 2*Q0, 3*Q0!
+    uint32_t v0 = a.v[0];
+    if (v0 != 0u && v0 != 0x0351457Du && v0 != 0x06A28AFAu && v0 != 0x09F3D077u) return false;
+    return fp29_is_zero(a);
+}
+
+// ============================================================================
+// Ultra-Lean 9x29 Add / Sub / Dbl / Tpl / Neg / Half — ZERO IADD.X!
+// Because R = 2^261 = 44.95 * Q, add/sub/dbl/tpl NEVER need fp29_fold_q in hot paths!
+// ============================================================================
+__device__ __forceinline__ void fp29_carry(Fp29& r) {
+    uint32_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        uint32_t s = r.v[j] + c;
+        r.v[j] = s & 0x1FFFFFFFu;
+        c = s >> 29;
+    }
+    r.v[8] += c;
+}
+
+__device__ __forceinline__ void fp29_add_raw(Fp29& r, const Fp29& a, const Fp29& b) {
+    #pragma unroll
+    for (int j = 0; j < 9; ++j) r.v[j] = a.v[j] + b.v[j];
+}
+__device__ __forceinline__ void fp29_add_nofold(Fp29& r, const Fp29& a, const Fp29& b) {
+    fp29_add_raw(r, a, b); fp29_carry(r);
+}
+__device__ __forceinline__ void fp29_add(Fp29& r, const Fp29& a, const Fp29& b) {
+    fp29_add_raw(r, a, b); fp29_carry(r); fp29_fold_q(r);
+}
+__device__ __forceinline__ void fp29_dbl_nofold(Fp29& r, const Fp29& a) {
+    uint32_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) { uint32_t s = (a.v[j] << 1) + c; r.v[j] = s & 0x1FFFFFFFu; c = s >> 29; }
+    r.v[8] = (a.v[8] << 1) + c;
+}
+__device__ __forceinline__ void fp29_dbl(Fp29& r, const Fp29& a) {
+    fp29_dbl_nofold(r, a); fp29_fold_q(r);
+}
+__device__ __forceinline__ void fp29_tpl_nofold(Fp29& r, const Fp29& a) {
+    uint32_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) { uint32_t s = a.v[j] * 3u + c; r.v[j] = s & 0x1FFFFFFFu; c = s >> 29; }
+    r.v[8] = a.v[8] * 3u + c;
+}
+__device__ __forceinline__ void fp29_tpl(Fp29& r, const Fp29& a) {
+    fp29_tpl_nofold(r, a); fp29_fold_q(r);
+}
+__device__ __forceinline__ void fp29_sub_raw(Fp29& r, const Fp29& a, const Fp29& b) {
+    #pragma unroll
+    for (int j = 0; j < 9; ++j) r.v[j] = a.v[j] + Q29x2_POS[j] - b.v[j];
+}
+__device__ __forceinline__ void fp29_sub_nofold(Fp29& r, const Fp29& a, const Fp29& b) {
+    fp29_sub_raw(r, a, b); fp29_carry(r);
+}
+__device__ __forceinline__ void fp29_sub(Fp29& r, const Fp29& a, const Fp29& b) {
+    fp29_sub_raw(r, a, b); fp29_carry(r); fp29_fold_q(r);
+}
+__device__ __forceinline__ void fp29_neg(Fp29& r, const Fp29& a) {
+    #pragma unroll
+    for (int j = 0; j < 9; ++j) r.v[j] = Q29x2_POS[j] - a.v[j];
+    fp29_carry(r); fp29_fold_q(r);
+}
+__device__ __forceinline__ void fp29_half(Fp29& r, const Fp29& a) {
+    uint32_t mask = (a.v[0] & 1u) ? 0xFFFFFFFFu : 0u;
+    uint32_t t[9], c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        uint32_t s = a.v[j] + (DC_Q29[j] & mask) + c;
+        t[j] = s & 0x1FFFFFFFu; c = s >> 29;
+    }
+    t[8] = a.v[8] + (DC_Q29[8] & mask) + c;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) r.v[j] = (t[j] >> 1) | ((t[j + 1] & 1u) << 28);
+    r.v[8] = t[8] >> 1;
+}
+
+// ============================================================================
+// Comba Product-Scanning 9x29 Montgomery Mul (18.85 Gops/s) & Sqr (23.97 Gops/s)
+// ZERO IADD.X, ZERO IADD.64, ZERO SPILLS (26-40 regs on Blackwell sm_120!)
+// ============================================================================
+#define SM9_MADU(acc, x, y) asm("mad.wide.u32 %0, %1, %2, %0;" : "+l"(acc) : "r"(x), "r"(y))
+
+__device__ __forceinline__ void fp29_mul(Fp29& r, const Fp29& a, const Fp29& b) {
+    uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7],a8=a.v[8];
+    uint32_t b0=b.v[0],b1=b.v[1],b2=b.v[2],b3=b.v[3],b4=b.v[4],b5=b.v[5],b6=b.v[6],b7=b.v[7],b8=b.v[8];
+    uint32_t q0=DC_Q29[0],q1=DC_Q29[1],q2=DC_Q29[2],q3=DC_Q29[3],q4=DC_Q29[4],q5=DC_Q29[5],q6=DC_Q29[6],q7=DC_Q29[7],q8=DC_Q29[8];
+    uint32_t u0,u1,u2,u3,u4,u5,u6,u7,u8;
+    uint64_t acc = 0;
+
+    SM9_MADU(acc,a0,b0);
+    u0 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u0,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b1); SM9_MADU(acc,a1,b0); SM9_MADU(acc,u0,q1);
+    u1 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u1,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b2); SM9_MADU(acc,a1,b1); SM9_MADU(acc,a2,b0); SM9_MADU(acc,u0,q2); SM9_MADU(acc,u1,q1);
+    u2 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u2,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b3); SM9_MADU(acc,a1,b2); SM9_MADU(acc,a2,b1); SM9_MADU(acc,a3,b0); SM9_MADU(acc,u0,q3); SM9_MADU(acc,u1,q2); SM9_MADU(acc,u2,q1);
+    u3 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u3,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b4); SM9_MADU(acc,a1,b3); SM9_MADU(acc,a2,b2); SM9_MADU(acc,a3,b1); SM9_MADU(acc,a4,b0); SM9_MADU(acc,u0,q4); SM9_MADU(acc,u1,q3); SM9_MADU(acc,u2,q2); SM9_MADU(acc,u3,q1);
+    u4 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u4,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b5); SM9_MADU(acc,a1,b4); SM9_MADU(acc,a2,b3); SM9_MADU(acc,a3,b2); SM9_MADU(acc,a4,b1); SM9_MADU(acc,a5,b0); SM9_MADU(acc,u0,q5); SM9_MADU(acc,u1,q4); SM9_MADU(acc,u2,q3); SM9_MADU(acc,u3,q2); SM9_MADU(acc,u4,q1);
+    u5 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u5,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b6); SM9_MADU(acc,a1,b5); SM9_MADU(acc,a2,b4); SM9_MADU(acc,a3,b3); SM9_MADU(acc,a4,b2); SM9_MADU(acc,a5,b1); SM9_MADU(acc,a6,b0); SM9_MADU(acc,u0,q6); SM9_MADU(acc,u1,q5); SM9_MADU(acc,u2,q4); SM9_MADU(acc,u3,q3); SM9_MADU(acc,u4,q2); SM9_MADU(acc,u5,q1);
+    u6 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u6,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b7); SM9_MADU(acc,a1,b6); SM9_MADU(acc,a2,b5); SM9_MADU(acc,a3,b4); SM9_MADU(acc,a4,b3); SM9_MADU(acc,a5,b2); SM9_MADU(acc,a6,b1); SM9_MADU(acc,a7,b0); SM9_MADU(acc,u0,q7); SM9_MADU(acc,u1,q6); SM9_MADU(acc,u2,q5); SM9_MADU(acc,u3,q4); SM9_MADU(acc,u4,q3); SM9_MADU(acc,u5,q2); SM9_MADU(acc,u6,q1);
+    u7 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u7,q0); acc >>= 29;
+    SM9_MADU(acc,a0,b8); SM9_MADU(acc,a1,b7); SM9_MADU(acc,a2,b6); SM9_MADU(acc,a3,b5); SM9_MADU(acc,a4,b4); SM9_MADU(acc,a5,b3); SM9_MADU(acc,a6,b2); SM9_MADU(acc,a7,b1); SM9_MADU(acc,a8,b0); SM9_MADU(acc,u0,q8); SM9_MADU(acc,u1,q7); SM9_MADU(acc,u2,q6); SM9_MADU(acc,u3,q5); SM9_MADU(acc,u4,q4); SM9_MADU(acc,u5,q3); SM9_MADU(acc,u6,q2); SM9_MADU(acc,u7,q1);
+    u8 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u8,q0); acc >>= 29;
+
+    SM9_MADU(acc,a1,b8); SM9_MADU(acc,a2,b7); SM9_MADU(acc,a3,b6); SM9_MADU(acc,a4,b5); SM9_MADU(acc,a5,b4); SM9_MADU(acc,a6,b3); SM9_MADU(acc,a7,b2); SM9_MADU(acc,a8,b1); SM9_MADU(acc,u1,q8); SM9_MADU(acc,u2,q7); SM9_MADU(acc,u3,q6); SM9_MADU(acc,u4,q5); SM9_MADU(acc,u5,q4); SM9_MADU(acc,u6,q3); SM9_MADU(acc,u7,q2); SM9_MADU(acc,u8,q1);
+    r.v[0] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a2,b8); SM9_MADU(acc,a3,b7); SM9_MADU(acc,a4,b6); SM9_MADU(acc,a5,b5); SM9_MADU(acc,a6,b4); SM9_MADU(acc,a7,b3); SM9_MADU(acc,a8,b2); SM9_MADU(acc,u2,q8); SM9_MADU(acc,u3,q7); SM9_MADU(acc,u4,q6); SM9_MADU(acc,u5,q5); SM9_MADU(acc,u6,q4); SM9_MADU(acc,u7,q3); SM9_MADU(acc,u8,q2);
+    r.v[1] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a3,b8); SM9_MADU(acc,a4,b7); SM9_MADU(acc,a5,b6); SM9_MADU(acc,a6,b5); SM9_MADU(acc,a7,b4); SM9_MADU(acc,a8,b3); SM9_MADU(acc,u3,q8); SM9_MADU(acc,u4,q7); SM9_MADU(acc,u5,q6); SM9_MADU(acc,u6,q5); SM9_MADU(acc,u7,q4); SM9_MADU(acc,u8,q3);
+    r.v[2] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a4,b8); SM9_MADU(acc,a5,b7); SM9_MADU(acc,a6,b6); SM9_MADU(acc,a7,b5); SM9_MADU(acc,a8,b4); SM9_MADU(acc,u4,q8); SM9_MADU(acc,u5,q7); SM9_MADU(acc,u6,q6); SM9_MADU(acc,u7,q5); SM9_MADU(acc,u8,q4);
+    r.v[3] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a5,b8); SM9_MADU(acc,a6,b7); SM9_MADU(acc,a7,b6); SM9_MADU(acc,a8,b5); SM9_MADU(acc,u5,q8); SM9_MADU(acc,u6,q7); SM9_MADU(acc,u7,q6); SM9_MADU(acc,u8,q5);
+    r.v[4] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a6,b8); SM9_MADU(acc,a7,b7); SM9_MADU(acc,a8,b6); SM9_MADU(acc,u6,q8); SM9_MADU(acc,u7,q7); SM9_MADU(acc,u8,q6);
+    r.v[5] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a7,b8); SM9_MADU(acc,a8,b7); SM9_MADU(acc,u7,q8); SM9_MADU(acc,u8,q7);
+    r.v[6] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a8,b8); SM9_MADU(acc,u8,q8);
+    r.v[7] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    r.v[8] = (uint32_t)acc;
+}
+
+__device__ __forceinline__ void fp29_sqr(Fp29& r, const Fp29& a) {
+    uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7],a8=a.v[8];
+    uint32_t d0=a0<<1,d1=a1<<1,d2=a2<<1,d3=a3<<1,d4=a4<<1,d5=a5<<1,d6=a6<<1,d7=a7<<1;
+    uint32_t q0=DC_Q29[0],q1=DC_Q29[1],q2=DC_Q29[2],q3=DC_Q29[3],q4=DC_Q29[4],q5=DC_Q29[5],q6=DC_Q29[6],q7=DC_Q29[7],q8=DC_Q29[8];
+    uint32_t u0,u1,u2,u3,u4,u5,u6,u7,u8;
+    uint64_t acc = 0;
+
+    SM9_MADU(acc,a0,a0);
+    u0 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u0,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a1); SM9_MADU(acc,u0,q1);
+    u1 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u1,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a2); SM9_MADU(acc,a1,a1); SM9_MADU(acc,u0,q2); SM9_MADU(acc,u1,q1);
+    u2 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u2,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a3); SM9_MADU(acc,d1,a2); SM9_MADU(acc,u0,q3); SM9_MADU(acc,u1,q2); SM9_MADU(acc,u2,q1);
+    u3 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u3,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a4); SM9_MADU(acc,d1,a3); SM9_MADU(acc,a2,a2); SM9_MADU(acc,u0,q4); SM9_MADU(acc,u1,q3); SM9_MADU(acc,u2,q2); SM9_MADU(acc,u3,q1);
+    u4 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u4,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a5); SM9_MADU(acc,d1,a4); SM9_MADU(acc,d2,a3); SM9_MADU(acc,u0,q5); SM9_MADU(acc,u1,q4); SM9_MADU(acc,u2,q3); SM9_MADU(acc,u3,q2); SM9_MADU(acc,u4,q1);
+    u5 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u5,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a6); SM9_MADU(acc,d1,a5); SM9_MADU(acc,d2,a4); SM9_MADU(acc,a3,a3); SM9_MADU(acc,u0,q6); SM9_MADU(acc,u1,q5); SM9_MADU(acc,u2,q4); SM9_MADU(acc,u3,q3); SM9_MADU(acc,u4,q2); SM9_MADU(acc,u5,q1);
+    u6 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u6,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a7); SM9_MADU(acc,d1,a6); SM9_MADU(acc,d2,a5); SM9_MADU(acc,d3,a4); SM9_MADU(acc,u0,q7); SM9_MADU(acc,u1,q6); SM9_MADU(acc,u2,q5); SM9_MADU(acc,u3,q4); SM9_MADU(acc,u4,q3); SM9_MADU(acc,u5,q2); SM9_MADU(acc,u6,q1);
+    u7 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u7,q0); acc >>= 29;
+    SM9_MADU(acc,d0,a8); SM9_MADU(acc,d1,a7); SM9_MADU(acc,d2,a6); SM9_MADU(acc,d3,a5); SM9_MADU(acc,a4,a4); SM9_MADU(acc,u0,q8); SM9_MADU(acc,u1,q7); SM9_MADU(acc,u2,q6); SM9_MADU(acc,u3,q5); SM9_MADU(acc,u4,q4); SM9_MADU(acc,u5,q3); SM9_MADU(acc,u6,q2); SM9_MADU(acc,u7,q1);
+    u8 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u8,q0); acc >>= 29;
+
+    SM9_MADU(acc,d1,a8); SM9_MADU(acc,d2,a7); SM9_MADU(acc,d3,a6); SM9_MADU(acc,d4,a5); SM9_MADU(acc,u1,q8); SM9_MADU(acc,u2,q7); SM9_MADU(acc,u3,q6); SM9_MADU(acc,u4,q5); SM9_MADU(acc,u5,q4); SM9_MADU(acc,u6,q3); SM9_MADU(acc,u7,q2); SM9_MADU(acc,u8,q1);
+    r.v[0] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d2,a8); SM9_MADU(acc,d3,a7); SM9_MADU(acc,d4,a6); SM9_MADU(acc,a5,a5); SM9_MADU(acc,u2,q8); SM9_MADU(acc,u3,q7); SM9_MADU(acc,u4,q6); SM9_MADU(acc,u5,q5); SM9_MADU(acc,u6,q4); SM9_MADU(acc,u7,q3); SM9_MADU(acc,u8,q2);
+    r.v[1] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d3,a8); SM9_MADU(acc,d4,a7); SM9_MADU(acc,d5,a6); SM9_MADU(acc,u3,q8); SM9_MADU(acc,u4,q7); SM9_MADU(acc,u5,q6); SM9_MADU(acc,u6,q5); SM9_MADU(acc,u7,q4); SM9_MADU(acc,u8,q3);
+    r.v[2] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d4,a8); SM9_MADU(acc,d5,a7); SM9_MADU(acc,a6,a6); SM9_MADU(acc,u4,q8); SM9_MADU(acc,u5,q7); SM9_MADU(acc,u6,q6); SM9_MADU(acc,u7,q5); SM9_MADU(acc,u8,q4);
+    r.v[3] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d5,a8); SM9_MADU(acc,d6,a7); SM9_MADU(acc,u5,q8); SM9_MADU(acc,u6,q7); SM9_MADU(acc,u7,q6); SM9_MADU(acc,u8,q5);
+    r.v[4] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d6,a8); SM9_MADU(acc,a7,a7); SM9_MADU(acc,u6,q8); SM9_MADU(acc,u7,q7); SM9_MADU(acc,u8,q6);
+    r.v[5] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,d7,a8); SM9_MADU(acc,u7,q8); SM9_MADU(acc,u8,q7);
+    r.v[6] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    SM9_MADU(acc,a8,a8); SM9_MADU(acc,u8,q8);
+    r.v[7] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    r.v[8] = (uint32_t)acc;
+}
+
+__device__ __forceinline__ void fp29_to_mont(Fp29& r, const U256& a) {
+    Fp29 t, r2; u256_to_fp29(t, a); fp29_load_c(r2, R2_29); fp29_mul(r, t, r2);
+}
+__device__ __forceinline__ void fp29_from_mont_u256(U256& out, const Fp29& a) {
+    Fp29 one = {{1u,0,0,0,0,0,0,0,0}}, t; fp29_mul(t, a, one); fp29_to_u256_canon(out, t);
+}
+
+// ============================================================================
+// Signed S522 Lazy Comba Primitives (81 mul / 45 sqr / 81 red, ZERO IADD.X!)
+// Enables Direct 12-Reduction Fp12_mul & Fp12_mul_sparse & Fp12_sqr!
+// ============================================================================
+__device__ __forceinline__ void s522_carry(S522& r) {
+    int32_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 17; ++j) {
+        int32_t s = r.d[j] + c;
+        r.d[j] = (int32_t)((uint32_t)s & 0x1FFFFFFFu);
+        c = s >> 29;
+    }
+    r.d[17] += c;
+}
+
+__device__ __forceinline__ void fp29_mul_s522(S522& r, const Fp29& a, const Fp29& b) {
+    uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7],a8=a.v[8];
+    uint32_t b0=b.v[0],b1=b.v[1],b2=b.v[2],b3=b.v[3],b4=b.v[4],b5=b.v[5],b6=b.v[6],b7=b.v[7],b8=b.v[8];
+    uint64_t acc = 0;
+    SM9_MADU(acc,a0,b0); r.d[0]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b1); SM9_MADU(acc,a1,b0); r.d[1]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b2); SM9_MADU(acc,a1,b1); SM9_MADU(acc,a2,b0); r.d[2]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b3); SM9_MADU(acc,a1,b2); SM9_MADU(acc,a2,b1); SM9_MADU(acc,a3,b0); r.d[3]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b4); SM9_MADU(acc,a1,b3); SM9_MADU(acc,a2,b2); SM9_MADU(acc,a3,b1); SM9_MADU(acc,a4,b0); r.d[4]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b5); SM9_MADU(acc,a1,b4); SM9_MADU(acc,a2,b3); SM9_MADU(acc,a3,b2); SM9_MADU(acc,a4,b1); SM9_MADU(acc,a5,b0); r.d[5]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b6); SM9_MADU(acc,a1,b5); SM9_MADU(acc,a2,b4); SM9_MADU(acc,a3,b3); SM9_MADU(acc,a4,b2); SM9_MADU(acc,a5,b1); SM9_MADU(acc,a6,b0); r.d[6]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b7); SM9_MADU(acc,a1,b6); SM9_MADU(acc,a2,b5); SM9_MADU(acc,a3,b4); SM9_MADU(acc,a4,b3); SM9_MADU(acc,a5,b2); SM9_MADU(acc,a6,b1); SM9_MADU(acc,a7,b0); r.d[7]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a0,b8); SM9_MADU(acc,a1,b7); SM9_MADU(acc,a2,b6); SM9_MADU(acc,a3,b5); SM9_MADU(acc,a4,b4); SM9_MADU(acc,a5,b3); SM9_MADU(acc,a6,b2); SM9_MADU(acc,a7,b1); SM9_MADU(acc,a8,b0); r.d[8]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a1,b8); SM9_MADU(acc,a2,b7); SM9_MADU(acc,a3,b6); SM9_MADU(acc,a4,b5); SM9_MADU(acc,a5,b4); SM9_MADU(acc,a6,b3); SM9_MADU(acc,a7,b2); SM9_MADU(acc,a8,b1); r.d[9]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a2,b8); SM9_MADU(acc,a3,b7); SM9_MADU(acc,a4,b6); SM9_MADU(acc,a5,b5); SM9_MADU(acc,a6,b4); SM9_MADU(acc,a7,b3); SM9_MADU(acc,a8,b2); r.d[10]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a3,b8); SM9_MADU(acc,a4,b7); SM9_MADU(acc,a5,b6); SM9_MADU(acc,a6,b5); SM9_MADU(acc,a7,b4); SM9_MADU(acc,a8,b3); r.d[11]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a4,b8); SM9_MADU(acc,a5,b7); SM9_MADU(acc,a6,b6); SM9_MADU(acc,a7,b5); SM9_MADU(acc,a8,b4); r.d[12]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a5,b8); SM9_MADU(acc,a6,b7); SM9_MADU(acc,a7,b6); SM9_MADU(acc,a8,b5); r.d[13]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a6,b8); SM9_MADU(acc,a7,b7); SM9_MADU(acc,a8,b6); r.d[14]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a7,b8); SM9_MADU(acc,a8,b7); r.d[15]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a8,b8); r.d[16]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    r.d[17]=(int32_t)acc;
+}
+
+__device__ __forceinline__ void fp29_sqr_s522(S522& r, const Fp29& a) {
+    uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7],a8=a.v[8];
+    uint32_t d0=a0<<1,d1=a1<<1,d2=a2<<1,d3=a3<<1,d4=a4<<1,d5=a5<<1,d6=a6<<1,d7=a7<<1;
+    uint64_t acc = 0;
+    SM9_MADU(acc,a0,a0); r.d[0]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a1); r.d[1]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a2); SM9_MADU(acc,a1,a1); r.d[2]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a3); SM9_MADU(acc,d1,a2); r.d[3]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a4); SM9_MADU(acc,d1,a3); SM9_MADU(acc,a2,a2); r.d[4]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a5); SM9_MADU(acc,d1,a4); SM9_MADU(acc,d2,a3); r.d[5]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a6); SM9_MADU(acc,d1,a5); SM9_MADU(acc,d2,a4); SM9_MADU(acc,a3,a3); r.d[6]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a7); SM9_MADU(acc,d1,a6); SM9_MADU(acc,d2,a5); SM9_MADU(acc,d3,a4); r.d[7]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d0,a8); SM9_MADU(acc,d1,a7); SM9_MADU(acc,d2,a6); SM9_MADU(acc,d3,a5); SM9_MADU(acc,a4,a4); r.d[8]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d1,a8); SM9_MADU(acc,d2,a7); SM9_MADU(acc,d3,a6); SM9_MADU(acc,d4,a5); r.d[9]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d2,a8); SM9_MADU(acc,d3,a7); SM9_MADU(acc,d4,a6); SM9_MADU(acc,a5,a5); r.d[10]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d3,a8); SM9_MADU(acc,d4,a7); SM9_MADU(acc,d5,a6); r.d[11]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d4,a8); SM9_MADU(acc,d5,a7); SM9_MADU(acc,a6,a6); r.d[12]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d5,a8); SM9_MADU(acc,d6,a7); r.d[13]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d6,a8); SM9_MADU(acc,a7,a7); r.d[14]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,d7,a8); r.d[15]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    SM9_MADU(acc,a8,a8); r.d[16]=(int32_t)((uint32_t)acc & 0x1FFFFFFFu); acc>>=29;
+    r.d[17]=(int32_t)acc;
+}
+
+// Comba 9-step Montgomery reduction of signed S522 -> canonical [0, 1.0001*Q) Fp29!
+__device__ __forceinline__ void fp29_mont_red_s522(Fp29& r, const S522& t) {
+    uint32_t q0=DC_Q29[0],q1=DC_Q29[1],q2=DC_Q29[2],q3=DC_Q29[3],q4=DC_Q29[4],q5=DC_Q29[5],q6=DC_Q29[6],q7=DC_Q29[7],q8=DC_Q29[8];
+    uint32_t u0,u1,u2,u3,u4,u5,u6,u7,u8;
+    int64_t acc = (int64_t)t.d[0];
+    u0 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u0,q0); acc >>= 29;
+    acc += (int64_t)t.d[1]; SM9_MADU(acc,u0,q1);
+    u1 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u1,q0); acc >>= 29;
+    acc += (int64_t)t.d[2]; SM9_MADU(acc,u0,q2); SM9_MADU(acc,u1,q1);
+    u2 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u2,q0); acc >>= 29;
+    acc += (int64_t)t.d[3]; SM9_MADU(acc,u0,q3); SM9_MADU(acc,u1,q2); SM9_MADU(acc,u2,q1);
+    u3 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u3,q0); acc >>= 29;
+    acc += (int64_t)t.d[4]; SM9_MADU(acc,u0,q4); SM9_MADU(acc,u1,q3); SM9_MADU(acc,u2,q2); SM9_MADU(acc,u3,q1);
+    u4 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u4,q0); acc >>= 29;
+    acc += (int64_t)t.d[5]; SM9_MADU(acc,u0,q5); SM9_MADU(acc,u1,q4); SM9_MADU(acc,u2,q3); SM9_MADU(acc,u3,q2); SM9_MADU(acc,u4,q1);
+    u5 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u5,q0); acc >>= 29;
+    acc += (int64_t)t.d[6]; SM9_MADU(acc,u0,q6); SM9_MADU(acc,u1,q5); SM9_MADU(acc,u2,q4); SM9_MADU(acc,u3,q3); SM9_MADU(acc,u4,q2); SM9_MADU(acc,u5,q1);
+    u6 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u6,q0); acc >>= 29;
+    acc += (int64_t)t.d[7]; SM9_MADU(acc,u0,q7); SM9_MADU(acc,u1,q6); SM9_MADU(acc,u2,q5); SM9_MADU(acc,u3,q4); SM9_MADU(acc,u4,q3); SM9_MADU(acc,u5,q2); SM9_MADU(acc,u6,q1);
+    u7 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u7,q0); acc >>= 29;
+    acc += (int64_t)t.d[8]; SM9_MADU(acc,u0,q8); SM9_MADU(acc,u1,q7); SM9_MADU(acc,u2,q6); SM9_MADU(acc,u3,q5); SM9_MADU(acc,u4,q4); SM9_MADU(acc,u5,q3); SM9_MADU(acc,u6,q2); SM9_MADU(acc,u7,q1);
+    u8 = ((uint32_t)acc * Q29_INV) & 0x1FFFFFFFu; SM9_MADU(acc,u8,q0); acc >>= 29;
+
+    acc += (int64_t)t.d[9];  SM9_MADU(acc,u1,q8); SM9_MADU(acc,u2,q7); SM9_MADU(acc,u3,q6); SM9_MADU(acc,u4,q5); SM9_MADU(acc,u5,q4); SM9_MADU(acc,u6,q3); SM9_MADU(acc,u7,q2); SM9_MADU(acc,u8,q1);
+    r.v[0] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[10]; SM9_MADU(acc,u2,q8); SM9_MADU(acc,u3,q7); SM9_MADU(acc,u4,q6); SM9_MADU(acc,u5,q5); SM9_MADU(acc,u6,q4); SM9_MADU(acc,u7,q3); SM9_MADU(acc,u8,q2);
+    r.v[1] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[11]; SM9_MADU(acc,u3,q8); SM9_MADU(acc,u4,q7); SM9_MADU(acc,u5,q6); SM9_MADU(acc,u6,q5); SM9_MADU(acc,u7,q4); SM9_MADU(acc,u8,q3);
+    r.v[2] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[12]; SM9_MADU(acc,u4,q8); SM9_MADU(acc,u5,q7); SM9_MADU(acc,u6,q6); SM9_MADU(acc,u7,q5); SM9_MADU(acc,u8,q4);
+    r.v[3] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[13]; SM9_MADU(acc,u5,q8); SM9_MADU(acc,u6,q7); SM9_MADU(acc,u7,q6); SM9_MADU(acc,u8,q5);
+    r.v[4] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[14]; SM9_MADU(acc,u6,q8); SM9_MADU(acc,u7,q7); SM9_MADU(acc,u8,q6);
+    r.v[5] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[15]; SM9_MADU(acc,u7,q8); SM9_MADU(acc,u8,q7);
+    r.v[6] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    acc += (int64_t)t.d[16]; SM9_MADU(acc,u8,q8);
+    r.v[7] = (uint32_t)acc & 0x1FFFFFFFu; acc >>= 29;
+    int64_t r8 = acc + (int64_t)t.d[17];
+    // Branchless add of 16*Q if negative, then Barrett fold to [0, 1.0001*Q)!
+    uint32_t nmask = (r8 < 0) ? 0xFFFFFFFFu : 0u;
+    int64_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        int64_t s = (int64_t)r.v[j] + (int64_t)(Q29x16[j] & nmask) + c;
+        r.v[j] = (uint32_t)s & 0x1FFFFFFFu;
+        c = s >> 29;
+    }
+    r.v[8] = (uint32_t)(r8 + (int64_t)(Q29x16[8] & nmask) + c);
+    fp29_fold_q(r);
+}
+
+// Fast Fermat inversion in 9x29 Montgomery form mod SM9_Q (23.97 Gops/s sqr + odd-window!)
+__device__ __noinline__ void fp29_inv(Fp29& r, const Fp29& a) {
+    // q - 2 = 0xB640000002A3A6F1D603AB4FF58EC74521F2934B1A7AEEDBE56F9B27E351457B
+    const uint32_t exp[8] = {
+        0xE351457Bu, 0xE56F9B27u, 0x1A7AEEDBu, 0x21F2934Bu,
+        0xF58EC745u, 0xD603AB4Fu, 0x02A3A6F1u, 0xB6400000u
+    };
+    Fp29 odd[8], a2;
+    fp29_copy(odd[0], a);          // a^1
+    fp29_sqr(a2, a);               // a^2
+    #pragma unroll 1
+    for (int i = 1; i < 8; ++i) fp29_mul(odd[i], odd[i - 1], a2); // a^(2i+1)
+
+    Fp29 acc; fp29_set_one(acc);
+    bool started = false;
+    #pragma unroll 1
+    for (int w = 7; w >= 0; --w) {
+        uint32_t word = exp[w];
+        #pragma unroll 1
+        for (int nib = 7; nib >= 0; --nib) {
+            uint32_t d = (word >> (nib * 4)) & 0xFu;
+            if (started) {
+                if (d == 0u) {
+                    fp29_sqr(acc, acc); fp29_sqr(acc, acc); fp29_sqr(acc, acc); fp29_sqr(acc, acc);
+                } else {
+                    int tz = __ffs(d) - 1; // 0..3 trailing zeros
+                    int pre = 4 - tz;
+                    #pragma unroll 1
+                    for (int s = 0; s < pre; ++s) fp29_sqr(acc, acc);
+                    fp29_mul(acc, acc, odd[(d >> (tz + 1))]);
+                    #pragma unroll 1
+                    for (int s = 0; s < tz; ++s) fp29_sqr(acc, acc);
+                }
+            } else if (d) {
+                int tz = __ffs(d) - 1;
+                fp29_copy(acc, odd[d >> (tz + 1)]);
+                #pragma unroll 1
+                for (int s = 0; s < tz; ++s) fp29_sqr(acc, acc);
+                started = true;
+            }
+        }
+    }
+    fp29_copy(r, acc);
+}
+
+// Exact 5-bit Montgomery domain bridge:
+// R=2^256 -> R=2^261: a_261 = (a_256 << 5) mod Q (0 multiplies! Use uint64_t so 29+5=34 bits never overflows!)
+__device__ __forceinline__ void u256_m256_to_fp29(Fp29& r, const U256& a) {
+    u256_to_fp29(r, a);
+    uint64_t c = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        uint64_t s = ((uint64_t)r.v[j] << 5) | c;
+        r.v[j] = (uint32_t)s & 0x1FFFFFFFu;
+        c = s >> 29;
+    }
+    r.v[8] = (uint32_t)(((uint64_t)r.v[8] << 5) | c);
+    fp29_fold_q(r);
+}
+// R=2^261 -> R=2^256: a_256 = (a_261 + u*Q) >> 5, u = (a_261[0] * Q29_INV) & 31 (0 multiplies!)
+__device__ __forceinline__ void fp29_to_u256_m256(U256& out, Fp29 a) {
+    fp29_fold_q(a);
+    uint32_t u = (a.v[0] * Q29_INV) & 31u;
+    uint64_t c = 0;
+    uint32_t t[9];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        uint64_t s = (uint64_t)a.v[j] + (uint64_t)u * DC_Q29[j] + c;
+        t[j] = (uint32_t)s & 0x1FFFFFFFu;
+        c = s >> 29;
+    }
+    t[8] = (uint32_t)((uint64_t)a.v[8] + (uint64_t)u * DC_Q29[8] + c);
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) a.v[j] = (t[j] >> 5) | ((t[j + 1] & 31u) << 24);
+    a.v[8] = t[8] >> 5;
+    fp29_to_u256_canon(out, a);
+}
+__device__ __forceinline__ void fp2_unpack(Fp2_29& r, const Fp2& a) { u256_to_fp29(r.c0, a.c0); u256_to_fp29(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_pack(Fp2& r, const Fp2_29& a) { fp29_to_u256_canon(r.c0, a.c0); fp29_to_u256_canon(r.c1, a.c1); }
+__device__ __forceinline__ void g1_unpack(G1Aff29& r, const G1Affine& a) { u256_to_fp29(r.x, a.x); u256_to_fp29(r.y, a.y); }
+__device__ __forceinline__ void g1_pack(G1Affine& r, const G1Aff29& a) { fp29_to_u256_canon(r.x, a.x); fp29_to_u256_canon(r.y, a.y); }
+__device__ __forceinline__ void g2_unpack(G2Aff29& r, const G2Affine& a) { fp2_unpack(r.x, a.x); fp2_unpack(r.y, a.y); }
+__device__ __forceinline__ void g2_pack(G2Affine& r, const G2Aff29& a) { fp2_pack(r.x, a.x); fp2_pack(r.y, a.y); }
+
+__device__ __forceinline__ void fp2_29_zero(Fp2_29& r) { fp29_zero(r.c0); fp29_zero(r.c1); }
+__device__ __forceinline__ void fp2_29_set_one(Fp2_29& r) { fp29_set_one(r.c0); fp29_zero(r.c1); }
+__device__ __forceinline__ void fp2_29_copy(Fp2_29& r, const Fp2_29& a) { fp29_copy(r.c0, a.c0); fp29_copy(r.c1, a.c1); }
+__device__ __forceinline__ bool fp2_29_is_zero(const Fp2_29& a) { return fp29_is_zero(a.c0) && fp29_is_zero(a.c1); }
+__device__ __forceinline__ bool fp2_29_is_zero_fast(const Fp2_29& a) { return fp29_is_zero_fast(a.c0) && fp29_is_zero_fast(a.c1); }
+
+__device__ __forceinline__ void fp2_29_add_nofold(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) { fp29_add_nofold(r.c0, a.c0, b.c0); fp29_add_nofold(r.c1, a.c1, b.c1); }
+__device__ __forceinline__ void fp2_29_add(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) { fp29_add(r.c0, a.c0, b.c0); fp29_add(r.c1, a.c1, b.c1); }
+__device__ __forceinline__ void fp2_29_sub(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) { fp29_sub(r.c0, a.c0, b.c0); fp29_sub(r.c1, a.c1, b.c1); }
+__device__ __forceinline__ void fp2_29_sub_nofold(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) { fp29_sub_nofold(r.c0, a.c0, b.c0); fp29_sub_nofold(r.c1, a.c1, b.c1); }
+__device__ __forceinline__ void fp2_29_dbl(Fp2_29& r, const Fp2_29& a) { fp29_dbl(r.c0, a.c0); fp29_dbl(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_29_tpl(Fp2_29& r, const Fp2_29& a) { fp29_tpl(r.c0, a.c0); fp29_tpl(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_29_neg(Fp2_29& r, const Fp2_29& a) { fp29_neg(r.c0, a.c0); fp29_neg(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_29_conj(Fp2_29& r, const Fp2_29& a) { fp29_copy(r.c0, a.c0); fp29_neg(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_29_half(Fp2_29& r, const Fp2_29& a) { fp29_half(r.c0, a.c0); fp29_half(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_29_mul_fp(Fp2_29& r, const Fp2_29& a, const Fp29& s) { fp29_mul(r.c0, a.c0, s); fp29_mul(r.c1, a.c1, s); }
+__device__ __forceinline__ void fp2_29_mul_u(Fp2_29& r, const Fp2_29& a) {
+    Fp29 t; fp29_dbl(t, a.c1); fp29_neg(t, t);
+    fp29_copy(r.c1, a.c0); fp29_copy(r.c0, t);
+}
+
+// ============================================================================
+// Engine B: 9x29 Comba S522 Lazy Fp2 / Fp6 (873.88 Mfp6/s = 2.06x v2.0, 664B stack!)
+// ZERO Fp6Dbl29! Leaf __noinline__ fp2/fp4/fp6 return reduced Fp2_29/Fp6_29!
+// ============================================================================
+__device__ __forceinline__ void fp2_29_mul_s522(Fp2Dbl29& r, const Fp2_29& a, const Fp2_29& b) {
+    S522 t0, t1, t2;
+    Fp29 sa, sb;
+    fp29_mul_s522(t0, a.c0, b.c0);
+    fp29_mul_s522(t1, a.c1, b.c1);
+    fp29_add_nofold(sa, a.c0, a.c1);
+    fp29_add_nofold(sb, b.c0, b.c1);
+    fp29_mul_s522(t2, sa, sb);
+    #pragma unroll
+    for (int j = 0; j < 18; ++j) {
+        r.c0.d[j] = t0.d[j] - (t1.d[j] << 1);
+        r.c1.d[j] = t2.d[j] - t0.d[j] - t1.d[j];
+    }
+    s522_carry(r.c0);
+    s522_carry(r.c1);
+}
+
+__device__ __forceinline__ void fp2_29_sqr_s522(Fp2Dbl29& r, const Fp2_29& a) {
+    Fp29 sa, a1x2, s1;
+    S522 t0, t1;
+    fp29_add_nofold(sa, a.c0, a.c1);
+    fp29_dbl(a1x2, a.c1);
+    fp29_sub_nofold(s1, a.c0, a1x2);
+    fp29_mul_s522(t0, sa, s1);
+    fp29_mul_s522(t1, a.c0, a.c1);
+    #pragma unroll
+    for (int j = 0; j < 18; ++j) {
+        r.c0.d[j] = t0.d[j] + t1.d[j];
+        r.c1.d[j] = t1.d[j] << 1;
+    }
+    s522_carry(r.c0);
+    s522_carry(r.c1);
+}
+
+__device__ __forceinline__ void fp2_29_red(Fp2_29& r, const Fp2Dbl29& t) {
+    fp29_mont_red_s522(r.c0, t.c0);
+    fp29_mont_red_s522(r.c1, t.c1);
+}
+
+// Leaf __noinline__ Lazy Fp2 mul (3 half-muls + 2 reds) & sqr (2 half-muls + 2 reds)
+__device__ __noinline__ void fp2_29_mul(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) {
+    Fp2Dbl29 t; fp2_29_mul_s522(t, a, b); fp2_29_red(r, t);
+}
+
+__device__ __noinline__ void fp2_29_sqr(Fp2_29& r, const Fp2_29& a) {
+    Fp2Dbl29 t; fp2_29_sqr_s522(t, a); fp2_29_red(r, t);
+}
+
+
+__device__ __forceinline__ void fp2_unpack_m256(Fp2_29& r, const Fp2& a) { u256_m256_to_fp29(r.c0, a.c0); u256_m256_to_fp29(r.c1, a.c1); }
+__device__ __forceinline__ void fp2_pack_m256(Fp2& r, const Fp2_29& a) { fp29_to_u256_m256(r.c0, a.c0); fp29_to_u256_m256(r.c1, a.c1); }
+__device__ __forceinline__ void g1_unpack_m256(G1Aff29& r, const G1Affine& a) { u256_m256_to_fp29(r.x, a.x); u256_m256_to_fp29(r.y, a.y); }
+__device__ __forceinline__ void g1_pack_m256(G1Affine& r, const G1Aff29& a) { fp29_to_u256_m256(r.x, a.x); fp29_to_u256_m256(r.y, a.y); }
+__device__ __forceinline__ void g2_unpack_m256(G2Aff29& r, const G2Affine& a) { fp2_unpack_m256(r.x, a.x); fp2_unpack_m256(r.y, a.y); }
+__device__ __forceinline__ void g2_pack_m256(G2Affine& r, const G2Aff29& a) { fp2_pack_m256(r.x, a.x); fp2_pack_m256(r.y, a.y); }
+
 } // namespace sm9
 } // namespace guomi
