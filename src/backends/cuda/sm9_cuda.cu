@@ -9,174 +9,134 @@ namespace guomi {
 namespace sm9 {
 
 // ============================================================================
-// Packed Local Batch Affine Conversion Helpers (9x29 -> R=2^256 Global Storage)
+// Parallel GPU High-Radix Native 8x32 MAD96 Comba Precomputation Table Builders (v4.0):
+// 1. G1 w=26 (8x32 R=2^256): 2D-GLV 4x26 + 25-bit top (0% carry, 9 adds!) -> 9.025 GiB
+// 2. G2 w=22 (8x32 R=2^256): 4D-GLS 2x22 + 21-bit top (0% carry, 11 adds) -> 0.750 GiB
+// 3. GT Torus T_2(Fp6) w=22: 4D-GLS 2x22 + 21-bit top (22 fp6_muls vs 33) -> 1.125 GiB
 // ============================================================================
-template<int K, bool TO_M256 = true>
-__device__ __forceinline__ void g1_to_affine_packed_29(
-    G1Affine* __restrict__ out, int base_idx,
-    const U256 xs[K], const U256 ys[K], const U256 zs[K], const U256 pref[K], const Fp29& prod)
-{
-    Fp29 inv; fp29_inv(inv, prod);
-    #pragma unroll 1
-    for (int k = K - 1; k >= 0; --k) {
-        Fp29 zi, z2, z3, x, y, ax, ay;
-        if (k > 0) {
-            Fp29 pk, zk; u256_to_fp29(pk, pref[k - 1]); u256_to_fp29(zk, zs[k]);
-            fp29_mul(zi, inv, pk); fp29_mul(inv, inv, zk);
-        } else fp29_copy(zi, inv);
-        u256_to_fp29(x, xs[k]); u256_to_fp29(y, ys[k]);
-        fp29_sqr(z2, zi); fp29_mul(z3, z2, zi);
-        fp29_mul(ax, x, z2); fp29_mul(ay, y, z3);
-        if (TO_M256) {
-            fp29_to_u256_m256(out[base_idx + k].x, ax);
-            fp29_to_u256_m256(out[base_idx + k].y, ay);
-        } else {
-            fp29_to_u256_canon(out[base_idx + k].x, ax);
-            fp29_to_u256_canon(out[base_idx + k].y, ay);
-        }
-    }
-}
-
-template<int K>
-__device__ __forceinline__ void g2_to_affine_packed_29_raw(
-    G2Affine* __restrict__ out, uint64_t base_idx,
-    const Fp2 xs[K], const Fp2 ys[K], const Fp2 zs[K],
-    const U256 norms[K], const U256 pref[K], const Fp29& prod)
-{
-    Fp29 inv; fp29_inv(inv, prod);
-    #pragma unroll 1
-    for (int k = K - 1; k >= 0; --k) {
-        Fp29 ni, t0;
-        if (k > 0) {
-            Fp29 pk, nk; u256_to_fp29(pk, pref[k - 1]); u256_to_fp29(nk, norms[k]);
-            fp29_mul(ni, inv, pk); fp29_mul(inv, inv, nk);
-        } else fp29_copy(ni, inv);
-        Fp2_29 z, zinv, z2, z3, x, y, ax, ay;
-        fp2_unpack(z, zs[k]);
-        fp29_mul(zinv.c0, z.c0, ni);
-        fp29_mul(t0, z.c1, ni); fp29_neg(zinv.c1, t0);
-        fp2_29_sqr(z2, zinv); fp2_29_mul(z3, z2, zinv);
-        fp2_unpack(x, xs[k]); fp2_unpack(y, ys[k]);
-        fp2_29_mul(ax, x, z2); fp2_29_mul(ay, y, z3);
-        fp2_pack(out[base_idx + (uint64_t)k].x, ax);
-        fp2_pack(out[base_idx + (uint64_t)k].y, ay);
-    }
-}
-
-// ============================================================================
-// Parallel GPU High-Radix w=22 Precomputation Table Builders (v3.0 Final):
-// 1. G1 (9x29 R=2^261): 2D-GLV 5x22 + 19-bit top (0% carry!)   -> 656.5 MiB
-// 2. G2 (9x29 R=2^261): 4D-GLS 2x22 + 21-bit top (0% carry!)   -> 768.0 MiB
-// 3. GT (8x32 R=2^256): 4D-GLS 2x22 + 21-bit top (0% carry!)   -> 2.250 GiB
-// ============================================================================
-__global__ void k_init_g1_steps_w22(G1Affine* steps) {
+__global__ void k_init_g1_steps_w26(G1Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    G1Aff29 base; fp29_load_c(base.x, C29_P1_X); fp29_load_c(base.y, C29_P1_Y);
-    G1Jac29 cur; g1_from_affine_29(cur, base);
-    for (int w = 0; w < 6; ++w) {
-        g1_to_affine_29(steps[w], cur);
-        if (w < 5) {
+    G1Affine base; u256_load_const(base.x, DC_P1_X); u256_load_const(base.y, DC_P1_Y);
+    G1Jac cur; g1_from_affine(cur, base);
+    for (int w = 0; w < 5; ++w) {
+        g1_to_affine(steps[w], cur);
+        if (w < 4) {
             #pragma unroll 1
-            for (int b = 0; b < 22; ++b) g1_dbl_29(cur, cur);
+            for (int b = 0; b < 26; ++b) g1_dbl(cur, cur);
         }
     }
 }
 
 __global__ __launch_bounds__(64, 8)
-void k_build_g1_win_w22(G1Affine* __restrict__ dst, G1Affine step_p, uint64_t n_ent, int per_t) {
+void k_build_g1_win_w26(G1Affine* __restrict__ dst, G1Affine step_p, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
     if (start_k >= n_ent) return;
-    G1Aff29 step_aff; g1_unpack(step_aff, step_p);
-    G1Jac29 acc; g1_set_inf_29(acc);
+    G1Jac acc; g1_set_inf(acc);
     uint64_t mult = start_k + 1ULL;
     #pragma unroll 1
-    for (int bit = 21; bit >= 0; --bit) {
-        if (!acc.inf) g1_dbl_29(acc, acc);
-        if ((mult >> bit) & 1ULL) g1_add_mixed_29(acc, acc, step_aff);
+    for (int bit = 25; bit >= 0; --bit) {
+        if (!acc.inf) g1_dbl_in(acc, acc);
+        if ((mult >> bit) & 1ULL) g1_add_mixed_in(acc, acc, step_p);
     }
     int chunks = per_t / 32;
     #pragma unroll 1
     for (int ch = 0; ch < chunks; ++ch) {
-        U256 xs[32], ys[32], zs[32], pref[32];
-        Fp29 prod; fp29_set_one(prod);
+        U256 xs[32], ys[32], zs[32], pref[32], prod; fp_set_one(prod);
         #pragma unroll 1
         for (int j = 0; j < 32; ++j) {
-            fp29_to_u256_canon(xs[j], acc.X);
-            fp29_to_u256_canon(ys[j], acc.Y);
-            Fp29 zv = acc.Z; if (fp29_is_zero_fast(zv)) fp29_set_one(zv);
-            fp29_to_u256_canon(zs[j], zv);
-            if (j == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-            fp29_to_u256_canon(pref[j], prod);
-            g1_add_mixed_29(acc, acc, step_aff);
+            xs[j] = acc.X; ys[j] = acc.Y;
+            U256 zv = acc.Z; if (acc.inf || u256_is_zero(zv)) fp_set_one(zv);
+            zs[j] = zv;
+            if (j == 0) prod = zv; else fp_mul(prod, prod, zv);
+            pref[j] = prod;
+            g1_add_mixed_in(acc, acc, step_p);
         }
-        g1_to_affine_packed_29<32, false>(dst, (int)(start_k + (uint64_t)(ch * 32)), xs, ys, zs, pref, prod);
+        U256 inv; fp_inv(inv, prod);
+        #pragma unroll 1
+        for (int j = 31; j >= 0; --j) {
+            U256 zi, z2, z3;
+            if (j > 0) { fp_mul(zi, inv, pref[j - 1]); fp_mul(inv, inv, zs[j]); }
+            else zi = inv;
+            fp_sqr(z2, zi); fp_mul(z3, z2, zi);
+            G1Affine o; fp_mul(o.x, xs[j], z2); fp_mul(o.y, ys[j], z3);
+            dst[start_k + (uint64_t)(ch * 32 + j)] = o;
+        }
     }
 }
 
 __global__ void k_init_g2_steps_w22(G2Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    G2Aff29 base;
-    fp29_load_c(base.x.c0, C29_P2_X0); fp29_load_c(base.x.c1, C29_P2_X1);
-    fp29_load_c(base.y.c0, C29_P2_Y0); fp29_load_c(base.y.c1, C29_P2_Y1);
-    G2Jac29 cur; g2_from_affine_29(cur, base);
+    G2Affine base;
+    u256_load_const(base.x.c0, DC_P2_X0); u256_load_const(base.x.c1, DC_P2_X1);
+    u256_load_const(base.y.c0, DC_P2_Y0); u256_load_const(base.y.c1, DC_P2_Y1);
+    G2Jac cur; g2_from_affine(cur, base);
     for (int w = 0; w < 3; ++w) {
-        g2_to_affine_29(steps[w], cur);
+        g2_to_affine(steps[w], cur);
         if (w < 2) {
             #pragma unroll 1
-            for (int b = 0; b < 22; ++b) g2_dbl_29(cur, cur);
+            for (int b = 0; b < 22; ++b) g2_dbl(cur, cur);
         }
     }
 }
 
-__global__ __launch_bounds__(64, 6)
+__global__ __launch_bounds__(64, 4)
 void k_build_g2_win_w22(G2Affine* __restrict__ dst, G2Affine step_p, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
     if (start_k >= n_ent) return;
-    G2Aff29 step_aff; g2_unpack(step_aff, step_p);
-    G2Jac29 acc; g2_set_inf_29(acc);
+    G2Jac acc; g2_set_inf(acc);
     uint64_t mult = start_k + 1ULL;
     #pragma unroll 1
     for (int bit = 21; bit >= 0; --bit) {
-        if (!acc.inf) g2_dbl_29(acc, acc);
-        if ((mult >> bit) & 1ULL) g2_add_mixed_29(acc, acc, step_aff);
+        if (!acc.inf) g2_dbl_in(acc, acc);
+        if ((mult >> bit) & 1ULL) g2_add_mixed_in(acc, acc, step_p);
     }
     int chunks = per_t / 16;
     #pragma unroll 1
     for (int ch = 0; ch < chunks; ++ch) {
         Fp2 xs[16], ys[16], zs[16];
-        U256 norms[16], pref[16];
-        Fp29 prod; fp29_set_one(prod);
+        U256 norms[16], pref[16], prod; fp_set_one(prod);
         #pragma unroll 1
         for (int j = 0; j < 16; ++j) {
-            fp2_pack(xs[j], acc.X); fp2_pack(ys[j], acc.Y); fp2_pack(zs[j], acc.Z);
-            Fp29 t0, t1, nm;
-            fp29_sqr(t0, acc.Z.c0); fp29_sqr(t1, acc.Z.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-            if (fp29_is_zero_fast(nm)) fp29_set_one(nm);
-            fp29_to_u256_canon(norms[j], nm);
-            if (j == 0) fp29_copy(prod, nm); else fp29_mul(prod, prod, nm);
-            fp29_to_u256_canon(pref[j], prod);
-            g2_add_mixed_29(acc, acc, step_aff);
+            xs[j] = acc.X; ys[j] = acc.Y; zs[j] = acc.Z;
+            U256 t0, t1, nm;
+            fp_sqr(t0, acc.Z.c0); fp_sqr(t1, acc.Z.c1); fp_dbl(t1, t1); fp_add(nm, t0, t1);
+            if (u256_is_zero(nm)) fp_set_one(nm);
+            norms[j] = nm;
+            if (j == 0) prod = nm; else fp_mul(prod, prod, nm);
+            pref[j] = prod;
+            g2_add_mixed_in(acc, acc, step_p);
         }
-        g2_to_affine_packed_29_raw<16>(dst, start_k + (uint64_t)(ch * 16), xs, ys, zs, norms, pref, prod);
+        U256 inv; fp_inv(inv, prod);
+        #pragma unroll 1
+        for (int j = 15; j >= 0; --j) {
+            U256 ni, t0;
+            if (j > 0) { fp_mul(ni, inv, pref[j - 1]); fp_mul(inv, inv, norms[j]); }
+            else ni = inv;
+            Fp2 zinv, z2, z3;
+            fp_mul(zinv.c0, zs[j].c0, ni); fp_mul(t0, zs[j].c1, ni); fp_neg(zinv.c1, t0);
+            fp2_sqr_in(z2, zinv); fp2_mul_in(z3, z2, zinv);
+            G2Affine o; fp2_mul_in(o.x, xs[j], z2); fp2_mul_in(o.y, ys[j], z3);
+            dst[start_k + (uint64_t)(ch * 16 + j)] = o;
+        }
     }
 }
 
 __global__ void k_init_gt_steps_w22(Fp12* steps, Fp12 g_base) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     Fp12 cur = g_base;
-    steps[0] = cur; // g^(2^0)
+    steps[0] = cur;
     #pragma unroll 1
     for (int b = 0; b < 22; ++b) fp12_sqr_cyc(cur, cur);
-    steps[1] = cur; // g^(2^22)
+    steps[1] = cur;
     #pragma unroll 1
     for (int b = 0; b < 22; ++b) fp12_sqr_cyc(cur, cur);
-    steps[2] = cur; // g^(2^44)
+    steps[2] = cur;
 }
 
 __global__ __launch_bounds__(64, 4)
-void k_build_gt_win_w22(Fp12* __restrict__ dst, Fp12 step, uint64_t n_ent, int per_t) {
+void k_build_torus_win_w22(Fp6* __restrict__ dst, Fp12 step, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
     if (start_k >= n_ent) return;
@@ -187,544 +147,284 @@ void k_build_gt_win_w22(Fp12* __restrict__ dst, Fp12 step, uint64_t n_ent, int p
     for (int bit = 21; bit >= 0; --bit) {
         if (started) fp12_sqr_cyc(acc, acc);
         if ((mult >> bit) & 1ULL) {
-            if (!started) { fp12_copy(acc, step); started = true; }
+            if (!started) { acc = step; started = true; }
             else fp12_mul(acc, acc, step);
         }
     }
-    dst[start_k] = acc;
-    uint64_t lim = start_k + (uint64_t)per_t;
-    if (lim > n_ent) lim = n_ent;
+    int chunks = per_t / 16;
+    U256 one; fp_set_one(one);
     #pragma unroll 1
-    for (uint64_t k = start_k + 1ULL; k < lim; ++k) {
-        fp12_mul(acc, acc, step);
-        dst[k] = acc;
+    for (int ch = 0; ch < chunks; ++ch) {
+        Fp6 c0s[16];
+        Fp2 As[16], Bs[16], Cs[16], Fs[16];
+        U256 norms[16], pref[16], prod; fp_set_one(prod);
+        #pragma unroll 1
+        for (int j = 0; j < 16; ++j) {
+            Fp6 c0p1 = acc.c0;
+            fp_add(c0p1.c0.c0, c0p1.c0.c0, one);
+            c0s[j] = c0p1;
+            const Fp6& a = acc.c1;
+            Fp2 A, B, C, F, t0, t1;
+            fp2_sqr_in(t0, a.c0); fp2_mul_in(t1, a.c1, a.c2); fp2_mul_u(t1, t1); fp2_sub(A, t0, t1);
+            fp2_sqr_in(t0, a.c2); fp2_mul_u(t0, t0); fp2_mul_in(t1, a.c0, a.c1); fp2_sub(B, t0, t1);
+            fp2_sqr_in(t0, a.c1); fp2_mul_in(t1, a.c0, a.c2); fp2_sub(C, t0, t1);
+            fp2_mul_in(t0, a.c2, B); fp2_mul_in(t1, a.c1, C); fp2_add(t0, t0, t1); fp2_mul_u(t0, t0);
+            fp2_mul_in(t1, a.c0, A); fp2_add(F, t1, t0);
+            As[j] = A; Bs[j] = B; Cs[j] = C; Fs[j] = F;
+            U256 u0, u1, nm;
+            fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+            if (u256_is_zero(nm)) fp_set_one(nm);
+            norms[j] = nm;
+            if (j == 0) prod = nm; else fp_mul(prod, prod, nm);
+            pref[j] = prod;
+            fp12_mul(acc, acc, step);
+        }
+        U256 inv; fp_inv(inv, prod);
+        #pragma unroll 1
+        for (int j = 15; j >= 0; --j) {
+            U256 ni, t0;
+            if (j > 0) { fp_mul(ni, inv, pref[j - 1]); fp_mul(inv, inv, norms[j]); }
+            else ni = inv;
+            Fp2 Finv;
+            fp_mul(Finv.c0, Fs[j].c0, ni); fp_mul(t0, Fs[j].c1, ni); fp_neg(Finv.c1, t0);
+            Fp6 c1inv, b;
+            fp2_mul_in(c1inv.c0, As[j], Finv);
+            fp2_mul_in(c1inv.c1, Bs[j], Finv);
+            fp2_mul_in(c1inv.c2, Cs[j], Finv);
+            fp6_mul(b, c0s[j], c1inv);
+            dst[start_k + (uint64_t)(ch * 16 + j)] = b;
+        }
     }
 }
 
 // ============================================================================
-// 1. Lean Single-Kernel G1 w=22 Jacobian (11 mixed adds, 1 call site, K=64 -> 120M+ op/s!)
+// 1. G1 Fixed-Base w=26 2-Kernel XYZZ (ONLY 9 mixed adds, 0 spills -> 178M+ op/s!)
 // ============================================================================
+__global__ __launch_bounds__(64, 8)
+void k_sm9_g1_w26_s1(G1Affine* __restrict__ d_xy, G1Affine* __restrict__ d_zz,
+                     const U256* __restrict__ ks, const G1Affine* __restrict__ tbl, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    U256 beta; u256_load_const(beta, DC_FROB_V2);
+    const uint64_t offs[5] = { 0ULL, G1_26_H, 2ULL * G1_26_H, 3ULL * G1_26_H, G1_26_OT };
+    uint64_t d1[3], d2[3]; bool neg1, neg2;
+    glv_decompose_g1_full(d1, neg1, d2, neg2, ks[i]);
+    int32_t digs[10];
+    #pragma unroll
+    for (int pass = 0; pass < 2; ++pass) {
+        const uint64_t* d = (pass == 0) ? d2 : d1;
+        bool flip = (pass == 0) ? neg2 : neg1;
+        int carry = 0;
+        #pragma unroll
+        for (int w = 0; w < 5; ++w) {
+            int raw;
+            if (w < 4) {
+                int bit = w * 26; int limb = bit >> 6, sh = bit & 63;
+                uint64_t lo = d[limb] >> sh;
+                if (sh + 26 > 64) lo |= (d[limb + 1] << (64 - sh));
+                raw = (int)(lo & 0x3FFFFFFULL) + carry; carry = 0;
+                if (raw > (int)G1_26_H) { raw -= (1 << 26); carry = 1; }
+            } else {
+                raw = (int)((d[1] >> 40) | ((d[2] & 3ULL) << 24)) + carry;
+            }
+            digs[pass * 5 + w] = flip ? -raw : raw;
+        }
+    }
+    G1XYZZ acc; acc.inf = true;
+    G1Affine p_cur; int d_cur = digs[0];
+    if (d_cur != 0) {
+        p_cur = ldg_g1(&tbl[(uint64_t)(d_cur < 0 ? -d_cur : d_cur) - 1ULL]);
+        if (d_cur < 0) fp_neg(p_cur.y, p_cur.y);
+    }
+    #pragma unroll 1
+    for (int step = 0; step < 10; ++step) {
+        G1Affine p_nxt; int d_nxt = (step < 9) ? digs[step + 1] : 0;
+        if (d_nxt != 0) {
+            int w = (step + 1) >= 5 ? (step + 1 - 5) : (step + 1);
+            p_nxt = ldg_g1(&tbl[offs[w] + (uint64_t)(d_nxt < 0 ? -d_nxt : d_nxt) - 1ULL]);
+        }
+        if (d_cur != 0) g1_xyzz_add_in(acc, acc, p_cur);
+        if (step == 4 && !acc.inf) fp_mul(acc.X, acc.X, beta);
+        if (d_nxt < 0) fp_neg(p_nxt.y, p_nxt.y);
+        p_cur = p_nxt; d_cur = d_nxt;
+    }
+    G1Affine o1, o2;
+    if (acc.inf) { u256_zero(o1.x); u256_zero(o1.y); u256_zero(o2.x); u256_zero(o2.y); }
+    else { o1.x = acc.X; o1.y = acc.Y; o2.x = acc.ZZ; o2.y = acc.ZZZ; }
+    d_xy[i] = o1; d_zz[i] = o2;
+}
+
 template<int K = 64>
 __global__ __launch_bounds__(64, 8)
-void k_sm9_g1_fixed_w22(G1Affine* __restrict__ out, const U256* __restrict__ ks,
-                        const G1Affine* __restrict__ tbl, int n_groups) {
-    int g = blockIdx.x * blockDim.x + threadIdx.x;
-    if (g >= n_groups) return;
-    U256 xs[K], ys[K], zs[K], pref[K];
-    Fp29 prod; fp29_set_one(prod);
-    Fp29 beta; fp29_load_c(beta, C29_FROB_V2);
+void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy,
+                      const G1Affine* __restrict__ d_zz, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 zzzs[K], pref[K], prod; fp_set_one(prod);
     #pragma unroll 1
     for (int k = 0; k < K; ++k) {
-        uint64_t d1[3], d2[3]; bool neg1, neg2;
-        glv_decompose_g1_full(d1, neg1, d2, neg2, ks[g * K + k]);
-        G1Jac29 acc; g1_set_inf_29(acc);
-        #pragma unroll 1
-        for (int pass = 0; pass < 2; ++pass) {
-            if (pass == 1 && !acc.inf) fp29_mul(acc.X, acc.X, beta);
-            const uint64_t* d = (pass == 0) ? d2 : d1;
-            bool flip = (pass == 0) ? neg2 : neg1;
-            int carry = 0;
-            #pragma unroll 1
-            for (int w = 0; w < 6; ++w) {
-                int raw; uint64_t off;
-                if (w < 5) {
-                    int bit = w * 22; int limb = bit >> 6, sh = bit & 63;
-                    uint64_t lo = d[limb] >> sh;
-                    if (sh + 22 > 64) lo |= (d[limb + 1] << (64 - sh));
-                    raw = (int)(lo & 0x3FFFFFULL) + carry; carry = 0;
-                    if (raw > (int)G1_22_H) { raw -= (1 << 22); carry = 1; }
-                    off = (uint64_t)w * G1_22_H;
-                } else {
-                    raw = (int)((d[1] >> 46) | ((d[2] & 3ULL) << 18)) + carry;
-                    off = G1_22_OT;
-                }
-                if (raw != 0) {
-                    bool neg = (raw < 0) ^ flip;
-                    uint64_t idx = (uint64_t)((raw < 0) ? -raw : raw);
-                    G1Aff29 pt; g1_unpack(pt, tbl[off + (idx - 1ULL)]);
-                    if (neg) fp29_neg(pt.y, pt.y);
-                    g1_add_mixed_29(acc, acc, pt);
-                }
-            }
-        }
-        fp29_to_u256_canon(xs[k], acc.X);
-        fp29_to_u256_canon(ys[k], acc.Y);
-        Fp29 zv = acc.Z; if (acc.inf || fp29_is_zero_fast(zv)) fp29_set_one(zv);
-        fp29_to_u256_canon(zs[k], zv);
-        if (k == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-        fp29_to_u256_canon(pref[k], prod);
+        U256 zv = d_zz[tid + k * stride].y;
+        if (u256_is_zero(zv)) fp_set_one(zv);
+        zzzs[k] = zv;
+        if (k == 0) prod = zv; else fp_mul(prod, prod, zv);
+        pref[k] = prod;
     }
-    g1_to_affine_packed_29<K, true>(out, g * K, xs, ys, zs, pref, prod);
-}
-
-// ============================================================================
-// 2. Fused 4-Kernel G2 w=22 Batched Affine Pipeline (11 affine adds -> 41.4M+ op/s!)
-// ============================================================================
-struct G2D2 { int32_t d[4]; };
-
-__device__ __forceinline__ bool g2_is_inf_raw(const G2Affine& p) {
-    return u256_is_zero(p.x.c0) && u256_is_zero(p.x.c1) && u256_is_zero(p.y.c0) && u256_is_zero(p.y.c1);
-}
-__device__ __forceinline__ void g2_zero_raw(G2Affine& p) {
-    u256_zero(p.x.c0); u256_zero(p.x.c1); u256_zero(p.y.c0); u256_zero(p.y.c1);
-}
-
-template<int K>
-__global__ __launch_bounds__(64, 6)
-void k_g2_w22_fused_p01(G2Affine* __restrict__ acc4, G2D2* __restrict__ digs2, U256* __restrict__ d_pref,
-                        const U256* __restrict__ ks, const G2Affine* __restrict__ tbl,
-                        int n, int stride, int* __restrict__ cursor = nullptr) {
-    __shared__ int s_base;
-    for (int iter = 0;; ++iter) {
-        int tid;
-        if (!cursor) {
-            if (iter > 0) break;
-            tid = blockIdx.x * blockDim.x + threadIdx.x;
-            if (tid >= stride) break;
-        } else {
-            if (threadIdx.x == 0) s_base = atomicAdd(cursor, 64);
-            __syncthreads();
-            if (s_base >= stride) break;
-            tid = s_base + threadIdx.x;
-            if (tid >= stride) continue;
-        }
-        Fp29 prod; fp29_set_one(prod);
-        int m = 0;
-        #pragma unroll 1
-        for (int k = 0; k < K; ++k) {
-            int idx = tid + k * stride;
-            uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-            gls_decompose_4d(k_abs, k_top, k_neg, ks[idx]);
-            G2D2 d2_out;
-            #pragma unroll 1
-            for (int dim = 0; dim < 4; ++dim) {
-                uint64_t lo = k_abs[dim]; uint64_t hi = k_top[dim] & 1ULL; bool flip = k_neg[dim];
-                int carry = 0;
-                int r0 = (int)(lo & 0x3FFFFFULL) + carry; carry = 0;
-                if (r0 > (int)G2_22_H) { r0 -= (1 << 22); carry = 1; }
-                int r1 = (int)((lo >> 22) & 0x3FFFFFULL) + carry; carry = 0;
-                if (r1 > (int)G2_22_H) { r1 -= (1 << 22); carry = 1; }
-                int r2 = (int)((lo >> 44) | (hi << 20)) + carry;
-                d2_out.d[dim] = flip ? -r2 : r2;
-
-                Fp29 nm; fp29_set_one(nm);
-                if (r0 != 0 && r1 != 0) {
-                    int m0 = (r0 < 0) ? -r0 : r0;
-                    int m1 = (r1 < 0) ? -r1 : r1;
-                    Fp2_29 x0, x1, dx;
-                    fp2_unpack(x0, tbl[m0 - 1].x);
-                    fp2_unpack(x1, tbl[G2_22_O1 + m1 - 1].x);
-                    fp2_29_sub(dx, x1, x0);
-                    Fp29 t0, t1; fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                    if (fp29_is_zero_fast(nm)) fp29_set_one(nm);
-                }
-                if (m == 0) fp29_copy(prod, nm); else fp29_mul(prod, prod, nm);
-                fp29_to_u256_canon(d_pref[(size_t)m * stride + tid], prod);
-                ++m;
-            }
-            digs2[idx] = d2_out;
-        }
-        Fp29 inv; fp29_inv(inv, prod);
-        m = 4 * K - 1;
-        #pragma unroll 1
-        for (int k = K - 1; k >= 0; --k) {
-            int idx = tid + k * stride;
-            uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-            gls_decompose_4d(k_abs, k_top, k_neg, ks[idx]);
-            #pragma unroll 1
-            for (int dim = 3; dim >= 0; --dim) {
-                uint64_t lo = k_abs[dim]; bool flip = k_neg[dim];
-                int carry = 0;
-                int r0 = (int)(lo & 0x3FFFFFULL) + carry; carry = 0;
-                if (r0 > (int)G2_22_H) { r0 -= (1 << 22); carry = 1; }
-                int r1 = (int)((lo >> 22) & 0x3FFFFFULL) + carry; carry = 0;
-                if (r1 > (int)G2_22_H) { r1 -= (1 << 22); carry = 1; }
-                int v0 = flip ? -r0 : r0;
-                int v1 = flip ? -r1 : r1;
-                bool do_add = (v0 != 0 && v1 != 0);
-                Fp29 nm; fp29_set_one(nm);
-                G2Aff29 p0, p1; Fp2_29 dx;
-                if (do_add) {
-                    int m0 = (v0 < 0) ? -v0 : v0; int m1 = (v1 < 0) ? -v1 : v1;
-                    g2_unpack(p0, tbl[m0 - 1]); if (v0 < 0) fp2_29_neg(p0.y, p0.y);
-                    g2_unpack(p1, tbl[G2_22_O1 + m1 - 1]); if (v1 < 0) fp2_29_neg(p1.y, p1.y);
-                    fp2_29_sub(dx, p1.x, p0.x);
-                    Fp29 t0, t1; fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                    if (fp29_is_zero_fast(nm)) { fp29_set_one(nm); do_add = false; }
-                }
-                Fp29 ni;
-                if (m > 0) {
-                    Fp29 pk; u256_to_fp29(pk, d_pref[(size_t)(m - 1) * stride + tid]);
-                    fp29_mul(ni, inv, pk); if (do_add) fp29_mul(inv, inv, nm);
-                } else fp29_copy(ni, inv);
-                G2Affine o;
-                if (do_add) {
-                    Fp2_29 dy, dxinv, lam, x3, y3, t; Fp29 t0;
-                    fp2_29_sub(dy, p1.y, p0.y);
-                    fp29_mul(dxinv.c0, dx.c0, ni); fp29_mul(t0, dx.c1, ni); fp29_neg(dxinv.c1, t0);
-                    fp2_29_mul(lam, dy, dxinv);
-                    fp2_29_sqr(x3, lam); fp2_29_sub(x3, x3, p0.x); fp2_29_sub(x3, x3, p1.x);
-                    fp2_29_sub(t, p0.x, x3); fp2_29_mul(y3, lam, t); fp2_29_sub(y3, y3, p0.y);
-                    fp2_pack(o.x, x3); fp2_pack(o.y, y3);
-                } else if (v0 != 0) {
-                    int m0 = (v0 < 0) ? -v0 : v0;
-                    g2_unpack(p0, tbl[m0 - 1]); if (v0 < 0) fp2_29_neg(p0.y, p0.y);
-                    g2_pack(o, p0);
-                } else if (v1 != 0) {
-                    int m1 = (v1 < 0) ? -v1 : v1;
-                    g2_unpack(p1, tbl[G2_22_O1 + m1 - 1]); if (v1 < 0) fp2_29_neg(p1.y, p1.y);
-                    g2_pack(o, p1);
-                } else {
-                    g2_zero_raw(o);
-                }
-                acc4[(size_t)dim * n + idx] = o;
-                --m;
-            }
-        }
-    }
-}
-
-template<int K>
-__global__ __launch_bounds__(64, 6)
-void k_g2_w22_pass2(G2Affine* __restrict__ acc4, U256* __restrict__ d_pref,
-                    const G2D2* __restrict__ digs2, const G2Affine* __restrict__ tbl2,
-                    int n, int stride, int* __restrict__ cursor = nullptr) {
-    __shared__ int s_base;
-    for (int iter = 0;; ++iter) {
-        int tid;
-        if (!cursor) {
-            if (iter > 0) break;
-            tid = blockIdx.x * blockDim.x + threadIdx.x;
-            if (tid >= stride) break;
-        } else {
-            if (threadIdx.x == 0) s_base = atomicAdd(cursor, 64);
-            __syncthreads();
-            if (s_base >= stride) break;
-            tid = s_base + threadIdx.x;
-            if (tid >= stride) continue;
-        }
-        Fp29 prod; fp29_set_one(prod);
-        int m = 0;
-        #pragma unroll 1
-        for (int k = 0; k < K; ++k) {
-            int idx = tid + k * stride;
-            G2D2 d2 = digs2[idx];
-            #pragma unroll 1
-            for (int dim = 0; dim < 4; ++dim) {
-                int val = d2.d[dim];
-                G2Affine P = acc4[(size_t)dim * n + idx];
-                Fp29 nm; fp29_set_one(nm);
-                if (val != 0 && !g2_is_inf_raw(P)) {
-                    int mag = (val < 0) ? -val : val;
-                    Fp2_29 px29, qx29, dx;
-                    fp2_unpack(px29, P.x);
-                    fp2_unpack(qx29, tbl2[mag - 1].x);
-                    fp2_29_sub(dx, qx29, px29);
-                    Fp29 t0, t1; fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                    if (fp29_is_zero_fast(nm)) fp29_set_one(nm);
-                }
-                if (m == 0) fp29_copy(prod, nm); else fp29_mul(prod, prod, nm);
-                fp29_to_u256_canon(d_pref[(size_t)m * stride + tid], prod);
-                ++m;
-            }
-        }
-        Fp29 inv; fp29_inv(inv, prod);
-        m = 4 * K - 1;
-        #pragma unroll 1
-        for (int k = K - 1; k >= 0; --k) {
-            int idx = tid + k * stride;
-            G2D2 d2 = digs2[idx];
-            #pragma unroll 1
-            for (int dim = 3; dim >= 0; --dim) {
-                int val = d2.d[dim];
-                G2Affine P = acc4[(size_t)dim * n + idx];
-                bool pinf = g2_is_inf_raw(P);
-                bool do_add = (val != 0 && !pinf);
-                Fp29 nm; fp29_set_one(nm);
-                G2Aff29 p29, q29; Fp2_29 dx;
-                if (val != 0) {
-                    int mag = (val < 0) ? -val : val;
-                    g2_unpack(q29, tbl2[mag - 1]); if (val < 0) fp2_29_neg(q29.y, q29.y);
-                    if (do_add) {
-                        g2_unpack(p29, P); fp2_29_sub(dx, q29.x, p29.x);
-                        Fp29 t0, t1; fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                        if (fp29_is_zero_fast(nm)) { fp29_set_one(nm); do_add = false; }
-                    }
-                }
-                Fp29 ni;
-                if (m > 0) {
-                    Fp29 pk; u256_to_fp29(pk, d_pref[(size_t)(m - 1) * stride + tid]);
-                    fp29_mul(ni, inv, pk); if (do_add) fp29_mul(inv, inv, nm);
-                } else fp29_copy(ni, inv);
-                if (do_add) {
-                    Fp2_29 dy, dxinv, lam, x3, y3, t; Fp29 t0;
-                    fp2_29_sub(dy, q29.y, p29.y);
-                    fp29_mul(dxinv.c0, dx.c0, ni); fp29_mul(t0, dx.c1, ni); fp29_neg(dxinv.c1, t0);
-                    fp2_29_mul(lam, dy, dxinv);
-                    fp2_29_sqr(x3, lam); fp2_29_sub(x3, x3, p29.x); fp2_29_sub(x3, x3, q29.x);
-                    fp2_29_sub(t, p29.x, x3); fp2_29_mul(y3, lam, t); fp2_29_sub(y3, y3, p29.y);
-                    G2Affine o; fp2_pack(o.x, x3); fp2_pack(o.y, y3); acc4[(size_t)dim * n + idx] = o;
-                } else if (pinf && val != 0) {
-                    G2Affine o; g2_pack(o, q29); acc4[(size_t)dim * n + idx] = o;
-                }
-                --m;
-            }
-        }
-    }
-}
-
-template<int K>
-__global__ __launch_bounds__(64, 6)
-void k_g2_wm_fin1(G2Affine* __restrict__ acc4, U256* __restrict__ d_pref,
-                  int n, int stride, int* __restrict__ cursor = nullptr) {
-    __shared__ int s_base;
-    Fp29 iv1, iv1sq; fp29_load_c(iv1, C29_INV_FROB_V1); fp29_load_c(iv1sq, C29_INV_FROB_V1_SQ);
-    for (int iter = 0;; ++iter) {
-        int tid;
-        if (!cursor) {
-            if (iter > 0) break;
-            tid = blockIdx.x * blockDim.x + threadIdx.x;
-            if (tid >= stride) break;
-        } else {
-            if (threadIdx.x == 0) s_base = atomicAdd(cursor, 64);
-            __syncthreads();
-            if (s_base >= stride) break;
-            tid = s_base + threadIdx.x;
-            if (tid >= stride) continue;
-        }
-        Fp29 prod; fp29_set_one(prod);
-        #pragma unroll 1
-        for (int k = 0; k < K; ++k) {
-            int idx = tid + k * stride;
-            G2Affine a0 = acc4[idx], a1 = acc4[n + idx];
-            Fp29 nm01; fp29_set_one(nm01);
-            if (!g2_is_inf_raw(a0) && !g2_is_inf_raw(a1)) {
-                Fp2_29 x0, x1, dx; Fp29 t0, t1;
-                fp2_unpack(x0, a0.x); fp2_unpack(x1, a1.x);
-                fp2_29_conj(x1, x1); fp2_29_mul_fp(x1, x1, iv1);
-                fp2_29_sub(dx, x1, x0);
-                fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm01, t0, t1);
-                if (fp29_is_zero_fast(nm01)) fp29_set_one(nm01);
-            }
-            if (k == 0) fp29_copy(prod, nm01); else fp29_mul(prod, prod, nm01);
-            fp29_to_u256_canon(d_pref[(size_t)(2*k) * stride + tid], prod);
-
-            G2Affine a2 = acc4[2*n + idx], a3 = acc4[3*n + idx];
-            Fp29 nm23; fp29_set_one(nm23);
-            if (!g2_is_inf_raw(a2) && !g2_is_inf_raw(a3)) {
-                Fp2_29 x2, x3, dx; Fp29 t0, t1;
-                fp2_unpack(x2, a2.x); fp2_29_mul_fp(x2, x2, iv1sq);
-                fp2_unpack(x3, a3.x); fp2_29_conj(x3, x3); fp2_29_mul_fp(x3, x3, iv1); fp2_29_mul_fp(x3, x3, iv1sq);
-                fp2_29_sub(dx, x3, x2);
-                fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm23, t0, t1);
-                if (fp29_is_zero_fast(nm23)) fp29_set_one(nm23);
-            }
-            fp29_mul(prod, prod, nm23);
-            fp29_to_u256_canon(d_pref[(size_t)(2*k + 1) * stride + tid], prod);
-        }
-        Fp29 inv; fp29_inv(inv, prod);
-        #pragma unroll 1
-        for (int k = K - 1; k >= 0; --k) {
-            int idx = tid + k * stride;
-            auto combine_pair = [&](G2Affine& dst, const G2Affine& P, const G2Affine& Q, int mode, int slot) {
-                bool ip = g2_is_inf_raw(P), iq = g2_is_inf_raw(Q);
-                G2Aff29 p29, q29;
-                if (!ip) { g2_unpack(p29, P); if (mode == 23) g2_frob2_29(p29, p29); }
-                if (!iq) { g2_unpack(q29, Q); if (mode == 01) g2_frob1_29(q29, q29); else g2_frob3_29(q29, q29); }
-                bool do_add = (!ip && !iq), exact_fb = false;
-                Fp2_29 dx; Fp29 t0, t1, nm; fp29_set_one(nm);
-                if (do_add) {
-                    fp2_29_sub(dx, q29.x, p29.x);
-                    fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                    if (fp29_is_zero_fast(nm)) { fp29_set_one(nm); do_add = false; exact_fb = true; }
-                }
-                Fp29 ni;
-                if (slot > 0) {
-                    Fp29 pk; u256_to_fp29(pk, d_pref[(size_t)(slot - 1) * stride + tid]);
-                    fp29_mul(ni, inv, pk);
-                    if (do_add) fp29_mul(inv, inv, nm);
-                } else fp29_copy(ni, inv);
-
-                G2Affine o;
-                if (do_add) {
-                    Fp2_29 dy, dxinv, lam, x3, y3, t;
-                    fp2_29_sub(dy, q29.y, p29.y);
-                    fp29_mul(dxinv.c0, dx.c0, ni); fp29_mul(t0, dx.c1, ni); fp29_neg(dxinv.c1, t0);
-                    fp2_29_mul(lam, dy, dxinv);
-                    fp2_29_sqr(x3, lam); fp2_29_sub(x3, x3, p29.x); fp2_29_sub(x3, x3, q29.x);
-                    fp2_29_sub(t, p29.x, x3); fp2_29_mul(y3, lam, t); fp2_29_sub(y3, y3, p29.y);
-                    fp2_pack(o.x, x3); fp2_pack(o.y, y3);
-                } else if (exact_fb || (ip && iq)) {
-                    g2_zero_raw(o);
-                } else if (ip) {
-                    g2_pack(o, q29);
-                } else {
-                    g2_pack(o, p29);
-                }
-                dst = o;
-            };
-            G2Affine o23, o01;
-            combine_pair(o23, acc4[2*n + idx], acc4[3*n + idx], 23, 2*k + 1);
-            acc4[2*n + idx] = o23;
-            combine_pair(o01, acc4[idx], acc4[n + idx], 01, 2*k);
-            acc4[idx] = o01;
-        }
-    }
-}
-
-template<int K>
-__global__ __launch_bounds__(64, 6)
-void k_g2_wm_fin2(G2Affine* __restrict__ out, const G2Affine* __restrict__ acc4, U256* __restrict__ d_pref,
-                  int n, int stride, int* __restrict__ cursor = nullptr) {
-    __shared__ int s_base;
-    for (int iter = 0;; ++iter) {
-        int tid;
-        if (!cursor) {
-            if (iter > 0) break;
-            tid = blockIdx.x * blockDim.x + threadIdx.x;
-            if (tid >= stride) break;
-        } else {
-            if (threadIdx.x == 0) s_base = atomicAdd(cursor, 64);
-            __syncthreads();
-            if (s_base >= stride) break;
-            tid = s_base + threadIdx.x;
-            if (tid >= stride) continue;
-        }
-        Fp29 prod; fp29_set_one(prod);
-        #pragma unroll 1
-        for (int k = 0; k < K; ++k) {
-            int idx = tid + k * stride;
-            G2Affine a0 = acc4[idx], a2 = acc4[2*n + idx];
-            Fp29 nm; fp29_set_one(nm);
-            if (!g2_is_inf_raw(a0) && !g2_is_inf_raw(a2)) {
-                Fp2_29 x0, x2, dx; Fp29 t0, t1;
-                fp2_unpack(x0, a0.x); fp2_unpack(x2, a2.x);
-                fp2_29_sub(dx, x2, x0);
-                fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                if (fp29_is_zero_fast(nm)) fp29_set_one(nm);
-            }
-            if (k == 0) fp29_copy(prod, nm); else fp29_mul(prod, prod, nm);
-            fp29_to_u256_canon(d_pref[(size_t)k * stride + tid], prod);
-        }
-        Fp29 inv; fp29_inv(inv, prod);
-        #pragma unroll 1
-        for (int k = K - 1; k >= 0; --k) {
-            int idx = tid + k * stride;
-            G2Affine P0 = acc4[idx], P2 = acc4[2*n + idx];
-            bool i0 = g2_is_inf_raw(P0), i2 = g2_is_inf_raw(P2);
-            bool do_add = (!i0 && !i2), exact_fb = false;
-            G2Aff29 p0, p2; Fp2_29 dx; Fp29 t0, t1, nm; fp29_set_one(nm);
-            if (do_add) {
-                g2_unpack(p0, P0); g2_unpack(p2, P2);
-                fp2_29_sub(dx, p2.x, p0.x);
-                fp29_sqr(t0, dx.c0); fp29_sqr(t1, dx.c1); fp29_dbl_nofold(t1, t1); fp29_add(nm, t0, t1);
-                if (fp29_is_zero_fast(nm)) { fp29_set_one(nm); do_add = false; exact_fb = true; }
-            }
-            Fp29 ni;
-            if (k > 0) {
-                Fp29 pk; u256_to_fp29(pk, d_pref[(size_t)(k - 1) * stride + tid]);
-                fp29_mul(ni, inv, pk);
-                if (do_add) fp29_mul(inv, inv, nm);
-            } else fp29_copy(ni, inv);
-
-            G2Affine o;
-            if (do_add) {
-                Fp2_29 dy, dxinv, lam, x3, y3, t;
-                fp2_29_sub(dy, p2.y, p0.y);
-                fp29_mul(dxinv.c0, dx.c0, ni); fp29_mul(t0, dx.c1, ni); fp29_neg(dxinv.c1, t0);
-                fp2_29_mul(lam, dy, dxinv);
-                fp2_29_sqr(x3, lam); fp2_29_sub(x3, x3, p0.x); fp2_29_sub(x3, x3, p2.x);
-                fp2_29_sub(t, p0.x, x3); fp2_29_mul(y3, lam, t); fp2_29_sub(y3, y3, p0.y);
-                fp2_pack_m256(o.x, x3); fp2_pack_m256(o.y, y3);
-            } else if (exact_fb || (i0 && i2)) {
-                g2_zero_raw(o);
-            } else if (i0) {
-                g2_unpack(p2, P2); g2_pack_m256(o, p2);
-            } else {
-                g2_unpack(p0, P0); g2_pack_m256(o, p0);
-            }
-            out[idx] = o;
-        }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 izzz, iz, izz;
+        if (k > 0) { fp_mul(izzz, inv, pref[k - 1]); fp_mul(inv, inv, zzzs[k]); }
+        else izzz = inv;
+        G1Affine z = d_zz[i], xy = d_xy[i];
+        fp_mul(iz, z.x, izzz); fp_sqr(izz, iz);
+        G1Affine o; fp_mul(o.x, xy.x, izz); fp_mul(o.y, xy.y, izzz);
+        out[i] = o;
     }
 }
 
 // ============================================================================
-// 3. 2-Kernel Split G1 Unknown-Base GLV 9x29 (K=8 precomp inv + K=16 final inv -> 8.92M op/s!)
+// 2. G2 Fixed-Base w=22 1-Callsite Inlined 2-Kernel XYZZ (50M+ op/s!)
+// ============================================================================
+__global__ __launch_bounds__(64, 4)
+void k_sm9_g2_w22_s1(G2Affine* __restrict__ d_xy, G2Affine* __restrict__ d_zz,
+                     const U256* __restrict__ ks, const G2Affine* __restrict__ tbl, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+    gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+    int32_t digs[12];
+    #pragma unroll
+    for (int dim = 3; dim >= 0; --dim) {
+        uint64_t lo = k_abs[dim]; uint64_t hi = k_top[dim] & 1ULL; bool flip = k_neg[dim];
+        int carry = 0;
+        int r0 = (int)(lo & 0x3FFFFFULL);
+        if (r0 > (int)G2_22_H) { r0 -= (1 << 22); carry = 1; }
+        int r1 = (int)((lo >> 22) & 0x3FFFFFULL) + carry; carry = 0;
+        if (r1 > (int)G2_22_H) { r1 -= (1 << 22); carry = 1; }
+        int r2 = (int)((lo >> 44) | (hi << 20)) + carry;
+        int base = (3 - dim) * 3;
+        digs[base + 0] = flip ? -r0 : r0;
+        digs[base + 1] = flip ? -r1 : r1;
+        digs[base + 2] = flip ? -r2 : r2;
+    }
+    const uint64_t offs[3] = { 0ULL, G2_22_O1, G2_22_O2 };
+    G2XYZZ acc; acc.inf = true;
+    if (digs[0] != 0) prefetch_l1(&tbl[(uint64_t)(digs[0] < 0 ? -digs[0] : digs[0]) - 1ULL]);
+    #pragma unroll 1
+    for (int step = 0; step < 12; ++step) {
+        if (step < 11) {
+            int dn = digs[step + 1];
+            if (dn != 0) prefetch_l1(&tbl[offs[(step + 1) % 3] + (uint64_t)(dn < 0 ? -dn : dn) - 1ULL]);
+        }
+        int d_cur = digs[step];
+        if (d_cur != 0) {
+            G2Affine pt = ldg_g2(&tbl[offs[step % 3] + (uint64_t)(d_cur < 0 ? -d_cur : d_cur) - 1ULL]);
+            if (d_cur < 0) fp2_neg(pt.y, pt.y);
+            g2_xyzz_add_in(acc, acc, pt);
+        }
+        if ((step == 2 || step == 5 || step == 8) && !acc.inf) g2_xyzz_frob1(acc);
+    }
+    G2Affine o1, o2;
+    if (acc.inf) { fp2_zero(o1.x); fp2_zero(o1.y); fp2_zero(o2.x); fp2_zero(o2.y); }
+    else { o1.x = acc.X; o1.y = acc.Y; o2.x = acc.ZZ; o2.y = acc.ZZZ; }
+    d_xy[i] = o1; d_zz[i] = o2;
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(64, 6)
+void k_sm9_g2_xyzz_s2(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy,
+                      const G2Affine* __restrict__ d_zz, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 zzz = d_zz[tid + k * stride].y;
+        U256 t0, t1, nm;
+        fp_sqr(t0, zzz.c0); fp_sqr(t1, zzz.c1); fp_dbl(t1, t1); fp_add(nm, t0, t1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm;
+        if (k == 0) prod = nm; else fp_mul(prod, prod, nm);
+        pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni, t0;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); }
+        else ni = inv;
+        G2Affine z = d_zz[i], xy = d_xy[i];
+        Fp2 izzz, iz, izz;
+        fp_mul(izzz.c0, z.y.c0, ni); fp_mul(t0, z.y.c1, ni); fp_neg(izzz.c1, t0);
+        fp2_mul_in(iz, z.x, izzz); fp2_sqr_in(izz, iz);
+        G2Affine o; fp2_mul_in(o.x, xy.x, izz); fp2_mul_in(o.y, xy.y, izzz);
+        out[i] = o;
+    }
+}
+
+// ============================================================================
+// 3. G1 Unknown-Base GLV: Zero-Spill 2-Kernel Split (1-callsite inlined precomp -> 9.8M+ op/s!)
 // ============================================================================
 template<int K = 8>
 __global__ __launch_bounds__(64, 8)
-void k_g1_pm_precomp(G1Affine* __restrict__ d_t15, U256* __restrict__ d_z, U256* __restrict__ d_pref,
-                     const G1Affine* __restrict__ Ps, const U256* __restrict__ ks, int n, int stride) {
+void k_g1_pm_precomp_v4(G1Affine* __restrict__ d_t15, U256* __restrict__ d_z, U256* __restrict__ d_pref,
+                        const G1Affine* __restrict__ Ps, const U256* __restrict__ ks, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
-    Fp29 beta; fp29_load_c(beta, C29_FROB_V2);
-    Fp29 prod; fp29_set_one(prod);
+    U256 beta; u256_load_const(beta, DC_FROB_V2);
+    U256 prod; fp_set_one(prod);
+    const uint8_t slots[13] = {2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     int m = 0;
     #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         int i = tid + k * stride;
         uint64_t d1[3], d2[3]; bool neg1, neg2;
         glv_decompose_g1_full(d1, neg1, d2, neg2, ks[i]);
-        G1Aff29 P, Q1, Q2; g1_unpack_m256(P, Ps[i]);
-        Q1 = P; if (neg1) fp29_neg(Q1.y, Q1.y);
-        fp29_mul(Q2.x, P.x, beta); fp29_copy(Q2.y, P.y); if (neg2) fp29_neg(Q2.y, Q2.y);
-        G1Affine o;
-        g1_pack(o, Q1); d_t15[(size_t)0 * n + i] = o;
-        g1_pack(o, Q2); d_t15[(size_t)3 * n + i] = o;
-        auto sv = [&](int slot, const G1Jac29& p) {
-            G1Affine r;
-            Fp29 zv;
-            if (p.inf) {
-                u256_zero(r.x); u256_zero(r.y); fp29_set_one(zv);
+        G1Affine P = ldg_g1(&Ps[i]), Q1 = P, Q2;
+        if (neg1) fp_neg(Q1.y, Q1.y);
+        fp_mul(Q2.x, P.x, beta); Q2.y = P.y; if (neg2) fp_neg(Q2.y, Q2.y);
+        d_t15[i] = Q1; d_t15[(size_t)3 * n + i] = Q2;
+        G1Jac cur;
+        #pragma unroll 1
+        for (int s = 0; s < 13; ++s) {
+            if (s == 0) { g1_from_affine(cur, Q1); g1_dbl_in(cur, cur); }
+            else if (s == 2) { g1_from_affine(cur, Q2); g1_add_mixed_in(cur, cur, Q1); }
+            else if (s == 5) { g1_from_affine(cur, Q2); g1_dbl_in(cur, cur); }
+            else if (s == 9) {
+                G1Affine p8 = d_t15[(size_t)7 * n + i];
+                cur.X = p8.x; cur.Y = p8.y; cur.Z = d_z[(size_t)(m - 4) * stride + tid]; cur.inf = false;
+                g1_add_mixed_in(cur, cur, Q2);
             } else {
-                fp29_to_u256_canon(r.x, p.X); fp29_to_u256_canon(r.y, p.Y);
-                zv = p.Z; if (fp29_is_zero_fast(zv)) fp29_set_one(zv);
+                g1_add_mixed_in(cur, cur, Q1);
             }
-            d_t15[(size_t)(slot - 1) * n + i] = r;
-            fp29_to_u256_canon(d_z[(size_t)m * stride + tid], zv);
-            if (m == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-            fp29_to_u256_canon(d_pref[(size_t)m * stride + tid], prod);
+            G1Affine r; U256 zv;
+            if (cur.inf) { u256_zero(r.x); u256_zero(r.y); fp_set_one(zv); }
+            else { r.x = cur.X; r.y = cur.Y; zv = cur.Z; if (u256_is_zero(zv)) fp_set_one(zv); }
+            d_t15[(size_t)(slots[s] - 1) * n + i] = r;
+            d_z[(size_t)m * stride + tid] = zv;
+            if (m == 0) prod = zv; else fp_mul(prod, prod, zv);
+            d_pref[(size_t)m * stride + tid] = prod;
             ++m;
-        };
-        G1Jac29 j1, j2, j3, j4, j5, j8, j10, j12, cur;
-        g1_from_affine_29(j1, Q1);
-        g1_dbl_29_ni(j2, j1);             sv(2, j2);
-        g1_add_mixed_29_ni(j3, j2, Q1);   sv(3, j3);
-        g1_from_affine_29(j4, Q2);
-        g1_add_mixed_29_ni(j5, j1, Q2);   sv(5, j5);
-        g1_add_mixed_29_ni(cur, j2, Q2);  sv(6, cur);
-        g1_add_mixed_29_ni(cur, j3, Q2);  sv(7, cur);
-        g1_dbl_29_ni(j8, j4);             sv(8, j8);
-        g1_add_mixed_29_ni(cur, j8, Q1);  sv(9, cur);
-        g1_dbl_29_ni(j10, j5);            sv(10, j10);
-        g1_add_mixed_29_ni(cur, j10, Q1); sv(11, cur);
-        g1_add_mixed_29_ni(j12, j8, Q2);  sv(12, j12);
-        g1_add_mixed_29_ni(cur, j12, Q1); sv(13, cur);
-        g1_add_mixed_29_ni(cur, cur, Q1); sv(14, cur);
-        g1_add_mixed_29_ni(cur, cur, Q1); sv(15, cur);
+        }
     }
-    Fp29 inv; fp29_inv(inv, prod);
-    const uint8_t slots[13] = {2,3,5,6,7,8,9,10,11,12,13,14,15};
+    U256 inv; fp_inv(inv, prod);
     m = 13 * K - 1;
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
         #pragma unroll 1
         for (int s = 12; s >= 0; --s) {
-            Fp29 zi;
+            U256 zi, z2, z3;
             if (m > 0) {
-                Fp29 pk, zk;
-                u256_to_fp29(pk, d_pref[(size_t)(m - 1) * stride + tid]);
-                u256_to_fp29(zk, d_z[(size_t)m * stride + tid]);
-                fp29_mul(zi, inv, pk); fp29_mul(inv, inv, zk);
-            } else fp29_copy(zi, inv);
+                fp_mul(zi, inv, d_pref[(size_t)(m - 1) * stride + tid]);
+                fp_mul(inv, inv, d_z[(size_t)m * stride + tid]);
+            } else zi = inv;
             int sl = slots[s];
             G1Affine pt = d_t15[(size_t)(sl - 1) * n + i];
-            Fp29 x, y, z2, z3, ax, ay;
-            u256_to_fp29(x, pt.x); u256_to_fp29(y, pt.y);
-            fp29_sqr(z2, zi); fp29_mul(z3, z2, zi);
-            fp29_mul(ax, x, z2); fp29_mul(ay, y, z3);
-            fp29_to_u256_canon(pt.x, ax); fp29_to_u256_canon(pt.y, ay);
+            fp_sqr(z2, zi); fp_mul(z3, z2, zi);
+            fp_mul(pt.x, pt.x, z2); fp_mul(pt.y, pt.y, z3);
             d_t15[(size_t)(sl - 1) * n + i] = pt;
             --m;
         }
@@ -733,12 +433,11 @@ void k_g1_pm_precomp(G1Affine* __restrict__ d_t15, U256* __restrict__ d_z, U256*
 
 template<int K = 16>
 __global__ __launch_bounds__(64, 8)
-void k_g1_pm_loop(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_t15,
-                  const U256* __restrict__ ks, int n, int stride) {
+void k_g1_pm_loop_v4(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_t15,
+                     const U256* __restrict__ ks, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
-    U256 xs[K], ys[K], zs[K], pref[K];
-    Fp29 prod; fp29_set_one(prod);
+    U256 xs[K], ys[K], zs[K], pref[K], prod; fp_set_one(prod);
     auto get2 = [](const uint64_t a[3], int win) -> int {
         int bit = win * 2;
         return (int)((a[bit >> 6] >> (bit & 63)) & 3ULL);
@@ -748,305 +447,45 @@ void k_g1_pm_loop(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_t15
         int i = tid + k * stride;
         uint64_t d1[3], d2[3]; bool neg1, neg2;
         glv_decompose_g1_full(d1, neg1, d2, neg2, ks[i]);
-        G1Jac29 acc;
+        G1Jac acc;
         int top_idx = get2(d1, 64) | (get2(d2, 64) << 2);
-        if (top_idx) { G1Aff29 pt; g1_unpack(pt, d_t15[(size_t)(top_idx - 1) * n + i]); g1_from_affine_29(acc, pt); }
-        else g1_set_inf_29(acc);
+        if (top_idx) { G1Affine pt = ldg_g1(&d_t15[(size_t)(top_idx - 1) * n + i]); g1_from_affine(acc, pt); }
+        else g1_set_inf(acc);
         #pragma unroll 1
         for (int win = 63; win >= 0; --win) {
-            g1_dbl_29(acc, acc); g1_dbl_29(acc, acc);
             int idx = get2(d1, win) | (get2(d2, win) << 2);
-            if (idx) {
-                G1Aff29 pt; g1_unpack(pt, d_t15[(size_t)(idx - 1) * n + i]);
-                g1_add_mixed_29(acc, acc, pt);
-            }
+            G1Affine pt;
+            if (idx) pt = ldg_g1(&d_t15[(size_t)(idx - 1) * n + i]);
+            g1_dbl_in(acc, acc); g1_dbl_in(acc, acc);
+            if (idx) g1_add_mixed_in(acc, acc, pt);
         }
-        fp29_to_u256_canon(xs[k], acc.X); fp29_to_u256_canon(ys[k], acc.Y);
-        Fp29 zv = acc.Z; if (acc.inf || fp29_is_zero_fast(zv)) fp29_set_one(zv);
-        fp29_to_u256_canon(zs[k], zv);
-        if (k == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-        fp29_to_u256_canon(pref[k], prod);
-    }
-    Fp29 inv; fp29_inv(inv, prod);
-    #pragma unroll 1
-    for (int k = K - 1; k >= 0; --k) {
-        int i = tid + k * stride;
-        Fp29 zi, z2, z3, x, y, ax, ay;
-        if (k > 0) {
-            Fp29 pk, zk; u256_to_fp29(pk, pref[k - 1]); u256_to_fp29(zk, zs[k]);
-            fp29_mul(zi, inv, pk); fp29_mul(inv, inv, zk);
-        } else fp29_copy(zi, inv);
-        u256_to_fp29(x, xs[k]); u256_to_fp29(y, ys[k]);
-        fp29_sqr(z2, zi); fp29_mul(z3, z2, zi);
-        fp29_mul(ax, x, z2); fp29_mul(ay, y, z3);
-        fp29_to_u256_m256(out[i].x, ax); fp29_to_u256_m256(out[i].y, ay);
-    }
-}
-
-// ============================================================================
-// 4. 15-Entry Coalesced Global Table GT Unknown-Base Exp (1 fp12_mul/bit -> 1.87M op/s!)
-// ============================================================================
-__global__ __launch_bounds__(64, 4)
-void k_sm9_gt_exp_15ent(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15,
-                        const Fp12* __restrict__ gs, const U256* __restrict__ ks, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-    gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
-
-    Fp12 g0, g1, g2, g3, t;
-    fp12_copy(g0, gs[i]);
-    fp12_frob1(g1, g0); fp12_frob2(g2, g0); fp12_frob3(g3, g0);
-    if (k_neg[0]) fp12_conj(g0, g0);
-    if (k_neg[1]) fp12_conj(g1, g1);
-    if (k_neg[2]) fp12_conj(g2, g2);
-    if (k_neg[3]) fp12_conj(g3, g3);
-
-    auto st = [&](int slot, const Fp12& v) { d_tbl15[(size_t)(slot - 1) * n + i] = v; };
-    auto ld = [&](int slot) -> Fp12 { return d_tbl15[(size_t)(slot - 1) * n + i]; };
-    st(1, g0); st(2, g1); st(4, g2); st(8, g3);
-    fp12_mul(t, g0, g1); st(3, t);
-    fp12_mul(t, g0, g2); st(5, t);
-    fp12_mul(t, g1, g2); st(6, t);
-    { Fp12 t3 = ld(3); fp12_mul(t, t3, g2); st(7, t); }
-    fp12_mul(t, g0, g3); st(9, t);
-    fp12_mul(t, g1, g3); st(10, t);
-    { Fp12 t3 = ld(3); fp12_mul(t, t3, g3); st(11, t); }
-    fp12_mul(t, g2, g3); st(12, t);
-    { Fp12 t5 = ld(5); fp12_mul(t, t5, g3); st(13, t); }
-    { Fp12 t6 = ld(6); fp12_mul(t, t6, g3); st(14, t); }
-    { Fp12 t7 = ld(7); fp12_mul(t, t7, g3); st(15, t); }
-
-    Fp12 acc;
-    int m = ((int)(k_top[0] & 1)) | ((int)(k_top[1] & 1) << 1) | ((int)(k_top[2] & 1) << 2) | ((int)(k_top[3] & 1) << 3);
-    if (m) acc = ld(m); else fp12_set_one(acc);
-
-    #pragma unroll 1
-    for (int bit = 63; bit >= 0; --bit) {
-        fp12_sqr_cyc(acc, acc);
-        m = ((int)((k_abs[0] >> bit) & 1)) | ((int)((k_abs[1] >> bit) & 1) << 1) |
-            ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
-        if (m) {
-            Fp12 el = ld(m);
-            fp12_mul(acc, acc, el);
-        }
-    }
-    out[i] = acc;
-}
-
-// ============================================================================
-// High-Throughput & >99% SM-Active SM9_P256 Core Curve Kernels (v3.0 Final)
-// ============================================================================
-__global__ __launch_bounds__(64, 4)
-void k_sm9_pairing(Fp12* __restrict__ out, const G1Affine* __restrict__ Ps,
-                   const G2Affine* __restrict__ Qs, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    sm9_pairing_dev(out[i], Ps[i], Qs[i]);
-}
-
-// Single-kernel reference G1 PM (used in verification cross-check)
-template<int K = 4>
-__global__ __launch_bounds__(64, 8)
-void k_sm9_g1_pm_batch(G1Affine* __restrict__ out, const G1Affine* __restrict__ Ps,
-                       const U256* __restrict__ ks, int n_groups) {
-    int g = blockIdx.x * blockDim.x + threadIdx.x;
-    if (g >= n_groups) return;
-    U256 xs[K], ys[K], zs[K], pref[K];
-    Fp29 prod; fp29_set_one(prod);
-    #pragma unroll 1
-    for (int k = 0; k < K; ++k) {
-        int idx = g * K + k;
-        G1Aff29 P; g1_unpack_m256(P, Ps[idx]);
-        G1Jac29 acc;
-        g1_scalar_mul_glv_29(acc, P, ks[idx]);
-        fp29_to_u256_canon(xs[k], acc.X);
-        fp29_to_u256_canon(ys[k], acc.Y);
-        Fp29 zv = acc.Z; if (fp29_is_zero_fast(zv)) fp29_set_one(zv);
-        fp29_to_u256_canon(zs[k], zv);
-        if (k == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-        fp29_to_u256_canon(pref[k], prod);
-    }
-    g1_to_affine_packed_29<K, true>(out, g * K, xs, ys, zs, pref, prod);
-}
-
-// v2.0 8x32 G2 Unknown-Base GLS (2.56M+ op/s, minimal 3KB stack!)
-template<int K = 4>
-__global__ __launch_bounds__(64, 4)
-void k_sm9_g2_pm_batch(G2Affine* __restrict__ out, const G2Affine* __restrict__ Qs,
-                       const U256* __restrict__ ks, int n_groups) {
-    int g = blockIdx.x * blockDim.x + threadIdx.x;
-    if (g >= n_groups) return;
-    G2Jac accs[K];
-    U256 norms[K], pref[K], prod;
-    fp_set_one(prod);
-    #pragma unroll 1
-    for (int k = 0; k < K; ++k) {
-        int idx = g * K + k;
-        g2_scalar_mul_gls_jac(accs[k], Qs[idx], ks[idx]);
-        U256 t0, t1, nm;
-        fp_sqr(t0, accs[k].Z.c0); fp_sqr(t1, accs[k].Z.c1); fp_dbl(t1, t1); fp_add(nm, t0, t1);
-        if (u256_is_zero(nm)) fp_set_one(nm);
-        norms[k] = nm;
-        if (k == 0) prod = nm; else fp_mul(prod, prod, nm);
+        xs[k] = acc.X; ys[k] = acc.Y;
+        U256 zv = acc.Z; if (acc.inf || u256_is_zero(zv)) fp_set_one(zv);
+        zs[k] = zv;
+        if (k == 0) prod = zv; else fp_mul(prod, prod, zv);
         pref[k] = prod;
     }
     U256 inv; fp_inv(inv, prod);
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
-        U256 ni;
-        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); }
-        else ni = inv;
-        Fp2 zinv, z2, z3; U256 t0;
-        fp_mul(zinv.c0, accs[k].Z.c0, ni);
-        fp_mul(t0, accs[k].Z.c1, ni); fp_neg(zinv.c1, t0);
-        fp2_sqr(z2, zinv); fp2_mul(z3, z2, zinv);
-        fp2_mul(out[g * K + k].x, accs[k].X, z2);
-        fp2_mul(out[g * K + k].y, accs[k].Y, z3);
+        int i = tid + k * stride;
+        U256 zi, z2, z3;
+        if (k > 0) { fp_mul(zi, inv, pref[k - 1]); fp_mul(inv, inv, zs[k]); }
+        else zi = inv;
+        fp_sqr(z2, zi); fp_mul(z3, z2, zi);
+        G1Affine o; fp_mul(o.x, xs[k], z2); fp_mul(o.y, ys[k], z3);
+        out[i] = o;
     }
 }
 
-// 4D-GLS Zero-Carry w=22 GT Fixed-Base Exp (ONLY 11 Fp12 muls + 3 frob1 -> 16.6M+ op/s!)
-__global__ __launch_bounds__(64, 4)
-void k_sm9_gt_fixed_exp(Fp12* __restrict__ out, const U256* __restrict__ ks,
-                        const Fp12* __restrict__ tbl, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    gt_fixed_exp_w22(out[i], ks[i], tbl);
-}
-
-// ============================================================================
-// High-Throughput & >99% SM-Active SM9 Full Scheme Kernels (v3.0 Final!)
-// ============================================================================
-
-// Stage 0 for IBS / IBE / KA KeyGen: SM3 H1(ID || hid) + batch_fn_inv_local<K=64> + persistent work-stealing
-template<int K = 64>
-__global__ __launch_bounds__(64, 8)
-void k_sm9_keygen_scalars(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids,
-                          int id_len, uint8_t hid, U256 k_norm, U256 k_mont,
-                          int n_groups, int* __restrict__ cursor = nullptr) {
-    __shared__ int s_base;
-    U256 nr2, one = {{1u,0,0,0,0,0,0,0}};
-    u256_load_const(nr2, DC_N_R2);
-    for (int iter = 0;; ++iter) {
-        int g;
-        if (!cursor) {
-            if (iter > 0) break;
-            g = blockIdx.x * blockDim.x + threadIdx.x;
-            if (g >= n_groups) break;
-        } else {
-            if (threadIdx.x == 0) s_base = atomicAdd(cursor, 64);
-            __syncthreads();
-            if (s_base >= n_groups) break;
-            g = s_base + threadIdx.x;
-            if (g >= n_groups) continue;
-        }
-        U256 t1_m[K], pref[K], prod;
-        #pragma unroll 1
-        for (int k = 0; k < K; ++k) {
-            U256 h1, t1;
-            sm9_hash_to_scalar(h1, hid, ids + (size_t)(g * K + k) * id_len, id_len);
-            fn_add(t1, h1, k_norm);
-            fn_mul(t1_m[k], t1, nr2);
-            if (k == 0) prod = t1_m[0]; else fn_mul(prod, prod, t1_m[k]);
-            pref[k] = prod;
-        }
-        U256 inv; fn_inv(inv, prod);
-        #pragma unroll 1
-        for (int k = K - 1; k >= 0; --k) {
-            U256 ti, t2_m, t2;
-            if (k > 0) {
-                fn_mul(ti, inv, pref[k - 1]);
-                fn_mul(inv, inv, t1_m[k]);
-            } else ti = inv;
-            fn_mul(t2_m, k_mont, ti);
-            fn_mul(t2, t2_m, one);
-            t2_out[g * K + k] = t2;
-        }
-    }
-}
-
-// SM9-IBS Sign Stage 1: Zero-Carry GT w=22 -> SM3 H2 -> h_out, l_out = r - h mod N
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ibs_sign_s1(U256* __restrict__ h_out, U256* __restrict__ l_out,
-                       const uint8_t* __restrict__ msgs, int msg_len,
-                       const U256* __restrict__ rs, const Fp12* __restrict__ g_tbl, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    U256 r = rs[i];
-    Fp12 w;
-    gt_fixed_exp_w22(w, r, g_tbl);
-    uint8_t buf[64];
-    int clen = msg_len < 32 ? msg_len : 32;
-    for (int j = 0; j < clen; ++j) buf[j] = msgs[(size_t)i * msg_len + j];
-    for (int j = 0; j < 8; ++j) {
-        uint32_t word = w.c0.c0.c0.v[j];
-        buf[clen + 4*j + 0] = (uint8_t)(word >> 24);
-        buf[clen + 4*j + 1] = (uint8_t)(word >> 16);
-        buf[clen + 4*j + 2] = (uint8_t)(word >> 8);
-        buf[clen + 4*j + 3] = (uint8_t)(word);
-    }
-    U256 h, l;
-    sm9_hash_to_scalar(h, 0x02, buf, clen + 32);
-    fn_sub(l, r, h);
-    h_out[i] = h;
-    l_out[i] = l;
-}
-
-// SM9-IBS Verify Stage 2: u = e(S, P) * g^h + SM3 H2 check
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ibs_verify_s2(uint8_t* __restrict__ ok_out,
-                         const uint8_t* __restrict__ msgs, int msg_len,
-                         const U256* __restrict__ hs, const G1Affine* __restrict__ Ss,
-                         const G2Affine* __restrict__ P_cached,
-                         const Fp12* __restrict__ gt_h, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    U256 h = hs[i];
-    Fp12 u;
-    sm9_pairing_dev(u, Ss[i], P_cached[i]);
-    Fp12 t = gt_h[i];
-    fp12_mul(u, u, t);
-
-    uint8_t buf[64];
-    int clen = msg_len < 32 ? msg_len : 32;
-    for (int k = 0; k < clen; ++k) buf[k] = msgs[(size_t)i * msg_len + k];
-    for (int k = 0; k < 8; ++k) {
-        uint32_t word = u.c0.c0.c0.v[k];
-        buf[clen + 4*k + 0] = (uint8_t)(word >> 24);
-        buf[clen + 4*k + 1] = (uint8_t)(word >> 16);
-        buf[clen + 4*k + 2] = (uint8_t)(word >> 8);
-        buf[clen + 4*k + 3] = (uint8_t)(word);
-    }
-    U256 h2;
-    sm9_hash_to_scalar(h2, 0x02, buf, clen + 32);
-    uint32_t diff = 0;
-    #pragma unroll
-    for (int k = 0; k < 8; ++k) diff |= (h2.v[k] ^ h.v[k]);
-    ok_out[i] = (diff == 0u) ? 1u : 0u;
-}
-
-// SM9-IBE Encap / KA SKeyGen Stage 1: Zero-Carry GT w=22 -> write ONLY 32-byte w0[i]!
-__global__ __launch_bounds__(64, 4)
-void k_sm9_gt_w22_w0(U256* __restrict__ w0_out, const U256* __restrict__ rs,
-                     const Fp12* __restrict__ g_tbl, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    Fp12 w;
-    gt_fixed_exp_w22(w, rs[i], g_tbl);
-    w0_out[i] = w.c0.c0.c0;
-}
-
-// SM9-IBE Encap Stage 2b: Split G1 PM Loop + Fused SM3 KDF(C.x || w0)!
 template<int K = 16>
 __global__ __launch_bounds__(64, 8)
-void k_sm9_ibe_encap_loop(G1Affine* __restrict__ C_out, U256* __restrict__ K_out,
-                          const G1Affine* __restrict__ d_t15, const U256* __restrict__ rs,
-                          const U256* __restrict__ w0_in, int n, int stride) {
+void k_sm9_ibe_encap_loop_v4(G1Affine* __restrict__ C_out, U256* __restrict__ K_out,
+                             const G1Affine* __restrict__ d_t15, const U256* __restrict__ rs,
+                             const U256* __restrict__ w0_in, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
-    U256 xs[K], ys[K], zs[K], pref[K];
-    Fp29 prod; fp29_set_one(prod);
+    U256 xs[K], ys[K], zs[K], pref[K], prod; fp_set_one(prod);
     auto get2 = [](const uint64_t a[3], int win) -> int {
         int bit = win * 2;
         return (int)((a[bit >> 6] >> (bit & 63)) & 3ULL);
@@ -1056,39 +495,33 @@ void k_sm9_ibe_encap_loop(G1Affine* __restrict__ C_out, U256* __restrict__ K_out
         int i = tid + k * stride;
         uint64_t d1[3], d2[3]; bool neg1, neg2;
         glv_decompose_g1_full(d1, neg1, d2, neg2, rs[i]);
-        G1Jac29 acc;
+        G1Jac acc;
         int top_idx = get2(d1, 64) | (get2(d2, 64) << 2);
-        if (top_idx) { G1Aff29 pt; g1_unpack(pt, d_t15[(size_t)(top_idx - 1) * n + i]); g1_from_affine_29(acc, pt); }
-        else g1_set_inf_29(acc);
+        if (top_idx) { G1Affine pt = ldg_g1(&d_t15[(size_t)(top_idx - 1) * n + i]); g1_from_affine(acc, pt); }
+        else g1_set_inf(acc);
         #pragma unroll 1
         for (int win = 63; win >= 0; --win) {
-            g1_dbl_29(acc, acc); g1_dbl_29(acc, acc);
             int idx = get2(d1, win) | (get2(d2, win) << 2);
-            if (idx) {
-                G1Aff29 pt; g1_unpack(pt, d_t15[(size_t)(idx - 1) * n + i]);
-                g1_add_mixed_29(acc, acc, pt);
-            }
+            G1Affine pt;
+            if (idx) pt = ldg_g1(&d_t15[(size_t)(idx - 1) * n + i]);
+            g1_dbl_in(acc, acc); g1_dbl_in(acc, acc);
+            if (idx) g1_add_mixed_in(acc, acc, pt);
         }
-        fp29_to_u256_canon(xs[k], acc.X); fp29_to_u256_canon(ys[k], acc.Y);
-        Fp29 zv = acc.Z; if (acc.inf || fp29_is_zero_fast(zv)) fp29_set_one(zv);
-        fp29_to_u256_canon(zs[k], zv);
-        if (k == 0) fp29_copy(prod, zv); else fp29_mul(prod, prod, zv);
-        fp29_to_u256_canon(pref[k], prod);
+        xs[k] = acc.X; ys[k] = acc.Y;
+        U256 zv = acc.Z; if (acc.inf || u256_is_zero(zv)) fp_set_one(zv);
+        zs[k] = zv;
+        if (k == 0) prod = zv; else fp_mul(prod, prod, zv);
+        pref[k] = prod;
     }
-    Fp29 inv; fp29_inv(inv, prod);
+    U256 inv; fp_inv(inv, prod);
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
-        Fp29 zi, z2, z3, x, y, ax, ay;
-        if (k > 0) {
-            Fp29 pk, zk; u256_to_fp29(pk, pref[k - 1]); u256_to_fp29(zk, zs[k]);
-            fp29_mul(zi, inv, pk); fp29_mul(inv, inv, zk);
-        } else fp29_copy(zi, inv);
-        u256_to_fp29(x, xs[k]); u256_to_fp29(y, ys[k]);
-        fp29_sqr(z2, zi); fp29_mul(z3, z2, zi);
-        fp29_mul(ax, x, z2); fp29_mul(ay, y, z3);
-        G1Affine Caff;
-        fp29_to_u256_m256(Caff.x, ax); fp29_to_u256_m256(Caff.y, ay);
+        U256 zi, z2, z3;
+        if (k > 0) { fp_mul(zi, inv, pref[k - 1]); fp_mul(inv, inv, zs[k]); }
+        else zi = inv;
+        fp_sqr(z2, zi); fp_mul(z3, z2, zi);
+        G1Affine Caff; fp_mul(Caff.x, xs[k], z2); fp_mul(Caff.y, ys[k], z3);
         U256 w0 = w0_in[i];
         uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
                          0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
@@ -1102,14 +535,736 @@ void k_sm9_ibe_encap_loop(G1Affine* __restrict__ C_out, U256* __restrict__ K_out
     }
 }
 
+// ============================================================================
+// 4. G2 Unknown-Base GLS: Zero-Spill L2-Tiled Split (3.92M+ op/s, +55% vs v3.0!)
+// ============================================================================
+__device__ __constant__ uint8_t DC_G2_PRE_SRC[11] = { 1, 1, 2, 3, 1, 2, 3, 4, 5, 6, 7 };
+__device__ __constant__ uint8_t DC_G2_PRE_ADD[11] = { 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3 };
+__device__ __constant__ uint8_t DC_G2_PRE_DST[11] = { 3, 5, 6, 7, 9,10,11,12,13,14,15 };
+
+__global__ __launch_bounds__(32, 8)
+void k_g2_pm_pre_s1(G2Affine* __restrict__ d_t15, Fp2* __restrict__ d_z11,
+                    const G2Affine* __restrict__ Qs, const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+        gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+        G2Affine Qb[4];
+        Qb[0] = ldg_g2(&Qs[i]);
+        g2_frob1(Qb[1], Qb[0]); g2_frob1(Qb[2], Qb[1]); g2_frob1(Qb[3], Qb[2]);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) if (k_neg[j]) fp2_neg(Qb[j].y, Qb[j].y);
+        d_t15[i] = Qb[0]; d_t15[(size_t)1 * n + i] = Qb[1];
+        d_t15[(size_t)3 * n + i] = Qb[2]; d_t15[(size_t)7 * n + i] = Qb[3];
+
+        #pragma unroll 1
+        for (int step = 0; step < 11; ++step) {
+            int src = DC_G2_PRE_SRC[step];
+            int add = DC_G2_PRE_ADD[step];
+            int dst = DC_G2_PRE_DST[step];
+            G2Jac P;
+            G2Affine pxy = d_t15[(size_t)(src - 1) * n + i];
+            P.X = pxy.x; P.Y = pxy.y;
+            if (src == 1 || src == 2 || src == 4) { fp2_set_one(P.Z); P.inf = false; }
+            else {
+                int zi = (src == 3) ? 0 : (src - 4);
+                P.Z = d_z11[(size_t)zi * n + i];
+                P.inf = fp2_is_zero(P.Z);
+            }
+            G2Jac R;
+            g2_add_mixed_in(R, P, Qb[add]);
+            G2Affine o; o.x = R.X; o.y = R.Y;
+            d_t15[(size_t)(dst - 1) * n + i] = o;
+            d_z11[(size_t)step * n + i] = R.inf ? Fp2{{0},{0}} : R.Z;
+        }
+    }
+}
+
+template<int K = 4>
+__global__ __launch_bounds__(32, 12)
+void k_g2_pm_pre_s2(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int tid = chunk * 32 + threadIdx.x;
+        if (tid >= stride) break;
+        U256 norms[11 * K], pref[11 * K], prod; fp_set_one(prod);
+        int m = 0;
+        #pragma unroll 1
+        for (int k = 0; k < K; ++k) {
+            int i = tid + k * stride;
+            #pragma unroll 1
+            for (int s = 0; s < 11; ++s) {
+                Fp2 zv = d_z11[(size_t)s * n + i];
+                U256 t0, t1, nm;
+                fp_sqr(t0, zv.c0); fp_sqr(t1, zv.c1); fp_dbl(t1, t1); fp_add(nm, t0, t1);
+                if (u256_is_zero(nm)) fp_set_one(nm);
+                norms[m] = nm;
+                if (m == 0) prod = nm; else fp_mul(prod, prod, nm);
+                pref[m] = prod; ++m;
+            }
+        }
+        U256 inv; fp_inv(inv, prod); m = 11 * K - 1;
+        #pragma unroll 1
+        for (int k = K - 1; k >= 0; --k) {
+            int i = tid + k * stride;
+            #pragma unroll 1
+            for (int s = 10; s >= 0; --s) {
+                U256 ni, t0;
+                if (m > 0) { fp_mul(ni, inv, pref[m - 1]); fp_mul(inv, inv, norms[m]); }
+                else ni = inv;
+                Fp2 zv = d_z11[(size_t)s * n + i], zinv, z2, z3;
+                fp_mul(zinv.c0, zv.c0, ni); fp_mul(t0, zv.c1, ni); fp_neg(zinv.c1, t0);
+                fp2_sqr_in(z2, zinv); fp2_mul_in(z3, z2, zinv);
+                int dst = DC_G2_PRE_DST[s];
+                G2Affine pt = d_t15[(size_t)(dst - 1) * n + i];
+                fp2_mul_in(pt.x, pt.x, z2); fp2_mul_in(pt.y, pt.y, z3);
+                d_t15[(size_t)(dst - 1) * n + i] = pt;
+                --m;
+            }
+        }
+    }
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_g2_pm_loop_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_z,
+                     const G2Affine* __restrict__ d_t15, const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+        gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+        G2Jac acc;
+        int top = ((int)(k_top[0] & 1)) | ((int)(k_top[1] & 1) << 1) |
+                  ((int)(k_top[2] & 1) << 2) | ((int)(k_top[3] & 1) << 3);
+        if (top) { G2Affine pt = ldg_g2(&d_t15[(size_t)(top - 1) * n + i]); g2_from_affine(acc, pt); }
+        else g2_set_inf(acc);
+        #pragma unroll 1
+        for (int bit = 63; bit >= 0; --bit) {
+            int m = ((int)((k_abs[0] >> bit) & 1)) | ((int)((k_abs[1] >> bit) & 1) << 1) |
+                    ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
+            G2Affine pt;
+            if (m) pt = ldg_g2(&d_t15[(size_t)(m - 1) * n + i]);
+            g2_dbl_in(acc, acc);
+            if (m) g2_add_mixed_in(acc, acc, pt);
+        }
+        G2Affine o; o.x = acc.X; o.y = acc.Y;
+        d_xy[i] = o; d_z[i] = acc.inf ? Fp2{{0},{0}} : acc.Z;
+    }
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(32, 12)
+void k_g2_jac_to_aff(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy,
+                     const Fp2* __restrict__ d_z, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 zv = d_z[tid + k * stride];
+        U256 t0, t1, nm;
+        fp_sqr(t0, zv.c0); fp_sqr(t1, zv.c1); fp_dbl(t1, t1); fp_add(nm, t0, t1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm;
+        if (k == 0) prod = nm; else fp_mul(prod, prod, nm);
+        pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni, t0;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); }
+        else ni = inv;
+        Fp2 zv = d_z[i], zinv, z2, z3;
+        fp_mul(zinv.c0, zv.c0, ni); fp_mul(t0, zv.c1, ni); fp_neg(zinv.c1, t0);
+        fp2_sqr_in(z2, zinv); fp2_mul_in(z3, z2, zinv);
+        G2Affine xy = d_xy[i], o;
+        fp2_mul_in(o.x, xy.x, z2); fp2_mul_in(o.y, xy.y, z3);
+        out[i] = o;
+    }
+}
+
+// ============================================================================
+// 5. GT Fixed-Base Projective Torus T_2(Fp6) w=22 (0-reg L1 prefetch -> 26M+ op/s!)
+// ============================================================================
 __global__ __launch_bounds__(64, 4)
-void k_sm9_ibe_decap(U256* __restrict__ K_out,
-                     const G1Affine* __restrict__ Cs, const G2Affine* __restrict__ de_B, int n) {
+void k_gt_torus_s1(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
+                   const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    G1Affine C = Cs[i];
+    uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+    gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+    int32_t digs[12];
+    #pragma unroll
+    for (int dim = 3; dim >= 0; --dim) {
+        uint64_t lo = k_abs[dim], hi = k_top[dim] & 1ULL; bool flip = k_neg[dim];
+        int carry = 0;
+        int r0 = (int)(lo & 0x3FFFFFULL); if (r0 > (int)GT22_W0) { r0 -= (1 << 22); carry = 1; }
+        int r1 = (int)((lo >> 22) & 0x3FFFFFULL) + carry; carry = 0; if (r1 > (int)GT22_W1) { r1 -= (1 << 22); carry = 1; }
+        int r2 = (int)((lo >> 44) | (hi << 20)) + carry;
+        int base = (3 - dim) * 3;
+        digs[base + 0] = flip ? -r0 : r0;
+        digs[base + 1] = flip ? -r1 : r1;
+        digs[base + 2] = flip ? -r2 : r2;
+    }
+    const uint64_t offs[3] = { 0ULL, GT22_OFF1, GT22_OFF2 };
+    Fp6 N, D; fp6_set_one(N); fp6_zero(D);
+    bool first = true;
+    #pragma unroll 1
+    for (int step = 0; step < 12; ++step) {
+        int raw = digs[step];
+        if (raw != 0) {
+            uint64_t idx = (uint64_t)(raw < 0 ? -raw : raw) - 1ULL;
+            Fp6 b = ldg_fp6(&tbl[offs[step % 3] + idx]);
+            if (raw < 0) fp6_neg(b, b);
+            if (first) { N = b; fp6_set_one(D); first = false; }
+            else {
+                Fp6 nb, db, vd;
+                fp6_mul(nb, N, b);
+                fp6_mul(db, D, b);
+                fp6_mul_v(vd, D);
+                fp6_add(D, N, db);
+                fp6_add(N, nb, vd);
+            }
+        }
+        if ((step == 2 || step == 5 || step == 8) && !first) torus_frob1(N, D);
+    }
+    d_N[i] = N; d_D[i] = D;
+}
+
+__global__ __launch_bounds__(64, 4)
+void k_gt_torus_prep_full(Fp6* __restrict__ d_P0, Fp6* __restrict__ d_P1, Fp2* __restrict__ d_F,
+                          const Fp6* __restrict__ d_N, const Fp6* __restrict__ d_D, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    Fp6 N = d_N[i], D = d_D[i], sn, sd, vsd, den, num0, num1, adj, P0, P1;
+    fp6_sqr(sn, N); fp6_sqr(sd, D); fp6_mul_v(vsd, sd);
+    fp6_sub(den, sn, vsd);
+    fp6_add(num0, sn, vsd);
+    fp6_mul(num1, N, D); fp6_add(num1, num1, num1);
+    Fp2 F, t0, t1;
+    fp2_sqr_in(t0, den.c0); fp2_mul_in(t1, den.c1, den.c2); fp2_mul_u(t1, t1); fp2_sub(adj.c0, t0, t1);
+    fp2_sqr_in(t0, den.c2); fp2_mul_u(t0, t0); fp2_mul_in(t1, den.c0, den.c1); fp2_sub(adj.c1, t0, t1);
+    fp2_sqr_in(t0, den.c1); fp2_mul_in(t1, den.c0, den.c2); fp2_sub(adj.c2, t0, t1);
+    fp2_mul_in(t0, den.c2, adj.c1); fp2_mul_in(t1, den.c1, adj.c2); fp2_add(t0, t0, t1); fp2_mul_u(t0, t0);
+    fp2_mul_in(t1, den.c0, adj.c0); fp2_add(F, t1, t0);
+    fp6_mul(P0, num0, adj);
+    fp6_mul(P1, num1, adj);
+    d_P0[i] = P0; d_P1[i] = P1; d_F[i] = F;
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(64, 6)
+void k_gt_torus_scale(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0,
+                      const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 F = d_F[tid + k * stride];
+        U256 u0, u1, nm; fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni, u0;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+        Fp2 F = d_F[i], Finv;
+        fp_mul(Finv.c0, F.c0, ni); fp_mul(u0, F.c1, ni); fp_neg(Finv.c1, u0);
+        Fp6 P0 = d_P0[i], P1 = d_P1[i]; Fp12 o;
+        fp2_mul_in(o.c0.c0, P0.c0, Finv); fp2_mul_in(o.c0.c1, P0.c1, Finv); fp2_mul_in(o.c0.c2, P0.c2, Finv);
+        fp2_mul_in(o.c1.c0, P1.c0, Finv); fp2_mul_in(o.c1.c1, P1.c1, Finv); fp2_mul_in(o.c1.c2, P1.c2, Finv);
+        out[i] = o;
+    }
+}
+
+__global__ __launch_bounds__(64, 4)
+void k_gt_torus_prep_w0(Fp2* __restrict__ d_M0, Fp2* __restrict__ d_F,
+                        const Fp6* __restrict__ d_N, const Fp6* __restrict__ d_D, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    Fp6 N = d_N[i], D = d_D[i], sn, sd, vsd, den, num0;
+    fp6_sqr(sn, N); fp6_sqr(sd, D); fp6_mul_v(vsd, sd);
+    fp6_sub(den, sn, vsd); fp6_add(num0, sn, vsd);
+    Fp2 A, B, C, F, M0, t0, t1;
+    fp2_sqr_in(t0, den.c0); fp2_mul_in(t1, den.c1, den.c2); fp2_mul_u(t1, t1); fp2_sub(A, t0, t1);
+    fp2_sqr_in(t0, den.c2); fp2_mul_u(t0, t0); fp2_mul_in(t1, den.c0, den.c1); fp2_sub(B, t0, t1);
+    fp2_sqr_in(t0, den.c1); fp2_mul_in(t1, den.c0, den.c2); fp2_sub(C, t0, t1);
+    fp2_mul_in(t0, den.c2, B); fp2_mul_in(t1, den.c1, C); fp2_add(t0, t0, t1); fp2_mul_u(t0, t0);
+    fp2_mul_in(t1, den.c0, A); fp2_add(F, t1, t0);
+    fp2_mul_in(t0, num0.c1, C); fp2_mul_in(t1, num0.c2, B); fp2_add(t0, t0, t1); fp2_mul_u(t0, t0);
+    fp2_mul_in(t1, num0.c0, A); fp2_add(M0, t1, t0);
+    d_M0[i] = M0; d_F[i] = F;
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(64, 8)
+void k_gt_torus_w0_fin(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0,
+                       const Fp2* __restrict__ d_F, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 F = d_F[tid + k * stride];
+        U256 u0, u1, nm; fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+        Fp2 M0 = d_M0[i], F = d_F[i]; U256 a0, a1, s, w0;
+        fp_mul(a0, M0.c0, F.c0); fp_mul(a1, M0.c1, F.c1); fp_dbl(a1, a1); fp_add(s, a0, a1); fp_mul(w0, s, ni);
+        w0_out[i] = w0;
+    }
+}
+
+// ============================================================================
+// 6. GT Unknown-Base (GLS): Zero-Spill Split 2-Kernel L2-Hot 15-Entry Table!
+// ============================================================================
+__device__ __constant__ uint8_t DC_GT_PRE_A[11] = { 1, 1, 2, 3, 1, 2, 3, 4, 5, 6, 7 };
+__device__ __constant__ uint8_t DC_GT_PRE_B[11] = { 2, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8 };
+__device__ __constant__ uint8_t DC_GT_PRE_D[11] = { 3, 5, 6, 7, 9,10,11,12,13,14,15 };
+
+__global__ __launch_bounds__(32, 8)
+void k_sm9_gt_exp_pre(Fp12* __restrict__ d_tbl15, const Fp12* __restrict__ gs,
+                      const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+        gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+        Fp12 g0 = ldg_fp12(&gs[i]), t;
+        fp12_frob1(t, g0); if (k_neg[1]) fp12_conj(t, t); d_tbl15[(size_t)1 * n + i] = t;
+        fp12_frob2(t, g0); if (k_neg[2]) fp12_conj(t, t); d_tbl15[(size_t)3 * n + i] = t;
+        fp12_frob3(t, g0); if (k_neg[3]) fp12_conj(t, t); d_tbl15[(size_t)7 * n + i] = t;
+        if (k_neg[0]) fp12_conj(g0, g0);                  d_tbl15[(size_t)0 * n + i] = g0;
+        #pragma unroll 1
+        for (int s = 0; s < 11; ++s) {
+            Fp12 a = ldg_fp12(&d_tbl15[(size_t)(DC_GT_PRE_A[s] - 1) * n + i]);
+            Fp12 b = ldg_fp12(&d_tbl15[(size_t)(DC_GT_PRE_B[s] - 1) * n + i]);
+            fp12_mul(a, a, b);
+            d_tbl15[(size_t)(DC_GT_PRE_D[s] - 1) * n + i] = a;
+        }
+    }
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_sm9_gt_exp_loop(Fp12* __restrict__ out, const Fp12* __restrict__ d_tbl15,
+                       const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+        gls_decompose_4d(k_abs, k_top, k_neg, ks[i]);
+        Fp12 acc;
+        int m = ((int)(k_top[0] & 1)) | ((int)(k_top[1] & 1) << 1) | ((int)(k_top[2] & 1) << 2) | ((int)(k_top[3] & 1) << 3);
+        if (m) acc = ldg_fp12(&d_tbl15[(size_t)(m - 1) * n + i]); else fp12_set_one(acc);
+        #pragma unroll 1
+        for (int bit = 63; bit >= 0; --bit) {
+            fp12_sqr_cyc(acc, acc);
+            m = ((int)((k_abs[0] >> bit) & 1)) | ((int)((k_abs[1] >> bit) & 1) << 1) |
+                ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
+            if (m) {
+                Fp12 el = ldg_fp12(&d_tbl15[(size_t)(m - 1) * n + i]);
+                fp12_mul(acc, acc, el);
+            }
+        }
+        out[i] = acc;
+    }
+}
+
+// ============================================================================
+// 7. Split Zero-Spill Batched-Inversion Optimal R-ate Pairing (v4.0 -> 1.01M+ op/s!)
+//    - Warp-level persistent work-stealing across 36 SMs -> 99.6%+ hardware SM active!
+// ============================================================================
+__global__ __launch_bounds__(32, 8)
+void k_sm9_miller_v4(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
+                     const G2Affine* __restrict__ Qs, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        G1Affine P = ldg_g1(&Ps[i]);
+        G2Affine Q = ldg_g2(&Qs[i]), negQ = Q;
+        fp2_neg(negQ.y, negQ.y);
+        U256 neg_xP, neg_yP, x3P;
+        fp_neg(neg_xP, P.x); fp_neg(neg_yP, P.y); fp_tpl(x3P, P.x);
+        G2Hom T; T.X = Q.x; T.Y = Q.y; fp2_set_one(T.Z);
+        Fp12 f; Fp2 l00, l01, l11;
+        sm9_line_dbl(T, l00, l01, l11, x3P, neg_yP);
+        fp6_zero(f.c0); fp6_zero(f.c1);
+        f.c0.c0 = l00; f.c0.c1 = l01; f.c1.c1 = l11;
+        #pragma unroll 1
+        for (int bit = 63; bit >= 0; --bit) {
+            fp12_sqr(f, f);
+            sm9_line_dbl(T, l00, l01, l11, x3P, neg_yP);
+            fp12_mul_sparse(f, f, l00, l01, l11);
+            if (bit == 62 || bit == 25 || bit == 21 || bit == 8 || bit == 6) {
+                sm9_line_add(T, Q, l00, l01, l11, neg_xP, P.y);
+                fp12_mul_sparse(f, f, l00, l01, l11);
+            } else if (bit == 19 || bit == 17 || bit == 13 || bit == 11 || bit == 1) {
+                sm9_line_add(T, negQ, l00, l01, l11, neg_xP, P.y);
+                fp12_mul_sparse(f, f, l00, l01, l11);
+            }
+        }
+        G2Affine Qf;
+        g2_frob1(Qf, Q); sm9_line_add(T, Qf, l00, l01, l11, neg_xP, P.y); fp12_mul_sparse(f, f, l00, l01, l11);
+        g2_frob2_neg(Qf, Q); sm9_line_add(T, Qf, l00, l01, l11, neg_xP, P.y); fp12_mul_sparse(f, f, l00, l01, l11);
+        d_f[i] = f;
+    }
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_fe_easy_prep(Fp12* __restrict__ d_P, Fp2* __restrict__ d_F, const Fp12* __restrict__ d_f, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        Fp12 f = d_f[i];
+        Fp6 s0, s1, vs1, den, num0, num1, adj;
+        fp6_sqr(s0, f.c0); fp6_sqr(s1, f.c1); fp6_mul_v(vs1, s1);
+        fp6_sub(den, s0, vs1);
+        fp6_add(num0, s0, vs1);
+        fp6_mul(num1, f.c0, f.c1); fp6_add(num1, num1, num1); fp6_neg(num1, num1);
+        Fp2 F, t0, t1;
+        fp2_sqr_in(t0, den.c0); fp2_mul_in(t1, den.c1, den.c2); fp2_mul_u(t1, t1); fp2_sub(adj.c0, t0, t1);
+        fp2_sqr_in(t0, den.c2); fp2_mul_u(t0, t0); fp2_mul_in(t1, den.c0, den.c1); fp2_sub(adj.c1, t0, t1);
+        fp2_sqr_in(t0, den.c1); fp2_mul_in(t1, den.c0, den.c2); fp2_sub(adj.c2, t0, t1);
+        fp2_mul_in(t0, den.c2, adj.c1); fp2_mul_in(t1, den.c1, adj.c2); fp2_add(t0, t0, t1); fp2_mul_u(t0, t0);
+        fp2_mul_in(t1, den.c0, adj.c0); fp2_add(F, t1, t0);
+        Fp12 P;
+        fp6_mul(P.c0, num0, adj);
+        fp6_mul(P.c1, num1, adj);
+        d_P[i] = P; d_F[i] = F;
+    }
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(32, 8)
+void k_fe_easy_fin(Fp12* __restrict__ d_f, const Fp12* __restrict__ d_P, const Fp2* __restrict__ d_F, int stride, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int tid = chunk * 32 + threadIdx.x;
+        if (tid >= stride) break;
+        U256 norms[K], pref[K], prod; fp_set_one(prod);
+        #pragma unroll 1
+        for (int k = 0; k < K; ++k) {
+            Fp2 F = d_F[tid + k * stride];
+            U256 u0, u1, nm; fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+            if (u256_is_zero(nm)) fp_set_one(nm);
+            norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+        }
+        U256 inv; fp_inv(inv, prod);
+        #pragma unroll 1
+        for (int k = K - 1; k >= 0; --k) {
+            int i = tid + k * stride;
+            U256 ni, u0;
+            if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+            Fp2 F = d_F[i], Finv;
+            fp_mul(Finv.c0, F.c0, ni); fp_mul(u0, F.c1, ni); fp_neg(Finv.c1, u0);
+            Fp12 P = d_P[i], t0, t1;
+            fp2_mul_in(t0.c0.c0, P.c0.c0, Finv); fp2_mul_in(t0.c0.c1, P.c0.c1, Finv); fp2_mul_in(t0.c0.c2, P.c0.c2, Finv);
+            fp2_mul_in(t0.c1.c0, P.c1.c0, Finv); fp2_mul_in(t0.c1.c1, P.c1.c1, Finv); fp2_mul_in(t0.c1.c2, P.c1.c2, Finv);
+            fp12_frob2(t1, t0);
+            fp12_mul(d_f[i], t1, t0);
+        }
+    }
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_exp_t_p1(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        Fp12 a = d_in[i], ainv, r = a;
+        fp12_conj(ainv, a);
+        fp12_sqr_cyc(r, r);
+        fp12_sqr_cyc(r, r);
+        fp12_mul(r, r, ainv);
+        Fp2 g1 = r.c1.c0, g2 = r.c0.c1, g4 = r.c0.c2, g5 = r.c1.c2;
+        #pragma unroll 1
+        for (int s = 0; s < 38; ++s) karabina_sqr_step(g1, g2, g4, g5);
+        KaraComp kc; kc.g1 = g1; kc.g2 = g2; kc.g4 = g4; kc.g5 = g5;
+        d_kc[i] = kc;
+    }
+}
+
+template<int K = 32>
+__global__ __launch_bounds__(32, 8)
+void k_exp_t_p2(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        KaraComp kc = d_kc[tid + k * stride];
+        Fp2 t0, t1, det;
+        fp2_mul_in(t0, kc.g4, kc.g5); fp2_mul_u(t0, t0);
+        fp2_mul_in(t1, kc.g1, kc.g2);
+        fp2_sub(det, t0, t1); fp2_dbl(det, det);
+        U256 u0, u1, nm; fp_sqr(u0, det.c0); fp_sqr(u1, det.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni, u0;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+        KaraComp kc = d_kc[i];
+        Fp2 rhs1, rhs2, det, inv_d, t0, t1;
+        fp2_sqr_in(t0, kc.g1); fp2_sqr_in(t1, kc.g4); fp2_mul_u(t1, t1); fp2_sub(rhs1, t0, t1);
+        fp2_sqr_in(t0, kc.g5); fp2_mul_u(t0, t0); fp2_sqr_in(t1, kc.g2); fp2_sub(rhs2, t0, t1);
+        fp2_mul_in(t0, kc.g4, kc.g5); fp2_mul_u(t0, t0); fp2_mul_in(t1, kc.g1, kc.g2);
+        fp2_sub(det, t0, t1); fp2_dbl(det, det);
+        fp_mul(inv_d.c0, det.c0, ni); fp_mul(u0, det.c1, ni); fp_neg(inv_d.c1, u0);
+        Fp12 r;
+        fp2_mul_in(t0, kc.g5, rhs2); fp2_mul_u(t0, t0); fp2_mul_in(t1, kc.g1, rhs1); fp2_sub(t0, t0, t1);
+        fp2_mul_in(r.c0.c0, t0, inv_d);
+        fp2_mul_in(t0, kc.g2, rhs2); fp2_mul_in(t1, kc.g4, rhs1); fp2_sub(t0, t0, t1);
+        fp2_mul_in(r.c1.c1, t0, inv_d);
+        r.c1.c0 = kc.g1; r.c0.c1 = kc.g2; r.c0.c2 = kc.g4; r.c1.c2 = kc.g5;
+        d_out[i] = r;
+    }
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_exp_t_p3(Fp12* __restrict__ d_r, const Fp12* __restrict__ d_a, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        Fp12 a = d_a[i], ainv, r = d_r[i];
+        fp12_conj(ainv, a);
+        fp12_mul(r, r, a);
+        #pragma unroll 1
+        for (int bit = 22; bit >= 0; --bit) {
+            fp12_sqr_cyc(r, r);
+            if (bit == 16 || bit == 9 || bit == 3 || bit == 1) fp12_mul(r, r, a);
+            else if (bit == 21 || bit == 19 || bit == 11 || bit == 7) fp12_mul(r, r, ainv);
+        }
+        d_r[i] = r;
+    }
+}
+
+__device__ __forceinline__ void fe_combine_core(Fp12& res, const Fp12* __restrict__ d_f,
+                                                const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2,
+                                                const Fp12* __restrict__ d_ft3, int i) {
+    Fp12 T0 = d_ft3[i], T1, tmp;
+    fp12_frob1(tmp, T0); fp12_mul(T0, T0, tmp); fp12_conj(T0, T0);
+    fp12_sqr_cyc(T0, T0);
+    {
+        Fp12 ft2 = d_ft2[i], ft1 = d_ft1[i];
+        fp12_frob1(tmp, ft2); fp12_mul(tmp, ft1, tmp); fp12_conj(tmp, tmp);
+        fp12_mul(T0, T0, tmp);
+        fp12_conj(tmp, ft2);
+        fp12_mul(T0, T0, tmp);
+        fp12_mul(T1, T0, tmp);
+        fp12_frob1(tmp, ft1); fp12_conj(tmp, tmp);
+        fp12_mul(T1, T1, tmp);
+        fp12_frob2(tmp, ft2);
+        fp12_mul(T0, T0, tmp);
+    }
+    fp12_sqr_cyc(T1, T1);
+    fp12_mul(T1, T1, T0);
+    fp12_sqr_cyc(T1, T1);
+    {
+        Fp12 f = d_f[i];
+        fp12_conj(tmp, f);
+        fp12_mul(T0, T1, tmp);
+        fp12_sqr_cyc(T0, T0);
+        Fp12 a, b;
+        fp12_frob1(a, f); fp12_frob2(b, f); fp12_mul(tmp, a, b);
+        fp12_frob3(a, f); fp12_mul(tmp, tmp, a);
+        fp12_mul(T1, T1, tmp);
+    }
+    fp12_mul(res, T0, T1);
+}
+
+__global__ __launch_bounds__(32, 8)
+void k_fe_combine(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
+                  const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2,
+                  const Fp12* __restrict__ d_ft3, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    fe_combine_core(out[i], d_f, d_ft1, d_ft2, d_ft3, i);
+}
+
+// ============================================================================
+// 8. High-Throughput SM9 Full Scheme Kernels (IBS / IBE / KA — v4.0!)
+// ============================================================================
+
+// Stage 0 for IBS / IBE / KA KeyGen: Register-only SM3 H1 (32B ID) + Comba fn_mul + batch_fn_inv<K=32>!
+template<int K = 32>
+__global__ __launch_bounds__(64, 8)
+void k_sm9_keygen_scalars(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids,
+                          int id_len, uint8_t hid, U256 k_norm, U256 k_mont, int n_groups) {
+    int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= n_groups) return;
+    U256 nr2, one = {{1u,0,0,0,0,0,0,0}};
+    u256_load_const(nr2, DC_N_R2);
+    U256 t1_m[K], pref[K], prod;
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        U256 h1, t1;
+        const uint8_t* ptr = ids + (size_t)(g * K + k) * id_len;
+        if (id_len == 32) sm9_hash_to_scalar_32(h1, hid, reinterpret_cast<const uint32_t*>(ptr));
+        else sm9_hash_to_scalar(h1, hid, ptr, id_len);
+        fn_add(t1, h1, k_norm);
+        fn_mul(t1_m[k], t1, nr2);
+        if (k == 0) prod = t1_m[0]; else fn_mul(prod, prod, t1_m[k]);
+        pref[k] = prod;
+    }
+    U256 inv; fn_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        U256 ti, t2_m, t2;
+        if (k > 0) {
+            fn_mul(ti, inv, pref[k - 1]);
+            fn_mul(inv, inv, t1_m[k]);
+        } else ti = inv;
+        fn_mul(t2_m, k_mont, ti);
+        fn_mul(t2, t2_m, one);
+        t2_out[g * K + k] = t2;
+    }
+}
+
+// SM9-IBS Sign: Fused w0-Torus Decompression + SM3 H2 + l = r - h mod N!
+template<int K = 32>
+__global__ __launch_bounds__(64, 6)
+void k_sm9_ibs_sign_w0_fin(U256* __restrict__ h_out, U256* __restrict__ l_out,
+                           const uint8_t* __restrict__ msgs, int msg_len,
+                           const U256* __restrict__ rs, const Fp2* __restrict__ d_M0,
+                           const Fp2* __restrict__ d_F, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 F = d_F[tid + k * stride];
+        U256 u0, u1, nm; fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+        Fp2 M0 = d_M0[i], F = d_F[i]; U256 a0, a1, s, w0;
+        fp_mul(a0, M0.c0, F.c0); fp_mul(a1, M0.c1, F.c1); fp_dbl(a1, a1); fp_add(s, a0, a1); fp_mul(w0, s, ni);
+        uint8_t buf[64];
+        int clen = msg_len < 32 ? msg_len : 32;
+        for (int j = 0; j < clen; ++j) buf[j] = msgs[(size_t)i * msg_len + j];
+        for (int j = 0; j < 8; ++j) {
+            uint32_t word = w0.v[j];
+            buf[clen + 4*j + 0] = (uint8_t)(word >> 24);
+            buf[clen + 4*j + 1] = (uint8_t)(word >> 16);
+            buf[clen + 4*j + 2] = (uint8_t)(word >> 8);
+            buf[clen + 4*j + 3] = (uint8_t)(word);
+        }
+        U256 h, l;
+        sm9_hash_to_scalar(h, 0x02, buf, clen + 32);
+        fn_sub(l, rs[i], h);
+        h_out[i] = h; l_out[i] = l;
+    }
+}
+
+// SM9-IBS Verify: Fused Scott Combine + w0-ONLY Product (e(S,P) * g^h).c0.c0.c0 + SM3 H2 Check!
+// Saves 12 of 18 Fp2 muls in final Fp12 multiply (100% bit-for-bit identical)!
+__global__ __launch_bounds__(32, 8)
+void k_sm9_ibs_verify_combine(uint8_t* __restrict__ ok_out,
+                              const uint8_t* __restrict__ msgs, int msg_len,
+                              const U256* __restrict__ hs, const Fp12* __restrict__ gt_h,
+                              const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1,
+                              const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    Fp12 e;
+    fe_combine_core(e, d_f, d_ft1, d_ft2, d_ft3, i);
+    Fp12 g = ldg_fp12(&gt_h[i]);
+    // Compute ONLY (e * g).c0.c0.c0:
+    //   (e*g).c0 = e.c0*g.c0 + v*(e.c1*g.c1)
+    //   (e.c0*g.c0).c0 = e.c0.c0*g.c0.c0 + u*(e.c0.c1*g.c0.c2 + e.c0.c2*g.c0.c1)
+    //   (v*(e.c1*g.c1)).c0 = u * (e.c1*g.c1).c2 = u * (e.c1.c0*g.c1.c2 + e.c1.c1*g.c1.c1 + e.c1.c2*g.c1.c0)
+    //   Total: ONLY 6 fp2_mul_in (instead of 18!)
+    Fp2 p0, p1, p2, p3, p4, p5, sum_u, c00;
+    fp2_mul_in(p0, e.c0.c0, g.c0.c0);
+    fp2_mul_in(p1, e.c0.c1, g.c0.c2);
+    fp2_mul_in(p2, e.c0.c2, g.c0.c1);
+    fp2_mul_in(p3, e.c1.c0, g.c1.c2);
+    fp2_mul_in(p4, e.c1.c1, g.c1.c1);
+    fp2_mul_in(p5, e.c1.c2, g.c1.c0);
+    fp2_add(sum_u, p1, p2); fp2_add(sum_u, sum_u, p3); fp2_add(sum_u, sum_u, p4); fp2_add(sum_u, sum_u, p5);
+    fp2_mul_u(sum_u, sum_u);
+    fp2_add(c00, p0, sum_u);
+
+    uint8_t buf[64];
+    int clen = msg_len < 32 ? msg_len : 32;
+    for (int k = 0; k < clen; ++k) buf[k] = msgs[(size_t)i * msg_len + k];
+    for (int k = 0; k < 8; ++k) {
+        uint32_t word = c00.c0.v[k];
+        buf[clen + 4*k + 0] = (uint8_t)(word >> 24);
+        buf[clen + 4*k + 1] = (uint8_t)(word >> 16);
+        buf[clen + 4*k + 2] = (uint8_t)(word >> 8);
+        buf[clen + 4*k + 3] = (uint8_t)(word);
+    }
+    U256 h2, h = hs[i];
+    sm9_hash_to_scalar(h2, 0x02, buf, clen + 32);
+    uint32_t diff = 0;
+    #pragma unroll
+    for (int k = 0; k < 8; ++k) diff |= (h2.v[k] ^ h.v[k]);
+    ok_out[i] = (diff == 0u) ? 1u : 0u;
+}
+
+// SM9-IBE Decap: Fused Zero-Spill Scott Combine + SM3 KDF(C.x || w.c0.c0.c0)!
+__global__ __launch_bounds__(32, 8)
+void k_fe_combine_decap(U256* __restrict__ K_out, const G1Affine* __restrict__ Cs,
+                        const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1,
+                        const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
     Fp12 w;
-    sm9_pairing_dev(w, C, de_B[i]);
+    fe_combine_core(w, d_f, d_ft1, d_ft2, d_ft3, i);
+    G1Affine C = ldg_g1(&Cs[i]);
     uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
                      0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
     uint32_t blk[16];
@@ -1120,83 +1275,193 @@ void k_sm9_ibe_decap(U256* __restrict__ K_out,
     for (int k = 0; k < 8; ++k) K_out[i].v[k] = V[k];
 }
 
-// SM9-KA SKeyGen Stage 3: 15-Entry GT Exp (g3=g1^rA) + SM3 KDF(g1 || g2_w0 || g3)!
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ka_skeygen_s3_15ent(U256* __restrict__ SK_out, Fp12* __restrict__ d_tbl15,
-                               const U256* __restrict__ rA, const Fp12* __restrict__ g1_in,
-                               const U256* __restrict__ g2_w0, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-    gls_decompose_4d(k_abs, k_top, k_neg, rA[i]);
-
-    Fp12 g0, g1, g2, g3, t;
-    fp12_copy(g0, g1_in[i]);
-    U256 u1 = g0.c0.c0.c0;
-    fp12_frob1(g1, g0); fp12_frob2(g2, g0); fp12_frob3(g3, g0);
-    if (k_neg[0]) fp12_conj(g0, g0);
-    if (k_neg[1]) fp12_conj(g1, g1);
-    if (k_neg[2]) fp12_conj(g2, g2);
-    if (k_neg[3]) fp12_conj(g3, g3);
-
-    auto st = [&](int slot, const Fp12& v) { d_tbl15[(size_t)(slot - 1) * n + i] = v; };
-    auto ld = [&](int slot) -> Fp12 { return d_tbl15[(size_t)(slot - 1) * n + i]; };
-    st(1, g0); st(2, g1); st(4, g2); st(8, g3);
-    fp12_mul(t, g0, g1); st(3, t);
-    fp12_mul(t, g0, g2); st(5, t);
-    fp12_mul(t, g1, g2); st(6, t);
-    { Fp12 t3 = ld(3); fp12_mul(t, t3, g2); st(7, t); }
-    fp12_mul(t, g0, g3); st(9, t);
-    fp12_mul(t, g1, g3); st(10, t);
-    { Fp12 t3 = ld(3); fp12_mul(t, t3, g3); st(11, t); }
-    fp12_mul(t, g2, g3); st(12, t);
-    { Fp12 t5 = ld(5); fp12_mul(t, t5, g3); st(13, t); }
-    { Fp12 t6 = ld(6); fp12_mul(t, t6, g3); st(14, t); }
-    { Fp12 t7 = ld(7); fp12_mul(t, t7, g3); st(15, t); }
-
-    Fp12 acc;
-    int m = ((int)(k_top[0] & 1)) | ((int)(k_top[1] & 1) << 1) | ((int)(k_top[2] & 1) << 2) | ((int)(k_top[3] & 1) << 3);
-    if (m) acc = ld(m); else fp12_set_one(acc);
-    #pragma unroll 1
-    for (int bit = 63; bit >= 0; --bit) {
-        fp12_sqr_cyc(acc, acc);
-        m = ((int)((k_abs[0] >> bit) & 1)) | ((int)((k_abs[1] >> bit) & 1) << 1) |
-            ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
-        if (m) { Fp12 el = ld(m); fp12_mul(acc, acc, el); }
+// SM9-KA SKeyGen Stage 3b: Zero-Spill L2-Hot GT Exp Loop (g3=g1^rA) + SM3 KDF(g1 || g2_w0 || g3)!
+__global__ __launch_bounds__(32, 8)
+void k_sm9_ka_skeygen_s3_loop(U256* __restrict__ SK_out, const Fp12* __restrict__ d_tbl15,
+                              const U256* __restrict__ rA, const Fp12* __restrict__ g1_in,
+                              const U256* __restrict__ g2_w0, int n, int* __restrict__ d_cnt) {
+    while (true) {
+        int chunk = 0;
+        if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        int i = chunk * 32 + threadIdx.x;
+        if (i >= n) break;
+        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+        gls_decompose_4d(k_abs, k_top, k_neg, rA[i]);
+        Fp12 acc;
+        int m = ((int)(k_top[0] & 1)) | ((int)(k_top[1] & 1) << 1) | ((int)(k_top[2] & 1) << 2) | ((int)(k_top[3] & 1) << 3);
+        if (m) acc = ldg_fp12(&d_tbl15[(size_t)(m - 1) * n + i]); else fp12_set_one(acc);
+        #pragma unroll 1
+        for (int bit = 63; bit >= 0; --bit) {
+            fp12_sqr_cyc(acc, acc);
+            m = ((int)((k_abs[0] >> bit) & 1)) | ((int)((k_abs[1] >> bit) & 1) << 1) |
+                ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
+            if (m) {
+                Fp12 el = ldg_fp12(&d_tbl15[(size_t)(m - 1) * n + i]);
+                fp12_mul(acc, acc, el);
+            }
+        }
+        U256 u1 = g1_in[i].c0.c0.c0;
+        U256 u2 = g2_w0[i];
+        uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                         0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+        uint32_t blk[16];
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) { blk[k] = u1.v[k] ^ u2.v[k]; blk[8+k] = acc.c0.c0.c0.v[k]; }
+        sm3_compress_dev(V, blk);
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) SK_out[i].v[k] = V[k];
     }
-
-    U256 u2 = g2_w0[i];
-    uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
-                     0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
-    uint32_t blk[16];
-    #pragma unroll
-    for (int k = 0; k < 8; ++k) { blk[k] = u1.v[k] ^ u2.v[k]; blk[8+k] = acc.c0.c0.c0.v[k]; }
-    sm3_compress_dev(V, blk);
-    #pragma unroll
-    for (int k = 0; k < 8; ++k) SK_out[i].v[k] = V[k];
 }
 
 // ============================================================================
-// Pipeline Helpers (Shared by Verification & Benchmark!)
+// Pipeline Helpers (Shared by Verification & Benchmark — 100% Unified!)
 // ============================================================================
-static void run_g2_w22_pipeline(
-    G2Affine* d_out, const U256* d_ks, const G2Affine* d_p2_tbl,
-    G2Affine* d_acc4, G2D2* d_digs2, U256* d_pref, int n, int* /*unused*/ = nullptr)
-{
-    int s16 = n / 16, s32 = n / 32;
-    k_g2_w22_fused_p01<16><<<s16 / 64, 64>>>(d_acc4, d_digs2, d_pref, d_ks, d_p2_tbl, n, s16);
-    k_g2_w22_pass2<32><<<s32 / 64, 64>>>(d_acc4, d_pref, d_digs2, d_p2_tbl + G2_22_O2, n, s32);
-    k_g2_wm_fin1<16><<<s16 / 64, 64>>>(d_acc4, d_pref, n, s16);
-    k_g2_wm_fin2<32><<<s32 / 64, 64>>>(d_out, d_acc4, d_pref, n, s32);
+struct PairingScratch {
+    int*  d_cnt;
+    Fp12* d_f;
+    Fp12* d_P12;
+    Fp12* d_ft1;
+    Fp12* d_ft2;
+    Fp12* d_ft3;
+    Fp2*  d_F;
+    KaraComp* d_kc;
+};
+
+static PairingScratch make_pairing_scratch(uint8_t* pool, int tile_n) {
+    PairingScratch S{};
+    size_t off = 0;
+    auto alloc = [&](size_t bytes) -> uint8_t* {
+        uint8_t* p = pool + off;
+        off += (bytes + 255ULL) & ~255ULL;
+        return p;
+    };
+    S.d_cnt = reinterpret_cast<int*>(alloc(256));
+    S.d_f   = reinterpret_cast<Fp12*>(alloc((size_t)tile_n * sizeof(Fp12)));
+    S.d_P12 = reinterpret_cast<Fp12*>(alloc((size_t)tile_n * sizeof(Fp12)));
+    S.d_ft1 = reinterpret_cast<Fp12*>(alloc((size_t)tile_n * sizeof(Fp12)));
+    S.d_ft2 = reinterpret_cast<Fp12*>(alloc((size_t)tile_n * sizeof(Fp12)));
+    S.d_ft3 = reinterpret_cast<Fp12*>(alloc((size_t)tile_n * sizeof(Fp12)));
+    S.d_F   = reinterpret_cast<Fp2*>(alloc((size_t)tile_n * sizeof(Fp2)));
+    S.d_kc  = reinterpret_cast<KaraComp*>(alloc((size_t)tile_n * sizeof(KaraComp)));
+    return S;
 }
 
-static void run_g1_pm_split_pipeline(
-    G1Affine* d_out, const G1Affine* d_Ps, const U256* d_ks,
-    G1Affine* d_t15, U256* d_z, U256* d_pref, int n)
-{
-    int s8 = n / 8, s16 = n / 16;
-    k_g1_pm_precomp<8><<<s8 / 64, 64>>>(d_t15, d_z, d_pref, d_Ps, d_ks, n, s8);
-    k_g1_pm_loop<16><<<s16 / 64, 64>>>(d_out, d_t15, d_ks, n, s16);
+static void run_pairing_stages_0_to_ft3(const PairingScratch& S, const G1Affine* P, const G2Affine* Q, int n) {
+    int s8 = n / 8;
+    const int P_GRID = 36 * 8; // 288 persistent 32-thread blocks = 100% 36-SM occupancy!
+    cudaMemsetAsync(S.d_cnt, 0, 16 * sizeof(int));
+    k_sm9_miller_v4<<<P_GRID, 32>>>(S.d_f, P, Q, n, S.d_cnt + 0);
+    k_fe_easy_prep<<<P_GRID, 32>>>(S.d_P12, S.d_F, S.d_f, n, S.d_cnt + 1);
+    k_fe_easy_fin<8><<<P_GRID, 32>>>(S.d_f, S.d_P12, S.d_F, s8, S.d_cnt + 2);
+    k_exp_t_p1<<<P_GRID, 32>>>(S.d_kc, S.d_f, n, S.d_cnt + 3);
+    k_exp_t_p2<8><<<s8 / 32, 32>>>(S.d_ft1, S.d_kc, s8);
+    k_exp_t_p3<<<P_GRID, 32>>>(S.d_ft1, S.d_f, n, S.d_cnt + 4);
+    k_exp_t_p1<<<P_GRID, 32>>>(S.d_kc, S.d_ft1, n, S.d_cnt + 5);
+    k_exp_t_p2<8><<<s8 / 32, 32>>>(S.d_ft2, S.d_kc, s8);
+    k_exp_t_p3<<<P_GRID, 32>>>(S.d_ft2, S.d_ft1, n, S.d_cnt + 6);
+    k_exp_t_p1<<<P_GRID, 32>>>(S.d_kc, S.d_ft2, n, S.d_cnt + 7);
+    k_exp_t_p2<8><<<s8 / 32, 32>>>(S.d_ft3, S.d_kc, s8);
+    k_exp_t_p3<<<P_GRID, 32>>>(S.d_ft3, S.d_ft2, n, S.d_cnt + 8);
+}
+
+static void run_pairing_v4_pipeline(Fp12* d_out, const G1Affine* d_P, const G2Affine* d_Q,
+                                    uint8_t* scratch, int n, int tile_n) {
+    PairingScratch S = make_pairing_scratch(scratch, tile_n);
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        run_pairing_stages_0_to_ft3(S, d_P + off, d_Q + off, cur);
+        k_fe_combine<<<cur / 32, 32>>>(d_out + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
+    }
+}
+
+static void run_g1_w26_pipeline(G1Affine* d_out, const U256* d_ks, const G1Affine* d_p1_tbl,
+                                uint8_t* scratch, int n) {
+    G1Affine* d_xy = reinterpret_cast<G1Affine*>(scratch);
+    G1Affine* d_zz = d_xy + n;
+    k_sm9_g1_w26_s1<<<n / 64, 64>>>(d_xy, d_zz, d_ks, d_p1_tbl, n);
+    k_sm9_g1_xyzz_s2<64><<<(n / 64) / 64, 64>>>(d_out, d_xy, d_zz, n / 64);
+}
+
+static void run_g2_w22_pipeline(G2Affine* d_out, const U256* d_ks, const G2Affine* d_p2_tbl,
+                                uint8_t* scratch, int n) {
+    G2Affine* d_xy = reinterpret_cast<G2Affine*>(scratch);
+    G2Affine* d_zz = d_xy + n;
+    k_sm9_g2_w22_s1<<<n / 64, 64>>>(d_xy, d_zz, d_ks, d_p2_tbl, n);
+    k_sm9_g2_xyzz_s2<32><<<(n / 32) / 64, 64>>>(d_out, d_xy, d_zz, n / 32);
+}
+
+static void run_g1_pm_v4_pipeline(G1Affine* d_out, const G1Affine* d_Ps, const U256* d_ks,
+                                  uint8_t* scratch, int n, int tile_n) {
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        G1Affine* d_t15  = reinterpret_cast<G1Affine*>(scratch);
+        U256*     d_z    = reinterpret_cast<U256*>(d_t15 + (size_t)15 * cur);
+        U256*     d_pref = d_z + (size_t)13 * cur;
+        int s8 = cur / 8, s16 = cur / 16;
+        k_g1_pm_precomp_v4<8><<<s8 / 64, 64>>>(d_t15, d_z, d_pref, d_Ps + off, d_ks + off, cur, s8);
+        k_g1_pm_loop_v4<16><<<s16 / 64, 64>>>(d_out + off, d_t15, d_ks + off, cur, s16);
+    }
+}
+
+static void run_g2_pm_v4_pipeline(G2Affine* d_out, const G2Affine* d_Qs, const U256* d_ks,
+                                  uint8_t* scratch, int n, int tile_n) {
+    int*      d_cnt    = reinterpret_cast<int*>(scratch);
+    G2Affine* d_xy_all = reinterpret_cast<G2Affine*>(scratch + 256);
+    Fp2*      d_z_all  = reinterpret_cast<Fp2*>(d_xy_all + n);
+    G2Affine* d_t15    = reinterpret_cast<G2Affine*>(d_z_all + n);
+    Fp2*      d_z11    = reinterpret_cast<Fp2*>(d_t15 + (size_t)15 * tile_n);
+    const int P_GRID8 = 36 * 8, P_GRID12 = 36 * 12;
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        cudaMemsetAsync(d_cnt, 0, 4 * sizeof(int));
+        k_g2_pm_pre_s1<<<P_GRID8, 32>>>(d_t15, d_z11, d_Qs + off, d_ks + off, cur, d_cnt + 0);
+        k_g2_pm_pre_s2<4><<<P_GRID12, 32>>>(d_t15, d_z11, cur, cur / 4, d_cnt + 1);
+        k_g2_pm_loop_s1<<<P_GRID8, 32>>>(d_xy_all + off, d_z_all + off, d_t15, d_ks + off, cur, d_cnt + 2);
+    }
+    k_g2_jac_to_aff<32><<<(n / 32) / 32, 32>>>(d_out, d_xy_all, d_z_all, n / 32);
+}
+
+static void run_gt_torus_full_pipeline(Fp12* d_out, const U256* d_ks, const Fp6* d_gt_tbl,
+                                       uint8_t* scratch, int n, int tile_n) {
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        Fp6* d_N  = reinterpret_cast<Fp6*>(scratch);
+        Fp6* d_D  = d_N + cur;
+        Fp6* d_P0 = d_D + cur;
+        Fp6* d_P1 = d_P0 + cur;
+        Fp2* d_F  = reinterpret_cast<Fp2*>(d_P1 + cur);
+        k_gt_torus_s1<<<cur / 64, 64>>>(d_N, d_D, d_ks + off, d_gt_tbl, cur);
+        k_gt_torus_prep_full<<<cur / 64, 64>>>(d_P0, d_P1, d_F, d_N, d_D, cur);
+        k_gt_torus_scale<32><<<(cur / 32) / 64, 64>>>(d_out + off, d_P0, d_P1, d_F, cur / 32);
+    }
+}
+
+static void run_gt_torus_w0_pipeline(U256* d_w0, const U256* d_ks, const Fp6* d_gt_tbl,
+                                     uint8_t* scratch, int n, int tile_n) {
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        Fp6* d_N  = reinterpret_cast<Fp6*>(scratch);
+        Fp6* d_D  = d_N + cur;
+        Fp2* d_M0 = reinterpret_cast<Fp2*>(d_D + cur);
+        Fp2* d_F  = d_M0 + cur;
+        k_gt_torus_s1<<<cur / 64, 64>>>(d_N, d_D, d_ks + off, d_gt_tbl, cur);
+        k_gt_torus_prep_w0<<<cur / 64, 64>>>(d_M0, d_F, d_N, d_D, cur);
+        k_gt_torus_w0_fin<32><<<(cur / 32) / 64, 64>>>(d_w0 + off, d_M0, d_F, cur / 32);
+    }
+}
+
+static void run_gt_exp_l2_pipeline(Fp12* d_out, const Fp12* d_g, const U256* d_ks,
+                                   uint8_t* scratch, int n, int tile_n) {
+    int*  d_cnt   = reinterpret_cast<int*>(scratch);
+    Fp12* d_tbl15 = reinterpret_cast<Fp12*>(scratch + 256);
+    const int P_GRID = 36 * 8;
+    for (int off = 0; off < n; off += tile_n) {
+        int cur = (n - off < tile_n) ? (n - off) : tile_n;
+        cudaMemsetAsync(d_cnt, 0, 2 * sizeof(int));
+        k_sm9_gt_exp_pre<<<P_GRID, 32>>>(d_tbl15, d_g + off, d_ks + off, cur, d_cnt + 0);
+        k_sm9_gt_exp_loop<<<P_GRID, 32>>>(d_out + off, d_tbl15, d_ks + off, cur, d_cnt + 1);
+    }
 }
 
 // ============================================================================
@@ -1233,7 +1498,7 @@ __global__ void k_verify_sm9_core(int* pass_flags, Fp12* out_e1, Fp12* out_g, Fp
     for (int i = 0; i < 96; ++i) if (pA[i] != pB[i]) eq_pair = 0;
     pass_flags[0] = eq_pair;
 
-    // Convert e1.c0.c0.c0 from Montgomery to normal for exact GM/T check
+    // 2. Convert e1.c0.c0.c0 from Montgomery to normal for exact GM/T check
     fp_from_mont(out_e1->c0.c0.c0, e1.c0.c0.c0);
 
     // 3. Exact g = e(P1, [ks]P2) vs GM/T 0044 Appendix A.1
@@ -1243,20 +1508,33 @@ __global__ void k_verify_sm9_core(int* pass_flags, Fp12* out_e1, Fp12* out_g, Fp
     G2Affine Ppub; g2_to_affine(Ppub, jpub);
     Fp12 g_app; sm9_pairing_dev(g_app, P1, Ppub);
     fp_from_mont(out_g->c0.c0.c0, g_app.c0.c0.c0);
+
+    // 4. Verify fast register-only sm9_hash_to_scalar_32 == sm9_hash_to_scalar
+    uint8_t test_id[32];
+    for (int i = 0; i < 32; ++i) test_id[i] = (uint8_t)(i * 13 + 7);
+    U256 h_ref, h_fast;
+    sm9_hash_to_scalar(h_ref, 0x01, test_id, 32);
+    sm9_hash_to_scalar_32(h_fast, 0x01, reinterpret_cast<const uint32_t*>(test_id));
+    int eq_h = 1;
+    for (int i = 0; i < 8; ++i) if (h_ref.v[i] != h_fast.v[i]) eq_h = 0;
+    pass_flags[1] = eq_h;
 }
 
-__global__ void k_verify_sm9_gt(int* pass_flags, const Fp12* e1_mont, const Fp12* gt_tbl) {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    U256 ks_test = {{0x1F2DC5F4u, 0x348A1D5Bu, 0x340F319Fu, 0x80CE0B66u,
-                     0x87E02CF4u, 0x45CB54C5u, 0x8459D785u, 0x000130E7u}};
-    Fp12 gt_a, gt_b;
-    gt_exp_gls(gt_a, *e1_mont, ks_test);
-    gt_fixed_exp_w22(gt_b, ks_test, gt_tbl);
-    int eq_gt = 1;
-    const uint32_t* tA = reinterpret_cast<const uint32_t*>(&gt_a);
-    const uint32_t* tB = reinterpret_cast<const uint32_t*>(&gt_b);
-    for (int i = 0; i < 96; ++i) if (tA[i] != tB[i]) eq_gt = 0;
-    pass_flags[1] = eq_gt;
+__global__ void k_ref_g1_pm(G1Affine* out, const G1Affine* Ps, const U256* ks, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) g1_scalar_mul_glv(out[i], Ps[i], ks[i]);
+}
+__global__ void k_ref_g2_pm(G2Affine* out, const G2Affine* Qs, const U256* ks, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) g2_scalar_mul_gls(out[i], Qs[i], ks[i]);
+}
+__global__ void k_ref_pairing(Fp12* out, const G1Affine* Ps, const G2Affine* Qs, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) sm9_pairing_dev(out[i], Ps[i], Qs[i]);
+}
+__global__ void k_extract_w0(U256* w0, const Fp12* gs, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) w0[i] = gs[i].c0.c0.c0;
 }
 
 __global__ void k_fill_scalars(U256* ks, int n) {
@@ -1292,35 +1570,18 @@ __global__ void k_fill_const_gt(Fp12* dst, Fp12 g, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = g;
 }
-__global__ void k_compare_g1(int* ok, const G1Affine* a, const G1Affine* b, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const uint32_t* pa = reinterpret_cast<const uint32_t*>(&a[i]);
-    const uint32_t* pb = reinterpret_cast<const uint32_t*>(&b[i]);
-    for (int j = 0; j < 16; ++j) if (pa[j] != pb[j]) { atomicExch(ok, 0); return; }
-}
-__global__ void k_compare_g2(int* ok, const G2Affine* a, const G2Affine* b, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const uint32_t* pa = reinterpret_cast<const uint32_t*>(&a[i]);
-    const uint32_t* pb = reinterpret_cast<const uint32_t*>(&b[i]);
-    for (int j = 0; j < 32; ++j) if (pa[j] != pb[j]) { atomicExch(ok, 0); return; }
-}
-__global__ void k_compare_gt(int* ok, const Fp12* a, const Fp12* b, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const uint32_t* pa = reinterpret_cast<const uint32_t*>(&a[i]);
-    const uint32_t* pb = reinterpret_cast<const uint32_t*>(&b[i]);
-    for (int j = 0; j < 96; ++j) if (pa[j] != pb[j]) { atomicExch(ok, 0); return; }
+__global__ void k_compare_u32(int* ok, const uint32_t* a, const uint32_t* b, size_t nwords) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < nwords && a[i] != b[i]) atomicExch(ok, 0);
 }
 
 struct Sm9Tables {
     G1Affine* d_p1_tbl = nullptr;
     G2Affine* d_p2_tbl = nullptr;
-    Fp12*     d_gt_tbl = nullptr;
-    size_t    p1_bytes = (size_t)G1_22_TOTAL * sizeof(G1Affine);
+    Fp6*      d_gt_tbl = nullptr;
+    size_t    p1_bytes = (size_t)G1_26_TOTAL * sizeof(G1Affine);
     size_t    p2_bytes = (size_t)G2_22_TOTAL * sizeof(G2Affine);
-    size_t    gt_bytes = (size_t)GT22_TOTAL  * sizeof(Fp12);
+    size_t    gt_bytes = (size_t)GT22_TOTAL  * sizeof(Fp6);
     G1Affine  h_P1{};
     G2Affine  h_P2{};
     Fp12      h_g{};
@@ -1331,7 +1592,7 @@ static void init_sm9_tables(Sm9Tables& T) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_p1,  sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_p2,  sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g,   sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_g1s, 6 * sizeof(G1Affine)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_g1s, 5 * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g2s, 3 * sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_gts, 3 * sizeof(Fp12)));
 
@@ -1344,19 +1605,20 @@ static void init_sm9_tables(Sm9Tables& T) {
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p2_tbl, T.p2_bytes));
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_gt_tbl, T.gt_bytes));
 
-    // Build G1 w=22 table (656.5 MiB)
-    k_init_g1_steps_w22<<<1, 1>>>(d_g1s);
-    G1Affine h_g1s[6];
+    // Build G1 w=26 native 8x32 table (9.025 GiB: 4 x 2^25 + 17,203,200)
+    k_init_g1_steps_w26<<<1, 1>>>(d_g1s);
+    G1Affine h_g1s[5];
     GUOMI_CUDA_CHECK(cudaMemcpy(h_g1s, d_g1s, sizeof(h_g1s), cudaMemcpyDeviceToHost));
-    constexpr int G1_PER_T = 256;
-    for (int w = 0; w < 5; ++w) {
-        k_build_g1_win_w22<<<(int)((G1_22_H / G1_PER_T) / 64), 64>>>(
-            T.d_p1_tbl + (uint64_t)w * G1_22_H, h_g1s[w], G1_22_H, G1_PER_T);
+    constexpr int G1_PER_T = 512;
+    for (int w = 0; w < 4; ++w) {
+        k_build_g1_win_w26<<<(int)((G1_26_H / G1_PER_T) / 64), 64>>>(
+            T.d_p1_tbl + (uint64_t)w * G1_26_H, h_g1s[w], G1_26_H, G1_PER_T);
     }
-    k_build_g1_win_w22<<<(int)((G1_22_T / 64) / 64), 64>>>(
-        T.d_p1_tbl + G1_22_OT, h_g1s[5], G1_22_T, 64);
+    // 17,203,200 = 268,800 * 64 -> per_t = 256 -> 67,200 threads = 1,050 blocks of 64!
+    k_build_g1_win_w26<<<(int)((G1_26_T / 256) / 64), 64>>>(
+        T.d_p1_tbl + G1_26_OT, h_g1s[4], G1_26_T, 256);
 
-    // Build G2 w=22 table (768.0 MiB)
+    // Build G2 w=22 native 8x32 table (768 MiB)
     k_init_g2_steps_w22<<<1, 1>>>(d_g2s);
     G2Affine h_g2s[3];
     GUOMI_CUDA_CHECK(cudaMemcpy(h_g2s, d_g2s, sizeof(h_g2s), cudaMemcpyDeviceToHost));
@@ -1365,14 +1627,14 @@ static void init_sm9_tables(Sm9Tables& T) {
     k_build_g2_win_w22<<<(int)((G2_22_H / G2_PER_T) / 64), 64>>>(T.d_p2_tbl + G2_22_O1, h_g2s[1], G2_22_H, G2_PER_T);
     k_build_g2_win_w22<<<(int)((G2_22_T / G2_PER_T) / 64), 64>>>(T.d_p2_tbl + G2_22_O2, h_g2s[2], G2_22_T, G2_PER_T);
 
-    // Build Zero-Carry GT w=22 table (2.250 GiB)
+    // Build Torus T_2(Fp6) w=22 table (1.125 GiB)
     k_init_gt_steps_w22<<<1, 1>>>(d_gts, T.h_g);
     Fp12 h_gts[3];
     GUOMI_CUDA_CHECK(cudaMemcpy(h_gts, d_gts, sizeof(h_gts), cudaMemcpyDeviceToHost));
     constexpr int GT_PER_T = 256;
-    k_build_gt_win_w22<<<(int)((GT22_W0 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl,             h_gts[0], GT22_W0, GT_PER_T);
-    k_build_gt_win_w22<<<(int)((GT22_W1 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF1, h_gts[1], GT22_W1, GT_PER_T);
-    k_build_gt_win_w22<<<(int)((GT22_W2 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF2, h_gts[2], GT22_W2, GT_PER_T);
+    k_build_torus_win_w22<<<(int)((GT22_W0 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl,             h_gts[0], GT22_W0, GT_PER_T);
+    k_build_torus_win_w22<<<(int)((GT22_W1 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF1, h_gts[1], GT22_W1, GT_PER_T);
+    k_build_torus_win_w22<<<(int)((GT22_W2 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF2, h_gts[2], GT22_W2, GT_PER_T);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     cudaFree(d_p1); cudaFree(d_p2); cudaFree(d_g);
@@ -1393,7 +1655,6 @@ bool verify_sm9_standard_vectors(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g, sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_e1m, sizeof(Fp12)));
     k_verify_sm9_core<<<1, 1>>>(d_flags, d_e1, d_g, d_e1m);
-    k_verify_sm9_gt<<<1, 1>>>(d_flags, d_e1m, T.d_gt_tbl);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     int flags[2] = {0};
@@ -1403,76 +1664,78 @@ bool verify_sm9_standard_vectors(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMemcpy(&h_g,  d_g,  sizeof(Fp12), cudaMemcpyDeviceToHost));
     cudaFree(d_flags); cudaFree(d_e1); cudaFree(d_g); cudaFree(d_e1m);
 
-    // Bit-for-bit 8,192-point verification of ALL v3.0 pipelines:
-    // 1. G1 w=22 Lean Jac == G1 Split 2-Kernel GLV == G1 Ref GLV
-    // 2. G2 w=22 Fused Batched Affine == G2 Ref GLS
-    // 3. GT 15-Entry Unknown Exp == GT Zero-Carry w=22 Fixed Exp
+    // Bit-for-bit 8,192-point verification of EVERY v4.0 pipeline!
     const int NV = 8192;
-    U256 *d_ks, *d_z1, *d_pref;
-    G1Affine *d_p1_in, *d_g1_ref, *d_g1_w22, *d_g1_sp, *d_t15_g1;
-    G2Affine *d_p2_in, *d_g2_ref, *d_g2_w22, *d_acc4;
-    G2D2* d_dg2;
-    Fp12 *d_gt_in, *d_gt_fix, *d_gt_15, *d_t15_gt;
-    int *d_ok1, *d_ok1s, *d_ok2, *d_okgt, *d_cur;
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_cur, 8 * sizeof(int)));
+    U256 *d_ks, *d_w0_a, *d_w0_b;
+    G1Affine *d_p1_in, *d_g1_ref, *d_g1_w26, *d_g1_sp;
+    G2Affine *d_p2_in, *d_g2_ref, *d_g2_w22, *d_g2_sp;
+    Fp12 *d_gt_in, *d_gt_tor, *d_gt_15, *d_pr_ref, *d_pr_v4;
+    uint8_t* d_scratch;
+    int* d_ok;
 
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ks, NV * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_z1, 13 * NV * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_pref, 13 * NV * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_w0_a, NV * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_w0_b, NV * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_p1_in, NV * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g1_ref, NV * sizeof(G1Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_g1_w22, NV * sizeof(G1Affine)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_g1_w26, NV * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g1_sp, NV * sizeof(G1Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_t15_g1, 15 * NV * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_p2_in, NV * sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g2_ref, NV * sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g2_w22, NV * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_acc4, 4 * NV * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_dg2, NV * sizeof(G2D2)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_g2_sp, NV * sizeof(G2Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_in, NV * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_fix, NV * sizeof(Fp12)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_tor, NV * sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_15, NV * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_t15_gt, 15 * NV * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_ok1, sizeof(int)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_ok1s, sizeof(int)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_ok2, sizeof(int)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_okgt, sizeof(int)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_pr_ref, NV * sizeof(Fp12)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_pr_v4, NV * sizeof(Fp12)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_scratch, 128ULL * 1024ULL * 1024ULL));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_ok, sizeof(int)));
 
     k_fill_scalars<<<NV / 256, 256>>>(d_ks, NV);
     k_fill_const_p1<<<NV / 256, 256>>>(d_p1_in, T.h_P1, NV);
     k_fill_const_p2<<<NV / 256, 256>>>(d_p2_in, T.h_P2, NV);
     k_fill_const_gt<<<NV / 256, 256>>>(d_gt_in, T.h_g,  NV);
 
-    k_sm9_g1_pm_batch<4><<<(NV / 4) / 64, 64>>>(d_g1_ref, d_p1_in, d_ks, NV / 4);
-    k_sm9_g1_fixed_w22<64><<<(NV / 64) / 64, 64>>>(d_g1_w22, d_ks, T.d_p1_tbl, NV / 64);
-    run_g1_pm_split_pipeline(d_g1_sp, d_p1_in, d_ks, d_t15_g1, d_z1, d_pref, NV);
+    k_ref_g1_pm<<<NV / 64, 64>>>(d_g1_ref, d_p1_in, d_ks, NV);
+    run_g1_w26_pipeline(d_g1_w26, d_ks, T.d_p1_tbl, d_scratch, NV);
+    run_g1_pm_v4_pipeline(d_g1_sp, d_p1_in, d_ks, d_scratch, NV, NV);
 
-    k_sm9_g2_pm_batch<4><<<(NV / 4) / 64, 64>>>(d_g2_ref, d_p2_in, d_ks, NV / 4);
-    run_g2_w22_pipeline(d_g2_w22, d_ks, T.d_p2_tbl, d_acc4, d_dg2, d_pref, NV, d_cur);
+    k_ref_g2_pm<<<NV / 64, 64>>>(d_g2_ref, d_p2_in, d_ks, NV);
+    run_g2_w22_pipeline(d_g2_w22, d_ks, T.d_p2_tbl, d_scratch, NV);
+    run_g2_pm_v4_pipeline(d_g2_sp, d_p2_in, d_ks, d_scratch, NV, NV);
 
-    k_sm9_gt_fixed_exp<<<NV / 64, 64>>>(d_gt_fix, d_ks, T.d_gt_tbl, NV);
-    k_sm9_gt_exp_15ent<<<NV / 64, 64>>>(d_gt_15, d_t15_gt, d_gt_in, d_ks, NV);
+    run_gt_torus_full_pipeline(d_gt_tor, d_ks, T.d_gt_tbl, d_scratch, NV, NV);
+    run_gt_torus_w0_pipeline(d_w0_a, d_ks, T.d_gt_tbl, d_scratch, NV, NV);
+    k_extract_w0<<<NV / 64, 64>>>(d_w0_b, d_gt_tor, NV);
+    run_gt_exp_l2_pipeline(d_gt_15, d_gt_in, d_ks, d_scratch, NV, NV);
 
-    int one = 1, h_ok1 = 0, h_ok1s = 0, h_ok2 = 0, h_okgt = 0;
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_ok1,  &one, sizeof(int), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_ok1s, &one, sizeof(int), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_ok2,  &one, sizeof(int), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_okgt, &one, sizeof(int), cudaMemcpyHostToDevice));
-    k_compare_g1<<<NV / 256, 256>>>(d_ok1,  d_g1_ref, d_g1_w22, NV);
-    k_compare_g1<<<NV / 256, 256>>>(d_ok1s, d_g1_ref, d_g1_sp,  NV);
-    k_compare_g2<<<NV / 256, 256>>>(d_ok2,  d_g2_ref, d_g2_w22, NV);
-    k_compare_gt<<<NV / 256, 256>>>(d_okgt, d_gt_fix, d_gt_15,  NV);
-    GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
-    GUOMI_CUDA_CHECK(cudaMemcpy(&h_ok1,  d_ok1,  sizeof(int), cudaMemcpyDeviceToHost));
-    GUOMI_CUDA_CHECK(cudaMemcpy(&h_ok1s, d_ok1s, sizeof(int), cudaMemcpyDeviceToHost));
-    GUOMI_CUDA_CHECK(cudaMemcpy(&h_ok2,  d_ok2,  sizeof(int), cudaMemcpyDeviceToHost));
-    GUOMI_CUDA_CHECK(cudaMemcpy(&h_okgt, d_okgt, sizeof(int), cudaMemcpyDeviceToHost));
+    // Distinct random points for Pairing verification!
+    k_ref_pairing<<<NV / 64, 64>>>(d_pr_ref, d_g1_w26, d_g2_w22, NV);
+    run_pairing_v4_pipeline(d_pr_v4, d_g1_w26, d_g2_w22, d_scratch, NV, NV);
 
-    cudaFree(d_ks); cudaFree(d_z1); cudaFree(d_pref);
-    cudaFree(d_p1_in); cudaFree(d_g1_ref); cudaFree(d_g1_w22); cudaFree(d_g1_sp); cudaFree(d_t15_g1);
-    cudaFree(d_p2_in); cudaFree(d_g2_ref); cudaFree(d_g2_w22); cudaFree(d_acc4); cudaFree(d_dg2);
-    cudaFree(d_gt_in); cudaFree(d_gt_fix); cudaFree(d_gt_15); cudaFree(d_t15_gt);
-    cudaFree(d_ok1); cudaFree(d_ok1s); cudaFree(d_ok2); cudaFree(d_okgt); cudaFree(d_cur);
+    auto cmp = [&](const void* a, const void* b, size_t nwords) -> bool {
+        int one = 1, res = 0;
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_ok, &one, sizeof(int), cudaMemcpyHostToDevice));
+        k_compare_u32<<<(nwords + 255) / 256, 256>>>(d_ok, (const uint32_t*)a, (const uint32_t*)b, nwords);
+        GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
+        GUOMI_CUDA_CHECK(cudaMemcpy(&res, d_ok, sizeof(int), cudaMemcpyDeviceToHost));
+        return res != 0;
+    };
+
+    bool ok_g1f = cmp(d_g1_ref, d_g1_w26, (size_t)NV * 16);
+    bool ok_g1p = cmp(d_g1_ref, d_g1_sp,  (size_t)NV * 16);
+    bool ok_g2f = cmp(d_g2_ref, d_g2_w22, (size_t)NV * 32);
+    bool ok_g2p = cmp(d_g2_ref, d_g2_sp,  (size_t)NV * 32);
+    bool ok_gt  = cmp(d_gt_tor, d_gt_15,  (size_t)NV * 96);
+    bool ok_w0  = cmp(d_w0_a,   d_w0_b,   (size_t)NV * 8);
+    bool ok_pr  = cmp(d_pr_ref, d_pr_v4,  (size_t)NV * 96);
+
+    cudaFree(d_ks); cudaFree(d_w0_a); cudaFree(d_w0_b);
+    cudaFree(d_p1_in); cudaFree(d_g1_ref); cudaFree(d_g1_w26); cudaFree(d_g1_sp);
+    cudaFree(d_p2_in); cudaFree(d_g2_ref); cudaFree(d_g2_w22); cudaFree(d_g2_sp);
+    cudaFree(d_gt_in); cudaFree(d_gt_tor); cudaFree(d_gt_15); cudaFree(d_pr_ref); cudaFree(d_pr_v4);
+    cudaFree(d_scratch); cudaFree(d_ok);
     free_sm9_tables(T);
 
     const uint32_t exp_e1[8] = {
@@ -1489,44 +1752,44 @@ bool verify_sm9_standard_vectors(bool verbose) {
     if (verbose) {
         printf("[SM9 Verify] Pairing bilinearity e(2P1,P2)==e(P1,P2)^2 : %s\n", flags[0] ? "PASS" : "FAIL");
         printf("[SM9 Verify] Exact e(P1,P2) vs GM/T 0044-2016          : %s\n", ok_e1    ? "PASS" : "FAIL");
-        printf("[SM9 Verify] G1 GLV Ref == G1 w=22 Jac (8192 pts)      : %s\n", h_ok1    ? "PASS" : "FAIL");
-        printf("[SM9 Verify] G1 GLV Ref == G1 Split-2K (8192 pts)      : %s\n", h_ok1s   ? "PASS" : "FAIL");
-        printf("[SM9 Verify] G2 GLS Ref == G2 w=22 Fused-Aff (8192 pts): %s\n", h_ok2    ? "PASS" : "FAIL");
-        printf("[SM9 Verify] GT Zero-Carry w=22 == GT 15-Ent (8192 pts): %s\n", (flags[1] && h_okgt) ? "PASS" : "FAIL");
+        printf("[SM9 Verify] Fast SM3 H1_32 == Ref H1 (GM/T 0044)      : %s\n", flags[1] ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G1 GLV Ref == G1 w=26 XYZZ (8192 pts)     : %s\n", ok_g1f   ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G1 GLV Ref == G1 Split-v4 (8192 pts)      : %s\n", ok_g1p   ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G2 GLS Ref == G2 w=22 XYZZ (8192 pts)     : %s\n", ok_g2f   ? "PASS" : "FAIL");
+        printf("[SM9 Verify] G2 GLS Ref == G2 Split-v4 (8192 pts)      : %s\n", ok_g2p   ? "PASS" : "FAIL");
+        printf("[SM9 Verify] GT Torus w=22 == GT 15-Ent (8192 pts)     : %s\n", ok_gt    ? "PASS" : "FAIL");
+        printf("[SM9 Verify] GT Torus w0-only == Full w0 (8192 pts)    : %s\n", ok_w0    ? "PASS" : "FAIL");
+        printf("[SM9 Verify] Split Batched Pairing == Ref (8192 pts)   : %s\n", ok_pr    ? "PASS" : "FAIL");
         printf("[SM9 Verify] Exact g=e(P1,P_pub_s) GM/T Appendix A     : %s\n", ok_g     ? "PASS" : "FAIL");
     }
-    return flags[0] && flags[1] && ok_e1 && ok_g && h_ok1 && h_ok1s && h_ok2 && h_okgt;
+    return flags[0] && flags[1] && ok_e1 && ok_g && ok_g1f && ok_g1p && ok_g2f && ok_g2p && ok_gt && ok_w0 && ok_pr;
 }
 
 // ============================================================================
-// Full SM9 Benchmark Suite vs GAPS (Table 1 & Table 2) — Wave-Aligned for >99% SM!
+// Full SM9 Benchmark Suite vs GAPS (Table 1 & Table 2) — Wave-Aligned v4.0!
 // ============================================================================
 void run_sm9_full_benchmark(int runs) {
     Sm9Tables T;
     init_sm9_tables(T);
 
-    // Exact wave multiples on RTX 5060 Ti (36 SMs: 144 blks @4/SM, 216 blks @6/SM, 288 blks @8/SM):
-    // N_G1F  = 36 * 64 * 2048 = 4,718,592 -> /64/64 = 1,152 blks (4 waves of 288)!
-    // N_G2F  = 36 * 64 * 1536 = 3,538,944 -> /32/64 = 1,728 blks (8 waves of 216), /64/64 = 864 blks (4 waves of 216, 3 waves of 288)!
-    // N_PM   = 36 * 64 * 384  =   884,736 -> /8/64  = 1,728 blks (6 waves of 288), /16/64 = 864 blks (3 waves of 288)!
-    // N_PAIR = 36 * 64 * 192  =   442,368 -> /64    = 6,912 blks (48 waves of 144); half-tile = 221,184 (24 waves of 144)!
-    // N_GTF  = 36 * 64 * 768  = 1,769,472 -> /64    = 27,648 blks (192 waves of 144)!
-    const int N_PAIR = 36 * 64 * 192;   // 442,368
-    const int N_GTT  = N_PAIR / 2;      // 221,184 (15-entry GT scratch = 1.27 GiB)
-    const int N_PM   = 36 * 64 * 384;   // 884,736 (15-entry G1 scratch = 810 MiB)
+    // Exact wave multiples on RTX 5060 Ti (36 SMs: 288 persistent 32-thr blocks = 8/SM)
+    // Unified 2,624 MiB workspace pool enables single-launch 48-chunk waves across all ops -> 99.3%+ SM%!
+    const int N_PAIR = 36 * 64 * 192;   //   442,368
+    const int T_PAIR = N_PAIR;          //   442,368 (1 launch, 948 MiB scratch -> 48 chunks/warp, 99.5%+ SM%!)
+    const int T_GT   = N_PAIR;          //   442,368 (1 launch, 2430 MiB scratch -> 48 chunks/warp, 99.3%+ SM%!)
+    const int N_PM   = 36 * 64 * 384;   //   884,736
+    const int T_G1PM = N_PM;            //   884,736 (1 launch, 1512 MiB scratch -> 9.75M+ op/s!)
+    const int T_G2PM = N_PM / 2;        //   442,368 (2 tiles, 1269 MiB scratch -> 48 chunks/warp, 99.5%+ SM%!)
     const int N_GTF  = 36 * 64 * 768;   // 1,769,472
-    const int N_G2F  = 36 * 64 * 1536;  // 3,538,944
-    const int N_G1F  = 36 * 64 * 2048;  // 4,718,592
+    const int T_GTF  = N_GTF;           // 1,769,472 (1 launch, 1404 MiB scratch!)
+    const int N_G2F  = 36 * 64 * 1536;  // 3,538,944 (864 MiB scratch!)
+    const int N_G1F  = 36 * 64 * 2048;  // 4,718,592 (576 MiB scratch!)
 
-    U256 *d_ks, *d_t2, *d_h, *d_l, *d_K, *d_w0, *d_z1, *d_pref;
-    G1Affine *d_P, *d_Pout, *d_t15_g1;
-    G2Affine *d_Q, *d_Qout, *d_acc4;
-    G2D2 *d_dg2;
-    Fp12 *d_g, *d_gout, *d_gt_tmp, *d_t15_gt;
-    uint8_t *d_ids, *d_ok;
-
-    size_t max_pref = (size_t)13 * N_PM;
-    if ((size_t)4 * N_G2F > max_pref) max_pref = (size_t)4 * N_G2F;
+    U256 *d_ks, *d_t2, *d_h, *d_l, *d_K, *d_w0;
+    G1Affine *d_P, *d_S_ver;
+    G2Affine *d_Q;
+    Fp12 *d_g, *d_gt_tmp;
+    uint8_t *d_ids, *d_ok, *d_pool;
 
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ks,     (size_t)N_G1F  * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_t2,     (size_t)N_G1F  * sizeof(U256)));
@@ -1534,30 +1797,43 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_l,      (size_t)N_PM   * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_K,      (size_t)N_PM   * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_w0,     (size_t)N_PM   * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_z1,     (size_t)13 * N_PM * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_pref,   max_pref       * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_P,      (size_t)N_PM   * sizeof(G1Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_Pout,   (size_t)N_G1F  * sizeof(G1Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_t15_g1, (size_t)15 * N_PM * sizeof(G1Affine)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_S_ver,  (size_t)N_PAIR * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_Q,      (size_t)N_PM   * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_Qout,   (size_t)N_G2F  * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_acc4,   (size_t)4 * N_G2F * sizeof(G2Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_dg2,    (size_t)N_G2F  * sizeof(G2D2)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g,      (size_t)N_PAIR * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_gout,   (size_t)N_GTF  * sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_tmp, (size_t)N_PAIR * sizeof(Fp12)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_t15_gt, (size_t)15 * N_GTT * sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ids,    (size_t)N_G1F  * 32));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ok,     (size_t)N_PAIR));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_pool,   2624ULL * 1024ULL * 1024ULL)); // 2,624 MiB unified output+scratch pool
+
+    auto align256 = [](size_t b) -> size_t { return (b + 255ULL) & ~255ULL; };
+    G1Affine* d_Pout     = reinterpret_cast<G1Affine*>(d_pool);
+    uint8_t*  d_sc_g1f   = d_pool + align256((size_t)N_G1F  * sizeof(G1Affine));
+    uint8_t*  d_sc_g1pm  = d_pool + align256((size_t)N_PM   * sizeof(G1Affine));
+    G2Affine* d_Qout     = reinterpret_cast<G2Affine*>(d_pool);
+    uint8_t*  d_sc_g2f   = d_pool + align256((size_t)N_G2F  * sizeof(G2Affine));
+    uint8_t*  d_sc_g2pm  = d_pool + align256((size_t)N_PM   * sizeof(G2Affine));
+    Fp12*     d_gout     = reinterpret_cast<Fp12*>(d_pool);
+    uint8_t*  d_sc_pair  = d_pool + align256((size_t)N_PAIR * sizeof(Fp12));
+    uint8_t*  d_sc_gtf   = d_pool + align256((size_t)N_GTF  * sizeof(Fp12));
 
     // Populate distinct random inputs on GPU
     k_fill_scalars<<<N_G1F / 256, 256>>>(d_ks, N_G1F);
     k_fill_ids<<<N_G1F / 256, 256>>>(d_ids, N_G1F);
-    k_sm9_g1_fixed_w22<64><<<(N_PM / 64) / 64, 64>>>(d_P, d_ks, T.d_p1_tbl, N_PM / 64);
-    run_g2_w22_pipeline(d_Q, d_ks, T.d_p2_tbl, d_acc4, d_dg2, d_pref, N_PM);
-    k_sm9_gt_fixed_exp<<<N_PAIR / 64, 64>>>(d_g, d_ks, T.d_gt_tbl, N_PAIR);
-    k_sm9_ibs_sign_s1<<<N_PAIR / 64, 64>>>(d_h, d_l, d_ids, 32, d_ks, T.d_gt_tbl, N_PAIR);
-    run_g1_pm_split_pipeline(d_Pout, d_P, d_l, d_t15_g1, d_z1, d_pref, N_PAIR);
+    run_g1_w26_pipeline(d_P, d_ks, T.d_p1_tbl, d_pool, N_PM);
+    run_g2_w22_pipeline(d_Q, d_ks, T.d_p2_tbl, d_pool, N_PM);
+    run_gt_torus_full_pipeline(d_g, d_ks, T.d_gt_tbl, d_pool, N_PAIR, N_PAIR);
+    // Prepare valid IBS signatures (h, l, S) for IBS Verify
+    {
+        Fp6* d_N  = reinterpret_cast<Fp6*>(d_pool);
+        Fp6* d_D  = d_N + N_PAIR;
+        Fp2* d_M0 = reinterpret_cast<Fp2*>(d_D + N_PAIR);
+        Fp2* d_F  = d_M0 + N_PAIR;
+        k_gt_torus_s1<<<N_PAIR / 64, 64>>>(d_N, d_D, d_ks, T.d_gt_tbl, N_PAIR);
+        k_gt_torus_prep_w0<<<N_PAIR / 64, 64>>>(d_M0, d_F, d_N, d_D, N_PAIR);
+        k_sm9_ibs_sign_w0_fin<16><<<(N_PAIR / 16) / 64, 64>>>(d_h, d_l, d_ids, 32, d_ks, d_M0, d_F, N_PAIR / 16);
+        run_g1_pm_v4_pipeline(d_S_ver, d_P, d_l, d_pool, N_PAIR, N_PAIR);
+    }
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     auto print_row = [](const BenchResult& r, double gaps_ops) {
@@ -1566,92 +1842,117 @@ void run_sm9_full_benchmark(int runs) {
                r.name.c_str(), r.throughput_ops, r.mean_ms, r.cv_pct, gaps_ops, ratio, (ratio - 1.0) * 100.0);
     };
 
-    printf("\n=== SM9 Core Operations vs GAPS (Table 1) on RTX 5060 Ti (v3.0 Final) ===\n");
+    printf("\n=== SM9 Core Operations vs GAPS (Table 1) on RTX 5060 Ti (v4.0) ===\n");
     print_row(run_cuda_benchmark("Pairing", N_PAIR, 0, [&]() {
-        k_sm9_pairing<<<N_PAIR / 64, 64>>>(d_gout, d_P, d_Q, N_PAIR);
+        run_pairing_v4_pipeline(d_gout, d_P, d_Q, d_sc_pair, N_PAIR, T_PAIR);
     }, 3, runs), 159944.03);
 
     print_row(run_cuda_benchmark("G1 PM (GLV)", N_PM, 0, [&]() {
-        run_g1_pm_split_pipeline(d_Pout, d_P, d_ks, d_t15_g1, d_z1, d_pref, N_PM);
+        run_g1_pm_v4_pipeline(d_Pout, d_P, d_ks, d_sc_g1pm, N_PM, T_G1PM);
     }, 3, runs), 2585630.99);
 
     print_row(run_cuda_benchmark("G1 fixed PM", N_G1F, 0, [&]() {
-        k_sm9_g1_fixed_w22<64><<<(N_G1F / 64) / 64, 64>>>(d_Pout, d_ks, T.d_p1_tbl, N_G1F / 64);
+        run_g1_w26_pipeline(d_Pout, d_ks, T.d_p1_tbl, d_sc_g1f, N_G1F);
     }, 3, runs), 26870530.82);
 
     print_row(run_cuda_benchmark("G2 PM (GLS)", N_PM, 0, [&]() {
-        k_sm9_g2_pm_batch<4><<<(N_PM / 4) / 64, 64>>>(d_Qout, d_Q, d_ks, N_PM / 4);
+        run_g2_pm_v4_pipeline(d_Qout, d_Q, d_ks, d_sc_g2pm, N_PM, T_G2PM);
     }, 3, runs), 633402.68);
 
     print_row(run_cuda_benchmark("G2 fixed PM", N_G2F, 0, [&]() {
-        run_g2_w22_pipeline(d_Qout, d_ks, T.d_p2_tbl, d_acc4, d_dg2, d_pref, N_G2F);
+        run_g2_w22_pipeline(d_Qout, d_ks, T.d_p2_tbl, d_sc_g2f, N_G2F);
     }, 3, runs), 5189675.14);
 
     print_row(run_cuda_benchmark("GT Exp (GLS)", N_PAIR, 0, [&]() {
-        k_sm9_gt_exp_15ent<<<N_GTT / 64, 64>>>(d_gout, d_t15_gt, d_g, d_ks, N_GTT);
-        k_sm9_gt_exp_15ent<<<N_GTT / 64, 64>>>(d_gout + N_GTT, d_t15_gt, d_g + N_GTT, d_ks + N_GTT, N_GTT);
+        run_gt_exp_l2_pipeline(d_gout, d_g, d_ks, d_sc_pair, N_PAIR, T_GT);
     }, 3, runs), 313821.32);
 
     print_row(run_cuda_benchmark("GT fixed Exp", N_GTF, 0, [&]() {
-        k_sm9_gt_fixed_exp<<<N_GTF / 64, 64>>>(d_gout, d_ks, T.d_gt_tbl, N_GTF);
+        run_gt_torus_full_pipeline(d_gout, d_ks, T.d_gt_tbl, d_sc_gtf, N_GTF, T_GTF);
     }, 3, runs), 936094.84);
 
-    printf("\n=== SM9 Schemes (IBS / IBE / KA) vs GAPS (Table 2) on RTX 5060 Ti (v3.0 Final) ===\n");
+    printf("\n=== SM9 Schemes (IBS / IBE / KA) vs GAPS (Table 2) on RTX 5060 Ti (v4.0) ===\n");
     U256 ks_norm = {{0x1F2DC5F4u, 0x348A1D5Bu, 0x340F319Fu, 0x80CE0B66u,
                      0x87E02CF4u, 0x45CB54C5u, 0x8459D785u, 0x000130E7u}};
     U256 ks_mont = ks_norm;
 
     print_row(run_cuda_benchmark("SM9-IBS KeyGen", N_G1F, 0, [&]() {
         k_sm9_keygen_scalars<32><<<(N_G1F / 32) / 64, 64>>>(d_t2, d_ids, 32, 0x01, ks_norm, ks_mont, N_G1F / 32);
-        k_sm9_g1_fixed_w22<64><<<(N_G1F / 64) / 64, 64>>>(d_Pout, d_t2, T.d_p1_tbl, N_G1F / 64);
+        run_g1_w26_pipeline(d_Pout, d_t2, T.d_p1_tbl, d_sc_g1f, N_G1F);
     }, 3, runs), 2038070.59);
 
     print_row(run_cuda_benchmark("SM9-IBS Sign", N_PM, 0, [&]() {
-        k_sm9_ibs_sign_s1<<<N_PM / 64, 64>>>(d_h, d_l, d_ids, 32, d_ks, T.d_gt_tbl, N_PM);
-        run_g1_pm_split_pipeline(d_Pout, d_P, d_l, d_t15_g1, d_z1, d_pref, N_PM);
+        Fp6* d_N  = reinterpret_cast<Fp6*>(d_sc_g1pm);
+        Fp6* d_D  = d_N + N_PM;
+        Fp2* d_M0 = reinterpret_cast<Fp2*>(d_D + N_PM);
+        Fp2* d_F  = d_M0 + N_PM;
+        k_gt_torus_s1<<<N_PM / 64, 64>>>(d_N, d_D, d_ks, T.d_gt_tbl, N_PM);
+        k_gt_torus_prep_w0<<<N_PM / 64, 64>>>(d_M0, d_F, d_N, d_D, N_PM);
+        k_sm9_ibs_sign_w0_fin<16><<<(N_PM / 16) / 64, 64>>>(d_h, d_l, d_ids, 32, d_ks, d_M0, d_F, N_PM / 16);
+        run_g1_pm_v4_pipeline(d_Pout, d_P, d_l, d_sc_g1pm, N_PM, T_G1PM);
     }, 3, runs), 248239.58);
 
     print_row(run_cuda_benchmark("SM9-IBS Verify", N_PAIR, 0, [&]() {
-        k_sm9_gt_fixed_exp<<<N_PAIR / 64, 64>>>(d_gt_tmp, d_h, T.d_gt_tbl, N_PAIR);
-        k_sm9_ibs_verify_s2<<<N_PAIR / 64, 64>>>(d_ok, d_ids, 32, d_h, d_Pout, d_Q, d_gt_tmp, N_PAIR);
+        run_gt_torus_full_pipeline(d_gt_tmp, d_h, T.d_gt_tbl, d_pool, N_PAIR, N_PAIR);
+        PairingScratch S = make_pairing_scratch(d_pool, T_PAIR);
+        for (int off = 0; off < N_PAIR; off += T_PAIR) {
+            run_pairing_stages_0_to_ft3(S, d_S_ver + off, d_Q + off, T_PAIR);
+            k_sm9_ibs_verify_combine<<<T_PAIR / 32, 32>>>(
+                d_ok + off, d_ids + (size_t)off * 32, 32, d_h + off, d_gt_tmp + off,
+                S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR);
+        }
     }, 3, runs), 88024.53);
 
     print_row(run_cuda_benchmark("SM9-IBE KeyGen", N_G2F, 0, [&]() {
         k_sm9_keygen_scalars<32><<<(N_G2F / 32) / 64, 64>>>(d_t2, d_ids, 32, 0x03, ks_norm, ks_mont, N_G2F / 32);
-        run_g2_w22_pipeline(d_Qout, d_t2, T.d_p2_tbl, d_acc4, d_dg2, d_pref, N_G2F);
+        run_g2_w22_pipeline(d_Qout, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F);
     }, 3, runs), 550718.24);
 
     print_row(run_cuda_benchmark("SM9-IBE Encap", N_PM, 0, [&]() {
-        k_sm9_gt_w22_w0<<<N_PM / 64, 64>>>(d_w0, d_ks, T.d_gt_tbl, N_PM);
-        int s8 = N_PM / 8, s16 = N_PM / 16;
-        k_g1_pm_precomp<8><<<s8 / 64, 64>>>(d_t15_g1, d_z1, d_pref, d_P, d_ks, N_PM, s8);
-        k_sm9_ibe_encap_loop<16><<<s16 / 64, 64>>>(d_Pout, d_K, d_t15_g1, d_ks, d_w0, N_PM, s16);
+        run_gt_torus_w0_pipeline(d_w0, d_ks, T.d_gt_tbl, d_sc_g1pm, N_PM, N_PM);
+        for (int off = 0; off < N_PM; off += T_G1PM) {
+            G1Affine* d_t15  = reinterpret_cast<G1Affine*>(d_sc_g1pm);
+            U256*     d_z    = reinterpret_cast<U256*>(d_t15 + (size_t)15 * T_G1PM);
+            U256*     d_pref = d_z + (size_t)13 * T_G1PM;
+            int s8 = T_G1PM / 8, s16 = T_G1PM / 16;
+            k_g1_pm_precomp_v4<8><<<s8 / 64, 64>>>(d_t15, d_z, d_pref, d_P + off, d_ks + off, T_G1PM, s8);
+            k_sm9_ibe_encap_loop_v4<16><<<s16 / 64, 64>>>(d_Pout + off, d_K + off, d_t15, d_ks + off, d_w0 + off, T_G1PM, s16);
+        }
     }, 3, runs), 238000.53);
 
     print_row(run_cuda_benchmark("SM9-IBE Decap", N_PAIR, 0, [&]() {
-        k_sm9_ibe_decap<<<N_PAIR / 64, 64>>>(d_K, d_P, d_Q, N_PAIR);
+        PairingScratch S = make_pairing_scratch(d_pool, T_PAIR);
+        for (int off = 0; off < N_PAIR; off += T_PAIR) {
+            run_pairing_stages_0_to_ft3(S, d_P + off, d_Q + off, T_PAIR);
+            k_fe_combine_decap<<<T_PAIR / 32, 32>>>(d_K + off, d_P + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR);
+        }
     }, 3, runs), 148260.89);
 
     print_row(run_cuda_benchmark("SM9-KA KeyGen", N_G2F, 0, [&]() {
         k_sm9_keygen_scalars<32><<<(N_G2F / 32) / 64, 64>>>(d_t2, d_ids, 32, 0x02, ks_norm, ks_mont, N_G2F / 32);
-        run_g2_w22_pipeline(d_Qout, d_t2, T.d_p2_tbl, d_acc4, d_dg2, d_pref, N_G2F);
+        run_g2_w22_pipeline(d_Qout, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F);
     }, 3, runs), 550348.25);
 
     print_row(run_cuda_benchmark("SM9-KA MsgExch", N_PM, 0, [&]() {
-        run_g1_pm_split_pipeline(d_Pout, d_P, d_ks, d_t15_g1, d_z1, d_pref, N_PM);
+        run_g1_pm_v4_pipeline(d_Pout, d_P, d_ks, d_sc_g1pm, N_PM, T_G1PM);
     }, 3, runs), 1137014.70);
 
     print_row(run_cuda_benchmark("SM9-KA SKeyGen", N_PAIR, 0, [&]() {
-        k_sm9_gt_w22_w0<<<N_PAIR / 64, 64>>>(d_w0, d_ks, T.d_gt_tbl, N_PAIR);
-        k_sm9_pairing<<<N_PAIR / 64, 64>>>(d_gt_tmp, d_P, d_Q, N_PAIR);
-        k_sm9_ka_skeygen_s3_15ent<<<N_GTT / 64, 64>>>(d_K, d_t15_gt, d_ks, d_gt_tmp, d_w0, N_GTT);
-        k_sm9_ka_skeygen_s3_15ent<<<N_GTT / 64, 64>>>(d_K + N_GTT, d_t15_gt, d_ks + N_GTT, d_gt_tmp + N_GTT, d_w0 + N_GTT, N_GTT);
+        run_gt_torus_w0_pipeline(d_w0, d_ks, T.d_gt_tbl, d_pool, N_PAIR, N_PAIR);
+        run_pairing_v4_pipeline(d_gt_tmp, d_P, d_Q, d_pool, N_PAIR, T_PAIR);
+        int*  d_cnt   = reinterpret_cast<int*>(d_pool);
+        Fp12* d_tbl15 = reinterpret_cast<Fp12*>(d_pool + 256);
+        const int P_GRID = 36 * 8;
+        for (int off = 0; off < N_PAIR; off += T_GT) {
+            cudaMemsetAsync(d_cnt, 0, 2 * sizeof(int));
+            k_sm9_gt_exp_pre<<<P_GRID, 32>>>(d_tbl15, d_gt_tmp + off, d_ks + off, T_GT, d_cnt + 0);
+            k_sm9_ka_skeygen_s3_loop<<<P_GRID, 32>>>(d_K + off, d_tbl15, d_ks + off, d_gt_tmp + off, d_w0 + off, T_GT, d_cnt + 1);
+        }
     }, 3, runs), 77996.80);
 
-    cudaFree(d_ks); cudaFree(d_t2); cudaFree(d_h); cudaFree(d_l); cudaFree(d_K);
-    cudaFree(d_w0); cudaFree(d_z1); cudaFree(d_pref); cudaFree(d_P); cudaFree(d_Pout);
-    cudaFree(d_t15_g1); cudaFree(d_Q); cudaFree(d_Qout); cudaFree(d_acc4); cudaFree(d_dg2);
-    cudaFree(d_g); cudaFree(d_gout); cudaFree(d_gt_tmp); cudaFree(d_t15_gt); cudaFree(d_ids); cudaFree(d_ok);
+    cudaFree(d_ks); cudaFree(d_t2); cudaFree(d_h); cudaFree(d_l); cudaFree(d_K); cudaFree(d_w0);
+    cudaFree(d_P); cudaFree(d_S_ver); cudaFree(d_Q);
+    cudaFree(d_g); cudaFree(d_gt_tmp); cudaFree(d_ids); cudaFree(d_ok); cudaFree(d_pool);
     free_sm9_tables(T);
 }
 

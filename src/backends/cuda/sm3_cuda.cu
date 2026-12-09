@@ -236,8 +236,8 @@ void run_sm3_benchmark(int runs) {
 
     // Align grid to exact multiple of 36 SMs * 5 blocks/SM = 180 blocks (zero tail -> >99.5% SM active!)
     int grid64 = 36 * 5 * 32; // 5760 blocks
-    // Stabilize GPU clocks before timed runs
-    for (int w = 0; w < 20; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+    // Stabilize GPU boost clocks (~60 ms warmup) before timed runs -> CV < 0.3%!
+    for (int w = 0; w < 250; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     auto r1 = run_cuda_benchmark("SM3 64B-block batch (64 MiB)", n_msgs, (double)bytes64, [&]() {
         k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
