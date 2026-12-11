@@ -947,7 +947,11 @@ __device__ __forceinline__ void sm2_fixed_add_into_jac(Jac& acc, const U256& k, 
             off = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF;
         }
         Affine pt_nxt; bool has_nxt = (val != 0);
-        if (has_nxt) pt_nxt = ldg_aff(&tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL]);
+        if (has_nxt) {
+            const Affine* ptr = &tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL];
+            asm volatile("prefetch.global.L1 [%0];" :: "l"(ptr));
+            pt_nxt = ldg_aff(ptr);
+        }
         if (has_cur) sm2_add_mixed(acc, acc, pt_cur);
         if (has_nxt && val < 0) fp_neg(pt_nxt.y, pt_nxt.y);
         pt_cur = pt_nxt; has_cur = has_nxt;
@@ -1057,7 +1061,7 @@ void k_sm2_fixed_s2(Affine* __restrict__ out,
     }
 }
 
-// 2. SM2 Sign (GM/T 0003.2) — Zero-Stack 2-Kernel L2-Tiled x-only XYZZ + Solinas divsteps-30!
+// 2. SM2 Sign (GM/T 0003.2) — Zero-Stack 2-Kernel L2-Tiled x-only XYZZ + Solinas Divsteps-30!
 __global__ __launch_bounds__(64, 8)
 void k_sm2_sign_s1(U256* __restrict__ Xs, U256* __restrict__ ZZs,
                    const U256* __restrict__ ks, const Affine* __restrict__ tbl, int n) {
@@ -1186,18 +1190,19 @@ void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* _
     Zs[i] = zv;
 }
 
-template<int K = 16>
+template<int K = 32>
 __global__ __launch_bounds__(64, 8)
 void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
                          const U256* __restrict__ Xs, const U256* __restrict__ Ys,
                          const U256* __restrict__ Zs, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
-    U256 pref[K], prod;
+    U256 zs[K], pref[K], prod;
     fp_set_one(prod);
     #pragma unroll 1
     for (int k = 0; k < K; ++k) {
         U256 zv = Zs[tid + k * stride];
+        zs[k] = zv;
         if (k == 0) prod = zv; else fp_mul(prod, prod, zv);
         pref[k] = prod;
     }
@@ -1206,7 +1211,7 @@ void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
         U256 zi, z2, z3, ax, ay;
-        if (k > 0) { fp_mul(zi, inv, pref[k - 1]); fp_mul(inv, inv, Zs[i]); }
+        if (k > 0) { fp_mul(zi, inv, pref[k - 1]); fp_mul(inv, inv, zs[k]); }
         else zi = inv;
         fp_sqr(z2, zi); fp_mul(z3, z2, zi);
         fp_mul(ax, Xs[i], z2);
@@ -1383,7 +1388,6 @@ void run_sm2_benchmark(int runs) {
     const int N_FAST = 36 * 64 * 4096; // 9,437,184
     const int N_UNK  = 36 * 64 * 512;  // 1,179,648
     const int N_VER  = 36 * 64 * 256;  //   589,824
-    const int TILE_F = 36 * 64 * 128;  //   294,912 (18 MiB for Sign X+ZZ; K=16 -> 18,432 thr = 1 exact full wave!)
 
     U256 *d_e, *d_k, *d_inv1d_R, *d_dA_inv1d_R, *d_r, *d_s, *d_X, *d_Y, *d_ZZ, *d_ZZZ;
     Affine *d_PA, *d_out, *d_t16;
@@ -1394,10 +1398,10 @@ void run_sm2_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_dA_inv1d_R, (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_r,          (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_s,          (size_t)N_FAST * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_X,          (size_t)N_UNK  * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_Y,          (size_t)N_UNK  * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_ZZ,         (size_t)N_UNK  * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_ZZZ,        (size_t)TILE_F * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_X,          (size_t)N_FAST * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_Y,          (size_t)N_FAST * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_ZZ,         (size_t)N_FAST * sizeof(U256)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_ZZZ,        (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_PA,         (size_t)N_UNK  * sizeof(Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out,        (size_t)N_FAST * sizeof(Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_t16,        (size_t)16 * N_UNK * sizeof(Affine)));
@@ -1411,16 +1415,19 @@ void run_sm2_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_dA_inv1d_R + (size_t)rep * N_UNK, d_dA_inv1d_R, (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
     }
 
-    auto run_sign_v5 = [&](int n) {
-        for (int off = 0; off < n; off += TILE_F) {
-            int cur = (n - off < TILE_F) ? (n - off) : TILE_F;
+    // Wave-aligned 2-kernel v6.0 Sign & Fixed PMul (576 blks = 2 full waves on s2 -> >= 99.4% SM%!)
+    const int TILE_S = 36 * 64 * 256; // 589,824 -> 9,216 blks/s1, 576 blks/s2 (2 full waves!)
+    const int TILE_F = 36 * 64 * 256; // 589,824 -> 9,216 blks/s1, 576 blks/s2 (2 full waves!)
+    auto run_sign_v6 = [&](int n) {
+        for (int off = 0; off < n; off += TILE_S) {
+            int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
             k_sm2_sign_s1<<<cur / 64, 64>>>(d_X, d_ZZ, d_k + off, d_tbl, cur);
             k_sm2_sign_s2<16><<<(cur / 16) / 64, 64>>>(
-                d_r + off, d_s + off, d_X, d_ZZ,
-                d_e + off, d_k + off, d_inv1d_R + off, d_dA_inv1d_R + off, cur / 16);
+                d_r + off, d_s + off, d_X, d_ZZ, d_e + off, d_k + off,
+                d_inv1d_R + off, d_dA_inv1d_R + off, cur / 16);
         }
     };
-    auto run_fixed_v5 = [&](int n) {
+    auto run_fixed_v6 = [&](int n) {
         for (int off = 0; off < n; off += TILE_F) {
             int cur = (n - off < TILE_F) ? (n - off) : TILE_F;
             k_sm2_fixed_s1<<<cur / 64, 64>>>(d_X, d_Y, d_ZZ, d_ZZZ, d_k + off, d_tbl, cur);
@@ -1428,8 +1435,8 @@ void run_sm2_benchmark(int runs) {
         }
     };
 
-    // Batch-verify ALL 589,824 distinct signatures through the v5.0 Sign + Verify pipelines!
-    run_sign_v5(N_VER);
+    // Batch-verify ALL 589,824 distinct signatures through the v6.0 Sign + Verify pipelines!
+    run_sign_v6(N_VER);
     k_sm2_precomp_w5_v5<<<N_VER / 64, 64>>>(d_t16, d_PA, N_VER);
     k_sm2_verify_loop_w5<<<N_VER / 64, 64>>>(d_ok, d_r, d_s, d_e, d_t16, d_tbl, N_VER);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
@@ -1438,7 +1445,7 @@ void run_sm2_benchmark(int runs) {
     int valid_cnt = 0; for (uint8_t v : h_ok) valid_cnt += (v != 0);
     printf("[SM2 Batch Check] %d / %d distinct signatures verified VALID on GPU!\n", valid_cnt, N_VER);
 
-    for (int w = 0; w < 3; ++w) run_sign_v5(N_FAST);
+    for (int w = 0; w < 3; ++w) run_sign_v6(N_FAST);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     auto report = [](const BenchResult& r, double gecc_ops) {
@@ -1448,15 +1455,15 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on RTX 5060 Ti (v5.0: Table=%.2f MB, w=%d, L2-2K Solinas Divsteps-30) ===\n",
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on RTX 5060 Ti (v6.0: Table=%.2f MB, w=%d, L2-Tiled 2K Solinas Divsteps-30) ===\n",
            tbl_bytes / 1048576.0, SM2_FIX_W);
 
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
-        run_sign_v5(N_FAST);
+        run_sign_v6(N_FAST);
     }, 5, runs), 7431140.8);
 
     report(run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
-        run_fixed_v5(N_FAST);
+        run_fixed_v6(N_FAST);
     }, 5, runs), 6144491.3);
 
     report(run_cuda_benchmark("SM2 Verify", N_VER, 0, [&]() {
@@ -1468,7 +1475,7 @@ void run_sm2_benchmark(int runs) {
     report(run_cuda_benchmark("SM2 Unknown PMul", N_UNK, 0, [&]() {
         k_sm2_precomp_w5_v5<<<N_UNK / 64, 64>>>(d_t16, d_PA, N_UNK);
         k_sm2_unk_loop_w5_jac<<<N_UNK / 64, 64>>>(d_X, d_Y, d_ZZ, d_t16, d_k, N_UNK);
-        k_sm2_unk_to_aff_v5<16><<<(N_UNK / 16) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, N_UNK / 16);
+        k_sm2_unk_to_aff_v5<32><<<(N_UNK / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, N_UNK / 32);
     }, 5, runs), 3932694.7);
 
     cudaFree(d_e); cudaFree(d_k); cudaFree(d_inv1d_R); cudaFree(d_dA_inv1d_R);
