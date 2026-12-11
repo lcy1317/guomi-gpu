@@ -469,9 +469,10 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
         __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
         __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
 
-    for (int base = gid * 2; base < n_blocks; base += stride * 2) {
-        uint4 p0 = __ldg(in + base);
-        uint4 p1 = (base + 1 < n_blocks) ? __ldg(in + base + 1) : make_uint4(0,0,0,0);
+    for (int base = gid; base < n_blocks; base += stride * 2) {
+        int base2 = base + stride;
+        uint4 p0 = __ldcs(in + base);
+        uint4 p1 = (base2 < n_blocks) ? __ldcs(in + base2) : make_uint4(0,0,0,0);
         uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
         uint32_t b0 = bswap32(p1.x), b1 = bswap32(p1.y), b2 = bswap32(p1.z), b3 = bswap32(p1.w);
         #pragma unroll
@@ -482,9 +483,9 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
             a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
             a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
         }
-        out[base] = make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0));
-        if (base + 1 < n_blocks)
-            out[base + 1] = make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0));
+        __stcs(out + base, make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
+        if (base2 < n_blocks)
+            __stcs(out + base2, make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0)));
     }
     #undef T0BC
 }
