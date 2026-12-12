@@ -1386,16 +1386,26 @@ bool verify_sm2_cuda(bool verbose) {
 }
 
 void run_sm2_benchmark(int runs) {
+    GpuHwInfo hw = query_gpu_hw_info(0);
+    const int sms = hw.num_sms;
     size_t tbl_bytes = (size_t)SM2_TBL_ENTRIES * sizeof(Affine);
     Affine* d_tbl;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_tbl, tbl_bytes));
     build_sm2_table_w24(d_tbl);
     reset_l2_persisting_window(0);
 
-    // Exact wave multiples on RTX 5060 Ti (36 SMs * 8 blks/SM = 288 blks/wave):
-    const int N_FAST = 36 * 64 * 4096; // 9,437,184
-    const int N_UNK  = 36 * 64 * 512;  // 1,179,648
-    const int N_VER  = 36 * 64 * 256;  //   589,824
+    // Exact wave multiples on ANY GPU (sms * 8 blks/SM per wave; VRAM-safe from 12 GiB to 192 GiB!):
+    // On RTX 5060 Ti (36 SMs, 16 GiB): TILE_S=589,824, N_VER=589,824, N_UNK=1,179,648, N_FAST=9,437,184 (exact v7.0!)
+    const int unit   = sms * 64 * 256; // 2 full waves on s2<16>, 1 full wave on s2<32>
+    const int TILE_S = unit;
+    size_t avail = (hw.vram_bytes > (6800ULL << 20)) ? (hw.vram_bytes - (6800ULL << 20)) : (2500ULL << 20);
+    int unk_mult = (sms == 36) ? 2 : std::max(1, std::min(4, (int)((avail * 35 / 100) / ((size_t)unit * 1088ULL))));
+    int fast_mult = (sms == 36) ? 16 : std::max(4, std::min(16, (int)((avail * 55 / 100) / ((size_t)unit * 384ULL))));
+    // Ensure N_FAST is a multiple of N_UNK for keypair copy loop
+    fast_mult = std::max(unk_mult, (fast_mult / unk_mult) * unk_mult);
+    const int N_UNK  = unit * unk_mult;
+    const int N_VER  = std::max(sms * 64 * 128, (sms == 36) ? unit : (N_UNK / 2));
+    const int N_FAST = unit * fast_mult;
 
     U256 *d_e, *d_k, *d_inv1d_R, *d_dA_inv1d_R, *d_r, *d_s, *d_X, *d_Y, *d_ZZ, *d_ZZZ;
     Affine *d_PA, *d_out, *d_t16;
@@ -1424,7 +1434,6 @@ void run_sm2_benchmark(int runs) {
     }
 
     // Wave-aligned 2-kernel Sign & Fixed PMul (K=16 -> 0 B spills, 512 B L1-hot pref[16]!)
-    const int TILE_S = 36 * 64 * 256; // 589,824 -> 9,216 blks/s1, 576 blks/s2 (2 full waves!)
     auto run_sign_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_S) {
             int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
@@ -1470,8 +1479,8 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on RTX 5060 Ti (v7.0: Table=%.2f MB, w=%d, Zero-Spill Lazy-Reload + 2K Solinas) ===\n",
-           tbl_bytes / 1048576.0, SM2_FIX_W);
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v7.0: Table=%.2f MB, w=%d, Zero-Spill Lazy-Reload + 2K Solinas) ===\n",
+           hw.name, tbl_bytes / 1048576.0, SM2_FIX_W);
 
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
         run_sign_v7(N_FAST);

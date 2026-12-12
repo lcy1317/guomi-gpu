@@ -19,6 +19,29 @@ namespace guomi {
     } \
 } while (0)
 
+struct GpuHwInfo {
+    int num_sms = 36;
+    int cc_major = 0;
+    int cc_minor = 0;
+    size_t vram_bytes = 0;
+    size_t l2_bytes = 32ULL << 20;
+    char name[256] = "Unknown GPU";
+};
+
+inline GpuHwInfo query_gpu_hw_info(int dev = 0) {
+    GpuHwInfo info{};
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+        info.num_sms    = prop.multiProcessorCount;
+        info.cc_major   = prop.major;
+        info.cc_minor   = prop.minor;
+        info.vram_bytes = prop.totalGlobalMem;
+        info.l2_bytes   = (size_t)prop.l2CacheSize;
+        snprintf(info.name, sizeof(info.name), "%s", prop.name);
+    }
+    return info;
+}
+
 inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_t bytes) {
     cudaDeviceProp prop;
     if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) return;

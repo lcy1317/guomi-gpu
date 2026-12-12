@@ -3,13 +3,25 @@ project(guomi-gpu LANGUAGES CXX CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CUDA_STANDARD 17)
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 120)
-endif()
 
 option(GUOMI_ENABLE_CUDA   "Enable NVIDIA CUDA backend" ON)
 option(GUOMI_ENABLE_OPENCL "Enable OpenCL backend [待完成]" OFF)
 option(GUOMI_ENABLE_KUDA   "Enable KUDA cross-hardware backend [待完成]" OFF)
+
+if(GUOMI_ENABLE_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        # Mainstream NVIDIA SM multi-arch fatbin:
+        #   sm_80 (A100), sm_86 (RTX 30), sm_89 (RTX 40 Ada), sm_90 (H100),
+        #   sm_100 (B200 Blackwell DC, CUDA >= 12.8), sm_120 (RTX 50 Blackwell, CUDA >= 12.8)
+        if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
+            set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90 100 120)
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90)
+        endif()
+    endif()
+    message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+endif()
 
 add_library(guomi_gpu STATIC
     src/core/backend_selector.cpp
@@ -29,7 +41,7 @@ if(GUOMI_ENABLE_CUDA)
     target_link_libraries(guomi_gpu PUBLIC CUDA::cudart)
 endif()
 target_compile_options(guomi_gpu PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3>
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
 )
 

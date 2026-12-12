@@ -1342,48 +1342,45 @@ __device__ __forceinline__ void sm9_hash_to_scalar_32(U256& out, uint8_t tag, co
     sm9_ha_to_scalar(out, Ha);
 }
 
+__device__ __noinline__ void sm3_hash_sm9_block(uint32_t V[8], uint8_t tag, const uint8_t* data, int len, uint32_t ct) {
+    V[0] = 0x7380166fu; V[1] = 0x4914b2b9u; V[2] = 0x172442d7u; V[3] = 0xda8a0600u;
+    V[4] = 0xa96f30bcu; V[5] = 0x163138aau; V[6] = 0xe38dee4du; V[7] = 0xb0fb0e4eu;
+    uint8_t blk[64];
+    int total = 1 + len + 4;
+    int pos = 0;
+    #define SM9_PUSH_BYTE(bv) do { \
+        blk[pos++] = (uint8_t)(bv); \
+        if (pos == 64) { \
+            uint32_t W[16]; \
+            for (int wi = 0; wi < 16; ++wi) \
+                W[wi] = ((uint32_t)blk[4*wi]<<24)|((uint32_t)blk[4*wi+1]<<16)|((uint32_t)blk[4*wi+2]<<8)|blk[4*wi+3]; \
+            sm3_compress_dev(V, W); \
+            pos = 0; \
+        } \
+    } while (0)
+    SM9_PUSH_BYTE(tag);
+    for (int i = 0; i < len; ++i) SM9_PUSH_BYTE(data[i]);
+    SM9_PUSH_BYTE(0); SM9_PUSH_BYTE(0); SM9_PUSH_BYTE(0); SM9_PUSH_BYTE((uint8_t)ct);
+    SM9_PUSH_BYTE(0x80);
+    if (pos > 56) {
+        while (pos != 0) SM9_PUSH_BYTE(0);
+    }
+    #undef SM9_PUSH_BYTE
+    while (pos < 56) blk[pos++] = 0;
+    uint64_t bitlen = (uint64_t)total * 8ULL;
+    for (int i = 7; i >= 0; --i) blk[pos++] = (uint8_t)(bitlen >> (8 * i));
+    uint32_t W[16];
+    for (int i = 0; i < 16; ++i)
+        W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
+    sm3_compress_dev(V, W);
+}
+
 // SM9 Hash-to-Scalar H1/H2: H_v(Z, N) = (Ha mod (N-1)) + 1, where Ha is 40 bytes from 2 SM3 calls
 __device__ __noinline__ void sm9_hash_to_scalar(U256& out, uint8_t tag, const uint8_t* data, int len) {
-    uint32_t Ha[10]; // 40 bytes big-endian words
-    for (uint32_t ct = 1; ct <= 2; ++ct) {
-        uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
-                         0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
-        uint8_t blk[64];
-        int total = 1 + len + 4;
-        int pos = 0;
-        auto push_byte = [&](uint8_t b) {
-            blk[pos++] = b;
-            if (pos == 64) {
-                uint32_t W[16];
-                #pragma unroll
-                for (int i = 0; i < 16; ++i)
-                    W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
-                sm3_compress_dev(V, W);
-                pos = 0;
-            }
-        };
-        push_byte(tag);
-        for (int i = 0; i < len; ++i) push_byte(data[i]);
-        push_byte(0); push_byte(0); push_byte(0); push_byte((uint8_t)ct);
-        // Padding
-        push_byte(0x80);
-        if (pos > 56) {
-            while (pos != 0) push_byte(0);
-        }
-        while (pos < 56) blk[pos++] = 0;
-        uint64_t bitlen = (uint64_t)total * 8ULL;
-        for (int i = 7; i >= 0; --i) blk[pos++] = (uint8_t)(bitlen >> (8 * i));
-        uint32_t W[16];
-        #pragma unroll
-        for (int i = 0; i < 16; ++i)
-            W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
-        sm3_compress_dev(V, W);
-        if (ct == 1) {
-            for (int i = 0; i < 8; ++i) Ha[i] = V[i];
-        } else {
-            Ha[8] = V[0]; Ha[9] = V[1];
-        }
-    }
+    uint32_t V1[8], V2[8];
+    sm3_hash_sm9_block(V1, tag, data, len, 1u);
+    sm3_hash_sm9_block(V2, tag, data, len, 2u);
+    uint32_t Ha[10] = {V1[0], V1[1], V1[2], V1[3], V1[4], V1[5], V1[6], V1[7], V2[0], V2[1]};
     sm9_ha_to_scalar(out, Ha);
 }
 

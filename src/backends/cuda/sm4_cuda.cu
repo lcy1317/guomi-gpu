@@ -666,13 +666,17 @@ bool verify_sm4_cuda(bool verbose) {
 }
 
 void run_sm4_benchmark(int runs) {
+    GpuHwInfo hw = query_gpu_hw_info(0);
+    const int sms = hw.num_sms;
     const uint8_t key[16] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
     uint32_t rk[32];
     sm4_set_key_cpu(key, rk, false);
     upload_sm4_tables(rk);
 
-    // 108 MiB of TRUE PSEUDO-RANDOM PLAINTEXT (7,077,888 blocks = 3,456 exact full-wave tiles for 36 SMs -> >99.5% SM!)
-    const int n_blk = 36 * 4 * 24 * 2048; // 7,077,888 blocks = 108 MiB (0 L2 cache cheating!)
+    // True pseudo-random plaintext >= max(108 MiB, 3x L2) -> ZERO L2 cache cheating on any GPU (36..188 SMs)!
+    size_t wave_bytes = (size_t)sms * 4 * 2048 * 16; // 1 full wave of 4 BS32 blocks/SM
+    int bs_waves = (sms == 36) ? 24 : std::max(8, (int)((std::max((size_t)108 << 20, hw.l2_bytes * 3) + wave_bytes - 1) / wave_bytes));
+    const int n_blk = sms * 4 * bs_waves * 2048;
     const size_t bytes = (size_t)n_blk * 16;
     uint4 *d_in, *d_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_in, bytes));
@@ -680,9 +684,9 @@ void run_sm4_benchmark(int runs) {
     k_fill_random_u4<<<n_blk / 256, 256>>>(d_in, n_blk);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
-    int grid_0bc = 36 * 3 * 16; // 1,728 blocks (16 exact full waves at 3 blocks/SM -> >99.5% SM active!)
-    int grid_t4  = 36 * 6 * 32; // 6,912 blocks
-    int grid_bs  = n_blk / (64 * 32); // 3,456 blocks (24 exact full waves at 4 blocks/SM!)
+    int grid_0bc = sms * 3 * 16; // 16 exact full waves at 3 blocks/SM -> >99.4% SM active!
+    int grid_t4  = sms * 6 * 32;
+    int grid_bs  = n_blk / (64 * 32); // exact full waves at 4 blocks/SM!
 
     auto r_ctr_0bc = run_cuda_benchmark("SM4-CTR 0-BC 32KB (108 MiB)", n_blk, (double)bytes, [&]() {
         k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, n_blk);

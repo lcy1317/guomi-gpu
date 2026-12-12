@@ -226,7 +226,10 @@ bool verify_sm3_cuda(bool verbose) {
 }
 
 void run_sm3_benchmark(int runs) {
-    // Test 1: Same 64 MiB (1,048,576 x 64B blocks) as firefrogliu/sm3_gpu_cpu baseline (350.27 Gbps)!
+    GpuHwInfo hw = query_gpu_hw_info(0);
+    const int sms = hw.num_sms;
+
+    // Test 1: Same 64 MiB (1,048,576 x 64B blocks) as firefrogliu/sm3_gpu_cpu baseline!
     const int n_msgs = 1 << 20;
     const size_t bytes64 = (size_t)n_msgs * 64;
     uint4 *d_in, *d_out;
@@ -234,10 +237,12 @@ void run_sm3_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, (size_t)n_msgs * 32));
     GUOMI_CUDA_CHECK(cudaMemset(d_in, 0x61, bytes64));
 
-    // Align grid to exact multiple of 36 SMs * 5 blocks/SM = 180 blocks (zero tail -> >99.5% SM active!)
-    int grid64 = 36 * 5 * 32; // 5760 blocks
-    // Stabilize GPU boost clocks (~60 ms warmup) before timed runs -> CV < 0.3%!
-    for (int w = 0; w < 250; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+    // Align grid to exact multiple of sms * 5 blocks/SM (zero tail -> >99% SM active on any SM count!)
+    int waves64 = std::max(8, (36 * 32 + sms - 1) / sms);
+    int grid64 = sms * 5 * waves64;
+    // Datacenter GPUs (H100 sm_90 / B200 sm_100) need ~2s sustained load to ramp from P8 idle to P0 boost!
+    int warm64 = (hw.cc_major == 9 || hw.cc_major == 10) ? 2500 : 250;
+    for (int w = 0; w < warm64; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     auto r1 = run_cuda_benchmark("SM3 64B-block batch (64 MiB)", n_msgs, (double)bytes64, [&]() {
         k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
@@ -246,16 +251,19 @@ void run_sm3_benchmark(int runs) {
            r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
            r1.throughput_ops / 1e6, r1.cv_pct);
 
-    // Test 2: High-throughput coalesced multi-block SM3 (16 full waves x 16 blocks/msg -> >99.6% SM active!)
-    const int n_streams = 36 * 1280 * 8; // 368,640 threads (1,440 blocks = 8 exact full waves on 36 SMs!)
-    const int b_per_msg = 16;            // 1 KB per message -> 360 MiB total
+    // Test 2: High-throughput coalesced multi-block SM3 (exact full waves on any GPU, >= 360 MiB & >= 4x L2!)
+    const int b_per_msg = 16; // 1 KB per message
+    int waves_mb = (sms == 36) ? 8 : std::max(4, (int)((std::max((size_t)360 << 20, hw.l2_bytes * 4) + ((size_t)sms * 1280 * b_per_msg * 64 - 1)) / ((size_t)sms * 1280 * b_per_msg * 64)));
+    const int n_streams = sms * 1280 * waves_mb;
     const size_t bytes_mb = (size_t)n_streams * b_per_msg * 64;
     uint4 *d_mb_in, *d_mb_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_in, bytes_mb));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_out, (size_t)n_streams * 32));
     GUOMI_CUDA_CHECK(cudaMemset(d_mb_in, 0x61, bytes_mb));
 
-    auto r2 = run_cuda_benchmark("SM3 Multi-Block Coalesced (360MiB)", (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
+    char mb_label[64];
+    snprintf(mb_label, sizeof(mb_label), "SM3 Multi-Block Coalesced (%zuMiB)", bytes_mb >> 20);
+    auto r2 = run_cuda_benchmark(mb_label, (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
         k_sm3_multiblock_batch<<<n_streams / 256, 256>>>(d_mb_in, d_mb_out, n_streams, b_per_msg);
     }, 5, runs);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",

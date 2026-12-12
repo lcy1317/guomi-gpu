@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>guomi-gpu v7.0 — 11-GPU 全域国密 CUDA 性能对比看板</title>
+<style>
+:root {
+  --bg: #070b14;
+  --bg2: #0d1322;
+  --card: #111a2e;
+  --card-hover: #17233d;
+  --border: #1e2d4d;
+  --border-hi: #2f4675;
+  --text: #e6eefc;
+  --muted: #8ea1c4;
+  --dim: #5c6f94;
+  --cyan: #22d3ee;
+  --emerald: #10b981;
+  --indigo: #818cf8;
+  --amber: #f59e0b;
+  --rose: #fb7185;
+  --gold: #facc15;
+  --ada: #818cf8;
+  --bw: #10b981;
+  --dc: #f59e0b;
+  --radius: 14px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--sans);
+  background: radial-gradient(1200px 600px at 15% -10%, rgba(34,211,238,0.12), transparent 60%),
+              radial-gradient(1000px 500px at 85% 0%, rgba(16,185,129,0.10), transparent 55%),
+              var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+  min-height: 100vh;
+}
+a { color: var(--cyan); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1440px; margin: 0 auto; padding: 24px 20px 64px; }
+
+/* Header / Hero */
+.hero {
+  background: linear-gradient(135deg, rgba(17,26,46,0.95), rgba(13,19,34,0.92));
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 28px 32px;
+  margin-bottom: 24px;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+}
+.hero::after {
+  content: "";
+  position: absolute; inset: 0;
+  background: linear-gradient(90deg, rgba(34,211,238,0.06), transparent 40%, rgba(16,185,129,0.06));
+  pointer-events: none;
+}
+.hero-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; position: relative; z-index: 1; }
+.badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.badge {
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border-hi); background: rgba(34,211,238,0.08); color: var(--cyan);
+}
+.badge.green { background: rgba(16,185,129,0.12); border-color: rgba(16,185,129,0.4); color: var(--emerald); }
+.badge.amber { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.4); color: var(--amber); }
+.badge.indigo { background: rgba(129,140,248,0.12); border-color: rgba(129,140,248,0.4); color: var(--indigo); }
+h1 { font-size: clamp(24px, 3.2vw, 36px); font-weight: 800; letter-spacing: -0.02em; margin-bottom: 8px; }
+h1 span { background: linear-gradient(90deg, #22d3ee, #10b981); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.subtitle { color: var(--muted); font-size: 14px; max-width: 820px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  cursor: pointer; border: 1px solid var(--border-hi);
+  background: var(--bg2); color: var(--text); transition: all .15s;
+}
+.btn:hover { background: var(--card-hover); border-color: var(--cyan); transform: translateY(-1px); text-decoration: none; }
+.btn.primary { background: linear-gradient(135deg, #0891b2, #059669); border-color: transparent; color: #fff; }
+.btn.primary:hover { filter: brightness(1.1); }
+
+/* KPI Strip */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px; margin-top: 22px; position: relative; z-index: 1;
+}
+.kpi {
+  background: rgba(7,11,20,0.65); border: 1px solid var(--border);
+  border-radius: 14px; padding: 16px 18px;
+}
+.kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.kpi-val { font-family: var(--mono); font-size: 26px; font-weight: 800; margin: 4px 0 2px; color: #fff; }
+.kpi-sub { font-size: 12px; color: var(--emerald); font-family: var(--mono); }
+
+/* Section titles */
+.sec-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; margin: 28px 0 14px;
+}
+.sec-title { font-size: 19px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+.sec-title .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 12px var(--cyan); }
+.sec-desc { font-size: 13px; color: var(--muted); }
+
+/* Controls / Pills */
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pill {
+  padding: 6px 13px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--bg2); color: var(--muted);
+  cursor: pointer; transition: all .15s;
+}
+.pill:hover { border-color: var(--border-hi); color: var(--text); }
+.pill.active { background: rgba(34,211,238,0.16); border-color: var(--cyan); color: #fff; }
+select, input[type="text"] {
+  background: var(--bg2); color: var(--text); border: 1px solid var(--border-hi);
+  border-radius: 9px; padding: 7px 12px; font-size: 13px; outline: none;
+}
+select:focus, input[type="text"]:focus { border-color: var(--cyan); }
+
+/* GPU Fleet Grid */
+.gpu-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 12px;
+}
+.gpu-card {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; cursor: pointer; transition: all .16s; position: relative;
+}
+.gpu-card:hover { background: var(--card-hover); border-color: var(--border-hi); transform: translateY(-2px); }
+.gpu-card.selected { border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan), 0 8px 24px rgba(34,211,238,0.15); }
+.gpu-card .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.gpu-name { font-weight: 700; font-size: 15px; }
+.sm-tag {
+  font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+}
+.sm-89 { background: rgba(129,140,248,0.18); color: #a5b4fc; border: 1px solid rgba(129,140,248,0.4); }
+.sm-120 { background: rgba(16,185,129,0.18); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.4); }
+.sm-100 { background: rgba(245,158,11,0.18); color: #fcd34d; border: 1px solid rgba(245,158,11,0.4); }
+.gpu-specs { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.gpu-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-family: var(--mono); font-size: 11.5px; }
+.gm-k { color: var(--dim); font-size: 10.5px; display: block; }
+.gm-v { color: var(--text); font-weight: 700; }
+
+/* Panels */
+.panel {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 16px; padding: 20px 22px; margin-bottom: 20px;
+}
+.chart-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; }
+@media (max-width: 1080px) { .chart-grid { grid-template-columns: 1fr; } }
+.chart-box { width: 100%; overflow-x: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 10px; align-items: center; }
+.leg-item { display: inline-flex; align-items: center; gap: 6px; }
+.leg-sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+
+/* Heatmap */
+.hm-wrap { overflow-x: auto; border-radius: 10px; border: 1px solid var(--border); }
+table.hm { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 11.5px; }
+table.hm th, table.hm td { padding: 7px 8px; border: 1px solid rgba(30,45,77,0.7); text-align: right; white-space: nowrap; }
+table.hm th { background: var(--bg2); color: var(--muted); font-weight: 600; position: sticky; top: 0; z-index: 2; }
+table.hm th:first-child, table.hm td:first-child { text-align: left; position: sticky; left: 0; background: var(--bg2); z-index: 1; font-weight: 600; color: var(--text); }
+table.hm th:first-child { z-index: 3; }
+table.hm td.hm-cell { cursor: default; font-weight: 700; transition: filter .12s; }
+table.hm td.hm-cell:hover { filter: brightness(1.25); outline: 1px solid #fff; }
+
+/* Full Matrix Table */
+.tbl-wrap { overflow-x: auto; max-height: 620px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.data th {
+  position: sticky; top: 0; background: #0c1426; color: var(--muted);
+  text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border-hi);
+  cursor: pointer; user-select: none; white-space: nowrap; font-weight: 600;
+}
+table.data th:hover { color: var(--cyan); }
+table.data td { padding: 8px 12px; border-bottom: 1px solid rgba(30,45,77,0.55); white-space: nowrap; }
+table.data tr:hover td { background: rgba(34,211,238,0.06); }
+.num { font-family: var(--mono); text-align: right !important; }
+.spd-pill {
+  display: inline-block; padding: 2px 7px; border-radius: 6px; font-family: var(--mono); font-weight: 700; font-size: 11.5px;
+  background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35);
+}
+.spd-pill.mega { background: rgba(34,211,238,0.18); color: #67e8f9; border-color: rgba(34,211,238,0.45); }
+.spd-pill.warn { background: rgba(245,158,11,0.15); color: #fcd34d; border-color: rgba(245,158,11,0.35); }
+.fam-tag { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(148,163,184,0.12); color: #cbd5e1; font-family: var(--mono); }
+
+/* Tooltip */
+#tooltip {
+  position: fixed; pointer-events: none; z-index: 9999; display: none;
+  background: rgba(7,11,20,0.96); border: 1px solid var(--cyan); border-radius: 10px;
+  padding: 10px 13px; font-size: 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.65);
+  max-width: 320px; line-height: 1.5;
+}
+#tooltip .tt-title { font-weight: 700; color: #fff; margin-bottom: 4px; }
+#tooltip .tt-mono { font-family: var(--mono); color: var(--cyan); }
+
+footer {
+  margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border);
+  font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-top">
+      <div>
+        <div class="badges">
+          <span class="badge">guomi-gpu v7.0</span>
+          <span class="badge green">11 NVIDIA GPUs · 286 Verified Benchmarks</span>
+          <span class="badge indigo">Ada sm_89 · Blackwell sm_120</span>
+          <span class="badge amber">Blackwell DC B200 sm_100</span>
+          <span class="badge green">100% GM/T 0002 / 0003 / 0004 / 0044 PASS</span>
+        </div>
+        <h1><span>guomi-gpu v7.0</span> 全域多卡国密 CUDA 性能对比看板</h1>
+        <p class="subtitle">
+          覆盖 <strong>RTX 40 系列 (sm_89)</strong>、<strong>RTX 50 系列 (sm_120)</strong> 与 <strong>NVIDIA B200 (sm_100)</strong> 共 11 款主流 GPU，
+          全部 26 项 SM9 / SM2 / SM3 / SM4 算子与同卡实测开源基线 (CGCL-codes/gECC · firefrogliu/sm3_gpu_cpu · caixianzhang/SM4-GCM · BESTICSP/sydnash · GAPS 论文) 的完整对照。
+        </p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn primary" id="btnExportAll">⬇ 导出完整 CSV (286 行)</button>
+        <a class="btn" href="../benchmarks/results/guomi_v7_gpu_matrix.csv" target="_blank">📄 原始 CSV 文件</a>
+      </div>
+    </div>
+    <div class="kpi-grid" id="kpiGrid"></div>
+  </section>
+
+  <!-- GPU FLEET CARDS -->
+  <div class="sec-head">
+    <div>
+      <div class="sec-title"><span class="dot"></span>11 款实测 GPU 硬件与核心峰值总览</div>
+      <div class="sec-desc">点击任意 GPU 卡片可高亮筛选；所有设备均通过 25/25 项国家密码标准向量与 8,192 点全量校验。</div>
+    </div>
+    <div class="controls" id="archFilterPills">
+      <button class="pill active" data-arch="ALL">全部 11 卡</button>
+      <button class="pill" data-arch="sm_89">RTX 40 系列 (sm_89)</button>
+      <button class="pill" data-arch="sm_120">RTX 50 系列 (sm_120)</button>
+      <button class="pill" data-arch="sm_100">数据中心 B200 (sm_100)</button>
+    </div>
+  </div>
+  <div class="gpu-grid" id="gpuGrid"></div>
+
+  <!-- INTERACTIVE CHARTS -->
+  <div class="sec-head">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 12px var(--emerald)"></span>交互式跨域性能与架构缩放对比</div>
+      <div class="sec-desc">支持全部 26 项国密算子切换：直观查看 v7.0 vs 同卡开源基线/GAPS 加速比，以及 Ada sm_89 vs Blackwell sm_120/sm_100 的 SM 扩展效率。</div>
+    </div>
+    <div class="controls">
+      <div class="controls" id="famPills">
+        <button class="pill active" data-fam="SM9 Core">SM9 核心</button>
+        <button class="pill" data-fam="SM9 Schemes">SM9 方案</button>
+        <button class="pill" data-fam="SM2">SM2</button>
+        <button class="pill" data-fam="SM3">SM3</button>
+        <button class="pill" data-fam="SM4">SM4</button>
+      </div>
+      <select id="opSelect"></select>
+      <button class="pill" id="btnPerSm">单 SM 归一化</button>
+    </div>
+  </div>
+
+  <div class="chart-grid">
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+        <strong id="barChartTitle" style="font-size:15px;"></strong>
+        <span id="barChartMeta" style="font-family:var(--mono);font-size:12px;color:var(--muted);"></span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="leg-sw" style="background:var(--ada)"></span>v7.0 (Ada sm_89)</span>
+        <span class="leg-item"><span class="leg-sw" style="background:var(--bw)"></span>v7.0 (Blackwell sm_120)</span>
+        <span class="leg-item"><span class="leg-sw" style="background:var(--dc)"></span>v7.0 (B200 sm_100)</span>
+        <span class="leg-item"><span class="leg-sw" style="background:#475569;border:1px dashed #94a3b8"></span>同卡开源基线 / GAPS</span>
+      </div>
+      <div class="chart-box" id="barChartBox"></div>
+    </div>
+
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+        <strong id="scaleChartTitle" style="font-size:15px;">SM 数量 vs 吞吐量缩放曲线</strong>
+        <span style="font-family:var(--mono);font-size:12px;color:var(--muted);">30 SM → 170 SM</span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="leg-sw" style="background:var(--ada);border-radius:50%"></span>RTX 40 (sm_89)</span>
+        <span class="leg-item"><span class="leg-sw" style="background:var(--bw);border-radius:50%"></span>RTX 50 (sm_120)</span>
+        <span class="leg-item"><span class="leg-sw" style="background:var(--dc);border-radius:50%"></span>B200 (sm_100)</span>
+      </div>
+      <div class="chart-box" id="scaleChartBox"></div>
+    </div>
+  </div>
+
+  <!-- HEATMAP MATRIX -->
+  <div class="sec-head">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:var(--amber);box-shadow:0 0 12px var(--amber)"></span>全域 11 GPU × 26 算子 加速比热力矩阵 (v7.0 / 同卡基线)</div>
+      <div class="sec-desc">悬停任意单元格查看精确吞吐、基线值、均值延迟与 CV%；点击任意单元格可直接定位至上方图表。</div>
+    </div>
+    <div class="controls">
+      <button class="pill active" id="hmModeX">显示加速比 (×)</button>
+      <button class="pill" id="hmModeVal">显示 v7.0 实测吞吐</button>
+    </div>
+  </div>
+  <div class="panel" style="padding:14px;">
+    <div class="hm-wrap" id="heatmapBox"></div>
+  </div>
+
+  <!-- FULL SEARCHABLE TABLE -->
+  <div class="sec-head">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:var(--indigo);box-shadow:0 0 12px var(--indigo)"></span>完整实测数据明细表 (可检索 · 可排序 · 可导出)</div>
+      <div class="sec-desc" id="tableCountDesc">显示全部 286 条记录</div>
+    </div>
+    <div class="controls">
+      <select id="tblFamFilter">
+        <option value="ALL">全部算法族</option>
+        <option value="SM9 Core">SM9 Core</option>
+        <option value="SM9 Schemes">SM9 Schemes</option>
+        <option value="SM2">SM2</option>
+        <option value="SM3">SM3</option>
+        <option value="SM4">SM4</option>
+      </select>
+      <select id="tblGpuFilter"><option value="ALL">全部 11 款 GPU</option></select>
+      <input type="text" id="tblSearch" placeholder="搜索 GPU / 算子 / 基线..." />
+      <button class="btn" id="btnExportFiltered">⬇ 导出筛选 CSV</button>
+    </div>
+  </div>
+  <div class="panel" style="padding:0;overflow:hidden;">
+    <div class="tbl-wrap">
+      <table class="data" id="dataTable">
+        <thead>
+          <tr>
+            <th data-col="gpu">GPU 型号</th>
+            <th data-col="sm">SM 架构</th>
+            <th data-col="sms" class="num">SM 数</th>
+            <th data-col="fam">算法族</th>
+            <th data-col="op">操作算子</th>
+            <th data-col="baseSrc">对比基线来源</th>
+            <th data-col="base" class="num">基线吞吐</th>
+            <th data-col="v7" class="num">v7.0 吞吐</th>
+            <th data-col="x" class="num">加速比</th>
+            <th data-col="ms" class="num">延迟 (ms)</th>
+            <th data-col="cv" class="num">CV%</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <footer>
+    <div><strong>guomi-gpu v7.0</strong> · Multi-SM Native CUDA (<code>sm_80;sm_86;sm_89;sm_90;sm_100;sm_120</code>) · OpenCL / KUDA [待完成]</div>
+    <div>基线同卡实测：SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP/sydnash</code> · SM9 <code>GAPS</code> (Cybersecurity 2024)</div>
+  </footer>
+</div>
+<div id="tooltip"></div>
+
+<script>
+const DATA = {"gpus":[{"name":"NVIDIA GeForce RTX 4060 Ti","short":"RTX 4060 Ti","arch":"Ada Lovelace (sm_89)","sm":"sm_89","cc":"8.9","sms":34,"vram":8,"l2":32.0,"bus":128,"clk":2565,"cuda":"13.3 / drv 13.4","besticsp":50.43},{"name":"NVIDIA GeForce RTX 4070 SUPER","short":"RTX 4070 SUPER","arch":"Ada Lovelace (sm_89)","sm":"sm_89","cc":"8.9","sms":56,"vram":12,"l2":48.0,"bus":192,"clk":2565,"cuda":"13.2 / drv 13.3","besticsp":84.79},{"name":"NVIDIA GeForce RTX 4080 SUPER","short":"RTX 4080 SUPER","arch":"Ada Lovelace (sm_89)","sm":"sm_89","cc":"8.9","sms":80,"vram":16,"l2":64.0,"bus":256,"clk":2580,"cuda":"13.2 / drv 13.2","besticsp":117.98},{"name":"NVIDIA GeForce RTX 4090","short":"RTX 4090","arch":"Ada Lovelace (sm_89)","sm":"sm_89","cc":"8.9","sms":128,"vram":24,"l2":72.0,"bus":384,"clk":2520,"cuda":"13.3 / drv 13.2","besticsp":188.85},{"name":"NVIDIA GeForce RTX 5060","short":"RTX 5060","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":30,"vram":8,"l2":24.0,"bus":128,"clk":2497,"cuda":"13.3 / drv 13.4","besticsp":45.46},{"name":"NVIDIA GeForce RTX 5060 Ti","short":"RTX 5060 Ti","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":36,"vram":16,"l2":32.0,"bus":128,"clk":2572,"cuda":"13.2 / drv 13.2","besticsp":54.95},{"name":"NVIDIA GeForce RTX 5070","short":"RTX 5070","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":48,"vram":12,"l2":48.0,"bus":192,"clk":2587,"cuda":"13.2 / drv 13.4","besticsp":76.79},{"name":"NVIDIA GeForce RTX 5070 Ti","short":"RTX 5070 Ti","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":70,"vram":16,"l2":48.0,"bus":256,"clk":2482,"cuda":"13.3 / drv 13.4","besticsp":104.6},{"name":"NVIDIA GeForce RTX 5080","short":"RTX 5080","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":84,"vram":16,"l2":64.0,"bus":256,"clk":2617,"cuda":"13.3 / drv 13.4","besticsp":128.24},{"name":"NVIDIA GeForce RTX 5090","short":"RTX 5090","arch":"Blackwell GeForce (sm_120)","sm":"sm_120","cc":"12.0","sms":170,"vram":32,"l2":96.0,"bus":512,"clk":2580,"cuda":"13.2 / drv 13.2","besticsp":268.66},{"name":"NVIDIA B200","short":"B200","arch":"Blackwell Datacenter (sm_100)","sm":"sm_100","cc":"10.0","sms":148,"vram":178,"l2":126.5,"bus":7680,"clk":1965,"cuda":"13.2 / drv 13.3","besticsp":156.74}],"rows":[{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":228.26,"v7":1348.93,"x":5.91,"ms":0.398,"cv":0.601},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":228.26,"v7":2020.0,"x":8.85,"ms":1.588,"cv":1.739},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":859.85,"v7":995.19,"x":1.16,"ms":0.931,"cv":1.278},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":859.85,"v7":906.63,"x":1.05,"ms":1.022,"cv":11.809},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":859.85,"v7":751.04,"x":0.87,"ms":1.234,"cv":1.516},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":859.85,"v7":713.44,"x":0.83,"ms":1.299,"cv":0.06},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":4950779.1,"v7":123809680.0,"x":25.01,"ms":18.0,"cv":3.358},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":4223615.0,"v7":118835916.0,"x":28.14,"ms":18.75,"cv":3.165},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":1772972.8,"v7":6418112.9,"x":3.62,"ms":43.4,"cv":0.686},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":2453218.9,"v7":6690850.8,"x":2.73,"ms":83.26,"cv":1.099},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":737656.2,"x":4.61,"ms":306.79,"cv":0.587},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":6415777.8,"x":2.48,"ms":65.12,"cv":1.502},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":90166496.9,"x":3.36,"ms":26.26,"cv":1.563},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":3002283.6,"x":4.74,"ms":139.16,"cv":0.464},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":30704918.7,"x":5.92,"ms":56.69,"cv":1.409},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":1499751.4,"x":4.78,"ms":150.89,"cv":1.356},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":14302873.3,"x":15.28,"ms":60.85,"cv":0.305},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":76974465.6,"x":37.77,"ms":30.76,"cv":4.686},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":4552121.7,"x":18.34,"ms":91.78,"cv":3.185},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":688934.1,"x":7.83,"ms":328.48,"cv":0.521},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":29294613.3,"x":53.19,"ms":59.42,"cv":0.932},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":4629147.4,"x":19.45,"ms":90.25,"cv":1.868},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":730857.0,"x":4.93,"ms":309.64,"cv":0.629},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":29353484.7,"x":53.34,"ms":59.3,"cv":1.163},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":6429418.8,"x":5.65,"ms":64.98,"cv":0.511},{"gpu":"RTX 4060 Ti","gpuFull":"NVIDIA GeForce RTX 4060 Ti","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":34,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":474366.4,"x":6.08,"ms":477.07,"cv":0.678},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":351.68,"v7":2341.57,"x":6.66,"ms":0.229,"cv":0.749},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":351.68,"v7":3527.23,"x":10.03,"ms":0.999,"cv":0.292},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1441.88,"v7":1736.49,"x":1.2,"ms":0.71,"cv":1.622},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1441.88,"v7":1755.91,"x":1.22,"ms":0.702,"cv":0.45},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1441.88,"v7":1680.65,"x":1.17,"ms":0.734,"cv":0.565},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1441.88,"v7":1652.14,"x":1.15,"ms":0.746,"cv":0.704},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":9927657.1,"v7":266679109.2,"x":26.86,"ms":27.52,"cv":0.056},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":6990852.9,"v7":265593518.9,"x":37.99,"ms":27.64,"cv":0.069},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":3644218.0,"v7":12665137.4,"x":3.48,"ms":36.22,"cv":0.536},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":5146033.9,"v7":13203896.1,"x":2.57,"ms":69.49,"cv":0.326},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":1437092.3,"x":8.98,"ms":299.27,"cv":1.051},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":12453957.7,"x":4.82,"ms":73.67,"cv":0.178},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":248277652.5,"x":9.24,"ms":14.32,"cv":0.427},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":5870525.4,"x":9.27,"ms":156.29,"cv":0.29},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":56271971.4,"x":10.84,"ms":63.18,"cv":0.127},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":3406995.7,"x":10.86,"ms":126.23,"cv":1.52},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":34326769.5,"x":36.67,"ms":51.79,"cv":0.764},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":214221065.1,"x":105.11,"ms":16.6,"cv":0.356},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":9326629.8,"x":37.57,"ms":98.37,"cv":0.492},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":1364863.1,"x":15.51,"ms":315.11,"cv":0.678},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":54154134.4,"x":98.33,"ms":65.65,"cv":0.099},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":9393493.2,"x":39.47,"ms":97.67,"cv":1.462},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":1442622.0,"x":9.73,"ms":298.12,"cv":0.589},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":54279854.7,"x":98.63,"ms":65.5,"cv":0.248},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":12365451.4,"x":10.88,"ms":74.2,"cv":0.59},{"gpu":"RTX 4070 SUPER","gpuFull":"NVIDIA GeForce RTX 4070 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":56,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":991676.4,"x":12.71,"ms":433.69,"cv":0.348},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":475.57,"v7":3387.76,"x":7.12,"ms":0.158,"cv":0.817},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":475.57,"v7":5053.89,"x":10.63,"ms":0.664,"cv":0.757},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2013.97,"v7":2533.42,"x":1.26,"ms":0.662,"cv":1.084},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2013.97,"v7":2527.77,"x":1.26,"ms":0.664,"cv":0.344},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2013.97,"v7":2203.6,"x":1.09,"ms":0.761,"cv":2.521},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2013.97,"v7":2162.2,"x":1.07,"ms":0.776,"cv":1.333},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":12783510.1,"v7":344640133.8,"x":26.96,"ms":38.03,"cv":3.489},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":9735466.2,"v7":348149345.9,"x":35.76,"ms":37.65,"cv":2.074},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":4666493.3,"v7":16603835.0,"x":3.56,"ms":78.94,"cv":0.643},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":6770652.1,"v7":17280147.4,"x":2.55,"ms":151.7,"cv":0.758},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":1871942.2,"x":11.7,"ms":262.57,"cv":0.505},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":16720482.2,"x":6.47,"ms":58.79,"cv":0.355},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":306572377.1,"x":11.41,"ms":17.1,"cv":0.836},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":7798550.5,"x":12.31,"ms":126.05,"cv":0.323},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":73827438.8,"x":14.23,"ms":48.82,"cv":0.136},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":3994529.0,"x":12.73,"ms":123.05,"cv":1.584},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":39793931.3,"x":42.51,"ms":49.41,"cv":1.32},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":258324027.9,"x":126.75,"ms":20.3,"cv":0.238},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":11983552.7,"x":48.27,"ms":82.03,"cv":1.165},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":1776575.0,"x":20.18,"ms":276.67,"cv":0.488},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":71203962.7,"x":129.29,"ms":50.62,"cv":0.133},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":12287063.3,"x":51.63,"ms":80.01,"cv":0.222},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":1870565.0,"x":12.62,"ms":262.77,"cv":0.478},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":71265167.0,"x":129.49,"ms":50.58,"cv":0.132},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":16716528.0,"x":14.7,"ms":58.81,"cv":0.575},{"gpu":"RTX 4080 SUPER","gpuFull":"NVIDIA GeForce RTX 4080 SUPER","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":80,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":1244394.5,"x":15.95,"ms":394.99,"cv":0.45},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":545.86,"v7":4629.54,"x":8.48,"ms":0.116,"cv":1.035},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":545.86,"v7":6685.65,"x":12.25,"ms":0.803,"cv":0.43},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":3154.39,"v7":3517.46,"x":1.12,"ms":0.534,"cv":0.397},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":3154.39,"v7":3530.19,"x":1.12,"ms":0.532,"cv":0.541},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":3154.39,"v7":3426.68,"x":1.09,"ms":0.548,"cv":0.495},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":3154.39,"v7":3486.9,"x":1.11,"ms":0.539,"cv":1.846},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":16824298.0,"v7":578153395.0,"x":34.36,"ms":43.53,"cv":0.121},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":12954448.4,"v7":577279092.3,"x":44.56,"ms":43.59,"cv":0.088},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":6771330.6,"v7":27219301.7,"x":4.02,"ms":77.05,"cv":0.925},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":9748110.2,"v7":28416570.8,"x":2.92,"ms":147.6,"cv":0.431},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":2998220.4,"x":18.75,"ms":262.3,"cv":0.232},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":27361791.7,"x":10.58,"ms":57.48,"cv":0.832},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":536348878.6,"x":19.96,"ms":15.64,"cv":0.31},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":12731968.6,"x":20.1,"ms":123.54,"cv":0.431},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":123367723.5,"x":23.77,"ms":34.0,"cv":0.262},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":6210632.1,"x":19.79,"ms":126.63,"cv":0.368},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":67046660.3,"x":71.62,"ms":46.92,"cv":0.409},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":459840840.8,"x":225.63,"ms":18.24,"cv":0.124},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":19586372.7,"x":78.9,"ms":80.3,"cv":0.481},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":2826522.7,"x":32.11,"ms":278.23,"cv":0.208},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":118012459.3,"x":214.29,"ms":35.54,"cv":0.409},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":19810052.9,"x":83.24,"ms":79.4,"cv":0.438},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":2979025.6,"x":20.09,"ms":263.99,"cv":0.341},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":117959939.6,"x":214.34,"ms":35.56,"cv":0.488},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":27175691.6,"x":23.9,"ms":57.88,"cv":0.646},{"gpu":"RTX 4090","gpuFull":"NVIDIA GeForce RTX 4090","sm":"sm_89","arch":"Ada Lovelace (sm_89)","sms":128,"vram":24,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":1961660.2,"x":25.15,"ms":400.9,"cv":0.07},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":298.87,"v7":2028.25,"x":6.79,"ms":0.265,"cv":0.632},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":298.87,"v7":2247.59,"x":7.52,"ms":1.4,"cv":0.15},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":772.18,"v7":1154.96,"x":1.5,"ms":0.79,"cv":0.322},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":772.18,"v7":1121.45,"x":1.45,"ms":0.813,"cv":0.18},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":772.18,"v7":1229.77,"x":1.59,"ms":0.742,"cv":0.161},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":772.18,"v7":1170.9,"x":1.52,"ms":0.779,"cv":1.477},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":5673259.3,"v7":188336386.5,"x":33.2,"ms":10.44,"cv":0.25},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":5536839.9,"v7":186602822.6,"x":33.7,"ms":10.54,"cv":0.097},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":2113614.9,"v7":8036063.0,"x":3.8,"ms":30.58,"cv":0.026},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":3184096.6,"v7":8394468.6,"x":2.64,"ms":58.55,"cv":0.029},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":895932.2,"x":5.6,"ms":240.02,"cv":0.167},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":8316480.2,"x":3.22,"ms":51.71,"cv":0.091},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":123655463.4,"x":4.6,"ms":18.88,"cv":2.82},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":3720783.5,"x":5.87,"ms":115.59,"cv":0.104},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":40758941.9,"x":7.85,"ms":43.71,"cv":0.436},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":2065098.7,"x":6.58,"ms":104.13,"cv":0.044},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":19505861.4,"x":20.84,"ms":45.67,"cv":0.032},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":104950269.4,"x":51.49,"ms":22.25,"cv":0.289},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":5928065.0,"x":23.88,"ms":72.55,"cv":0.12},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":846709.7,"x":9.62,"ms":253.97,"cv":0.283},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":38901312.3,"x":70.64,"ms":45.8,"cv":0.312},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":6001631.9,"x":25.22,"ms":71.66,"cv":0.086},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":891799.9,"x":6.02,"ms":241.13,"cv":0.381},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":38954892.6,"x":70.78,"ms":45.74,"cv":0.379},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":8310811.0,"x":7.31,"ms":51.75,"cv":0.169},{"gpu":"RTX 5060","gpuFull":"NVIDIA GeForce RTX 5060","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":30,"vram":8,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":605863.1,"x":7.77,"ms":354.93,"cv":0.185},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":354.59,"v7":2109.48,"x":5.95,"ms":0.255,"cv":0.512},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":354.59,"v7":2743.77,"x":7.74,"ms":1.101,"cv":0.524},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":938.26,"v7":1452.15,"x":1.55,"ms":0.624,"cv":0.147},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":938.26,"v7":1458.08,"x":1.55,"ms":0.621,"cv":0.182},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":938.26,"v7":1496.55,"x":1.6,"ms":0.605,"cv":0.038},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":938.26,"v7":1424.9,"x":1.52,"ms":0.636,"cv":0.107},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":7424821.2,"v7":234123240.3,"x":31.53,"ms":40.31,"cv":0.205},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":6081229.1,"v7":234169332.6,"x":38.51,"ms":40.3,"cv":0.074},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":2513182.0,"v7":10312194.2,"x":4.1,"ms":57.2,"cv":0.068},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":3947028.0,"v7":10707865.5,"x":2.71,"ms":110.17,"cv":0.056},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":1158157.5,"x":7.24,"ms":381.96,"cv":0.256},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":10259340.3,"x":3.97,"ms":86.24,"cv":0.106},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":175586001.4,"x":6.53,"ms":26.87,"cv":0.176},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":4692894.4,"x":7.41,"ms":188.53,"cv":0.043},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":51294777.0,"x":9.88,"ms":68.99,"cv":0.17},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":2704173.2,"x":8.62,"ms":163.59,"cv":0.048},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":25682483.6,"x":27.44,"ms":68.9,"cv":0.325},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":152870506.7,"x":75.01,"ms":30.87,"cv":0.034},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":7518169.9,"x":30.29,"ms":117.68,"cv":0.07},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":1091061.2,"x":12.39,"ms":405.45,"cv":0.245},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":49106070.0,"x":89.17,"ms":72.07,"cv":0.052},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":7578583.6,"x":31.84,"ms":116.74,"cv":0.077},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":1153119.3,"x":7.78,"ms":383.63,"cv":0.196},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":49149732.4,"x":89.31,"ms":72.0,"cv":0.09},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":10254223.7,"x":9.02,"ms":86.28,"cv":0.068},{"gpu":"RTX 5060 Ti","gpuFull":"NVIDIA GeForce RTX 5060 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":36,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":785114.3,"x":10.07,"ms":563.44,"cv":0.197},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":578.74,"v7":3314.64,"x":5.73,"ms":0.162,"cv":0.545},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":578.74,"v7":3679.74,"x":6.36,"ms":0.821,"cv":0.139},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1285.19,"v7":1795.17,"x":1.4,"ms":0.673,"cv":0.219},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1285.19,"v7":1805.29,"x":1.4,"ms":0.669,"cv":0.115},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1285.19,"v7":1963.7,"x":1.53,"ms":0.615,"cv":0.412},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1285.19,"v7":1885.78,"x":1.47,"ms":0.641,"cv":0.178},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":9491359.3,"v7":288908539.9,"x":30.44,"ms":21.78,"cv":0.205},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":9360864.0,"v7":286506394.5,"x":30.61,"ms":21.96,"cv":0.122},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":3452197.2,"v7":12829396.7,"x":3.72,"ms":61.3,"cv":0.356},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":5161571.1,"v7":13466584.7,"x":2.61,"ms":116.8,"cv":0.038},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":1454432.3,"x":9.09,"ms":304.15,"cv":0.056},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":13378971.2,"x":5.17,"ms":66.13,"cv":0.11},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":222433456.2,"x":8.28,"ms":15.91,"cv":0.457},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":5939751.2,"x":9.38,"ms":148.95,"cv":0.097},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":64451278.2,"x":12.42,"ms":54.91,"cv":0.198},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":3227863.4,"x":10.29,"ms":137.05,"cv":0.036},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":31106344.3,"x":33.23,"ms":56.88,"cv":0.047},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":191439241.3,"x":93.93,"ms":18.49,"cv":0.193},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":9555318.9,"x":38.49,"ms":92.59,"cv":0.029},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":1368550.3,"x":15.55,"ms":323.24,"cv":0.06},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":61478041.9,"x":111.63,"ms":57.56,"cv":0.142},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":9650305.6,"x":40.55,"ms":91.68,"cv":0.115},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":1446221.6,"x":9.75,"ms":305.88,"cv":0.203},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":61537585.6,"x":111.82,"ms":57.51,"cv":0.183},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":13331873.7,"x":11.73,"ms":66.36,"cv":0.179},{"gpu":"RTX 5070","gpuFull":"NVIDIA GeForce RTX 5070","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":48,"vram":12,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":970155.3,"x":12.44,"ms":455.98,"cv":0.029},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":536.67,"v7":4176.81,"x":7.78,"ms":0.129,"cv":1.334},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":536.67,"v7":5180.57,"x":9.65,"ms":0.708,"cv":0.164},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1769.03,"v7":2651.96,"x":1.5,"ms":0.471,"cv":0.298},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1769.03,"v7":2529.52,"x":1.43,"ms":0.493,"cv":0.271},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1769.03,"v7":2830.15,"x":1.6,"ms":0.441,"cv":0.339},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":1769.03,"v7":2680.94,"x":1.52,"ms":0.465,"cv":0.557},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":12543586.2,"v7":421447570.7,"x":33.6,"ms":27.21,"cv":0.142},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":10789217.5,"v7":422365876.2,"x":39.15,"ms":27.15,"cv":0.303},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":4476572.4,"v7":18710712.8,"x":4.18,"ms":61.3,"cv":0.022},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":7270034.7,"v7":19591278.0,"x":2.69,"ms":117.08,"cv":0.013},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":2082086.6,"x":13.02,"ms":206.56,"cv":0.186},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":19118880.1,"x":7.39,"ms":44.99,"cv":0.234},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":329771443.8,"x":12.27,"ms":14.35,"cv":1.941},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":8680910.3,"x":13.71,"ms":99.09,"cv":0.183},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":92357430.9,"x":17.8,"ms":38.81,"cv":0.167},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":4522659.4,"x":14.41,"ms":95.09,"cv":0.056},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":44391963.5,"x":47.42,"ms":40.37,"cv":0.052},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":278644145.2,"x":136.72,"ms":16.98,"cv":0.366},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":13626868.0,"x":54.89,"ms":63.12,"cv":0.199},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":1958693.2,"x":22.25,"ms":219.57,"cv":0.21},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":88392319.7,"x":160.5,"ms":40.55,"cv":0.178},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":13802035.6,"x":57.99,"ms":62.32,"cv":0.11},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":2070049.9,"x":13.96,"ms":207.76,"cv":0.18},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":88285423.0,"x":160.42,"ms":40.6,"cv":0.097},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":19107465.2,"x":16.8,"ms":45.02,"cv":0.289},{"gpu":"RTX 5070 Ti","gpuFull":"NVIDIA GeForce RTX 5070 Ti","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":70,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":1389989.2,"x":17.82,"ms":309.41,"cv":0.1},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":628.14,"v7":5343.74,"x":8.51,"ms":0.1,"cv":1.145},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":628.14,"v7":6068.9,"x":9.66,"ms":0.581,"cv":0.264},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2129.41,"v7":2933.32,"x":1.38,"ms":0.571,"cv":0.234},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2129.41,"v7":2830.25,"x":1.33,"ms":0.591,"cv":0.186},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2129.41,"v7":3237.88,"x":1.52,"ms":0.517,"cv":0.187},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2129.41,"v7":3093.99,"x":1.45,"ms":0.541,"cv":0.163},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":14360852.5,"v7":456237987.7,"x":31.77,"ms":24.13,"cv":0.172},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":12088750.5,"v7":454889044.5,"x":37.63,"ms":24.2,"cv":0.056},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":4905144.5,"v7":20742514.1,"x":4.23,"ms":66.35,"cv":0.29},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":8171463.7,"v7":21706730.3,"x":2.66,"ms":126.8,"cv":0.128},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":2315933.8,"x":14.48,"ms":222.85,"cv":0.032},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":21359582.0,"x":8.26,"ms":48.32,"cv":0.139},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":371032016.6,"x":13.81,"ms":14.84,"cv":2.674},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":9670116.4,"x":15.27,"ms":106.74,"cv":0.129},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":102384927.7,"x":19.73,"ms":35.29,"cv":0.168},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":5116915.6,"x":16.31,"ms":100.86,"cv":0.145},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":49862093.3,"x":53.27,"ms":41.4,"cv":0.04},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":304249594.9,"x":149.28,"ms":18.09,"cv":0.975},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":15252150.6,"x":61.44,"ms":67.68,"cv":0.088},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":2181409.7,"x":24.78,"ms":236.59,"cv":0.045},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":97662116.7,"x":177.34,"ms":36.99,"cv":0.132},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":15403594.9,"x":64.72,"ms":67.01,"cv":0.106},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":2302997.9,"x":15.53,"ms":224.1,"cv":0.056},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":97470562.2,"x":177.11,"ms":37.06,"cv":0.144},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":21223480.9,"x":18.67,"ms":48.63,"cv":0.143},{"gpu":"RTX 5080","gpuFull":"NVIDIA GeForce RTX 5080","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":84,"vram":16,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":1536687.1,"x":19.7,"ms":335.85,"cv":0.054},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":923.11,"v7":10399.64,"x":11.27,"ms":0.052,"cv":1.192},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":923.11,"v7":12022.81,"x":13.02,"ms":0.593,"cv":0.191},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":4220.09,"v7":5240.78,"x":1.24,"ms":0.476,"cv":0.538},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":4220.09,"v7":4987.02,"x":1.18,"ms":0.5,"cv":0.291},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":4220.09,"v7":5915.92,"x":1.4,"ms":0.422,"cv":1.656},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":4220.09,"v7":5781.4,"x":1.37,"ms":0.432,"cv":2.532},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":25033314.2,"v7":765342151.7,"x":30.57,"ms":43.67,"cv":0.048},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":21719202.9,"v7":756144759.3,"x":34.81,"ms":44.2,"cv":0.035},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":8625343.5,"v7":36765352.7,"x":4.26,"ms":113.64,"cv":0.06},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":14698362.1,"v7":39060990.1,"x":2.66,"ms":213.92,"cv":0.139},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":4047921.7,"x":25.31,"ms":258.03,"cv":0.131},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":38006835.4,"x":14.7,"ms":54.96,"cv":0.105},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":692511742.2,"x":25.77,"ms":16.09,"cv":0.074},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":17613846.1,"x":27.81,"ms":118.6,"cv":0.14},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":190939920.1,"x":36.79,"ms":29.17,"cv":0.141},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":7776052.0,"x":24.78,"ms":134.32,"cv":0.052},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":81744033.2,"x":87.32,"ms":51.11,"cv":0.156},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":532136200.8,"x":261.1,"ms":20.94,"cv":0.633},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":26490233.9,"x":106.71,"ms":78.86,"cv":0.108},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":3810197.0,"x":43.29,"ms":274.13,"cv":0.095},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":181588842.8,"x":329.73,"ms":30.68,"cv":0.076},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":26846233.9,"x":112.8,"ms":77.81,"cv":0.182},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":4032459.1,"x":27.2,"ms":259.02,"cv":0.054},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":181103178.7,"x":329.07,"ms":30.76,"cv":0.157},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":37869550.3,"x":33.31,"ms":55.16,"cv":0.24},{"gpu":"RTX 5090","gpuFull":"NVIDIA GeForce RTX 5090","sm":"sm_120","arch":"Blackwell GeForce (sm_120)","sms":170,"vram":32,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":2561453.7,"x":32.84,"ms":407.77,"cv":0.079},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM3","op":"SM3 64B","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":3804.24,"v7":6637.87,"x":1.74,"ms":0.081,"cv":0.71},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM3","op":"SM3 Multi-Block","unit":"Gbps","baseSrc":"firefrogliu/sm3_gpu_cpu (same GPU)","base":3804.24,"v7":7901.87,"x":2.08,"ms":0.786,"cv":0.061},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM4","op":"SM4-CTR (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2671.91,"v7":4620.01,"x":1.73,"ms":0.705,"cv":0.055},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM4","op":"SM4-ECB (0-BC 32KB)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2671.91,"v7":4478.78,"x":1.68,"ms":0.728,"cv":3.282},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM4","op":"SM4-CTR (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2671.91,"v7":3886.95,"x":1.45,"ms":0.838,"cv":0.053},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM4","op":"SM4-ECB (Bitsliced-32)","unit":"Gbps","baseSrc":"caixianzhang/SM4-GCM (same GPU)","base":2671.91,"v7":3707.13,"x":1.39,"ms":0.879,"cv":0.103},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM2","op":"SM2 Sign","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":17054501.7,"v7":564129112.2,"x":33.08,"ms":68.77,"cv":0.268},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM2","op":"SM2 Fixed PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":22110746.1,"v7":542937984.1,"x":24.56,"ms":71.46,"cv":0.325},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM2","op":"SM2 Verify","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":7359461.7,"v7":18144820.4,"x":2.47,"ms":267.28,"cv":0.11},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM2","op":"SM2 Unknown PMul","unit":"op/s","baseSrc":"CGCL-codes/gECC (same GPU)","base":10195958.7,"v7":19426239.3,"x":1.91,"ms":499.29,"cv":0.087},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"Pairing","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":159944.0,"v7":2317620.8,"x":14.49,"ms":392.35,"cv":0.08},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"G1 PM (GLV)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2585631.0,"v7":17888783.6,"x":6.92,"ms":101.66,"cv":0.779},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"G1 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":26870530.8,"v7":425182719.4,"x":15.82,"ms":22.81,"cv":0.397},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"G2 PM (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":633402.7,"v7":8654308.7,"x":13.66,"ms":210.14,"cv":0.816},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"G2 fixed PM","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":5189675.1,"v7":105515323.2,"x":20.33,"ms":45.96,"cv":0.046},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"GT Exp (GLS)","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":313821.3,"v7":5105289.4,"x":16.27,"ms":178.11,"cv":0.045},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Core","op":"GT fixed Exp","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":936094.8,"v7":57116945.1,"x":61.02,"ms":63.68,"cv":0.571},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBS KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":2038070.6,"v7":352242046.1,"x":172.83,"ms":27.54,"cv":1.049},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBS Sign","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":248239.6,"v7":13869340.2,"x":55.87,"ms":131.13,"cv":0.721},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBS Verify","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":88024.5,"v7":2197520.3,"x":24.96,"ms":413.79,"cv":0.063},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBE KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550718.2,"v7":101788634.3,"x":184.83,"ms":47.64,"cv":0.077},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBE Encap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":238000.5,"v7":13970331.7,"x":58.7,"ms":130.18,"cv":0.492},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-IBE Decap","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":148260.9,"v7":2313600.1,"x":15.6,"ms":393.03,"cv":0.044},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-KA KeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":550348.2,"v7":101785928.6,"x":184.95,"ms":47.65,"cv":0.016},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-KA MsgExch","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":1137014.7,"v7":17806138.9,"x":15.66,"ms":102.13,"cv":0.603},{"gpu":"B200","gpuFull":"NVIDIA B200","sm":"sm_100","arch":"Blackwell Datacenter (sm_100)","sms":148,"vram":178,"fam":"SM9 Schemes","op":"SM9-KA SKeyGen","unit":"op/s","baseSrc":"GAPS (Cybersecurity 2024)","base":77996.8,"v7":1551867.1,"x":19.9,"ms":585.95,"cv":0.089}]};
+
+const state = {
+  arch: "ALL",
+  selectedGpu: null,
+  fam: "SM9 Core",
+  op: "Pairing",
+  perSm: false,
+  hmMode: "x", // "x" | "val"
+  sortCol: "x",
+  sortDir: -1,
+};
+
+const archColor = (sm) => sm === "sm_89" ? "#818cf8" : (sm === "sm_100" ? "#f59e0b" : "#10b981");
+const fmtNum = (val, unit) => {
+  if (unit === "Gbps") return val >= 1000 ? (val / 1000).toFixed(2) + " Tbps" : val.toFixed(1) + " Gbps";
+  if (val >= 1e8) return (val / 1e6).toFixed(1) + "M";
+  if (val >= 1e6) return (val / 1e6).toFixed(2) + "M";
+  if (val >= 1e3) return (val / 1e3).toFixed(1) + "K";
+  return val.toFixed(1);
+};
+const fmtFull = (val, unit) => {
+  if (unit === "Gbps") return val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " Gbps";
+  return Math.round(val).toLocaleString("en-US") + " op/s";
+};
+
+const tt = document.getElementById("tooltip");
+function showTip(ev, html) {
+  tt.innerHTML = html;
+  tt.style.display = "block";
+  const pad = 14;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + tt.offsetWidth > window.innerWidth - 10) x = ev.clientX - tt.offsetWidth - pad;
+  if (y + tt.offsetHeight > window.innerHeight - 10) y = ev.clientY - tt.offsetHeight - pad;
+  tt.style.left = x + "px"; tt.style.top = y + "px";
+}
+function hideTip() { tt.style.display = "none"; }
+
+// Populate KPI Strip
+function renderKPIs() {
+  const peakOf = (opName) => DATA.rows.filter(r => r.op === opName).reduce((a, b) => b.v7 > a.v7 ? b : a);
+  const pSm3  = peakOf("SM3 Multi-Block");
+  const pSm4  = DATA.rows.filter(r => r.fam === "SM4").reduce((a, b) => b.v7 > a.v7 ? b : a);
+  const pSm2  = peakOf("SM2 Sign");
+  const pPair = peakOf("Pairing");
+  const pIbs  = peakOf("SM9-IBS KeyGen");
+  const kpis = [
+    { label: "峰值 SM3 哈希吞吐", val: (pSm3.v7 / 1000).toFixed(2) + " Tbps", sub: `${pSm3.gpu} · ${pSm3.x.toFixed(1)}× vs firefrogliu` },
+    { label: "峰值 SM4 分组加密", val: (pSm4.v7 / 1000).toFixed(2) + " Tbps", sub: `${pSm4.gpu} · ${pSm4.x.toFixed(2)}× vs caixianzhang` },
+    { label: "峰值 SM2 签名吞吐", val: (pSm2.v7 / 1e6).toFixed(1) + "M op/s", sub: `${pSm2.gpu} · ${pSm2.x.toFixed(1)}× vs gECC` },
+    { label: "峰值 SM9 最优对运算", val: (pPair.v7 / 1e6).toFixed(2) + "M op/s", sub: `${pPair.gpu} · ${pPair.x.toFixed(1)}× vs GAPS` },
+    { label: "峰值 SM9-IBS 密钥生成", val: (pIbs.v7 / 1e6).toFixed(1) + "M op/s", sub: `${pIbs.gpu} · ${pIbs.x.toFixed(1)}× vs GAPS` },
+  ];
+  document.getElementById("kpiGrid").innerHTML = kpis.map(k => `
+    <div class="kpi">
+      <div class="kpi-label">${k.label}</div>
+      <div class="kpi-val">${k.val}</div>
+      <div class="kpi-sub">${k.sub}</div>
+    </div>`).join("");
+}
+
+// GPU Cards
+function renderGpuCards() {
+  const gpus = DATA.gpus.filter(g => state.arch === "ALL" || g.sm === state.arch);
+  const grid = document.getElementById("gpuGrid");
+  grid.innerHTML = gpus.map(g => {
+    const byOp = {};
+    DATA.rows.filter(r => r.gpu === g.short).forEach(r => { byOp[r.op] = r; });
+    const sm4Best = Math.max(byOp["SM4-CTR (0-BC 32KB)"].v7, byOp["SM4-CTR (Bitsliced-32)"].v7);
+    const cls = g.sm === "sm_89" ? "sm-89" : (g.sm === "sm_100" ? "sm-100" : "sm-120");
+    const sel = state.selectedGpu === g.short ? "selected" : "";
+    return `
+    <div class="gpu-card ${sel}" data-gpu="${g.short}">
+      <div class="top">
+        <span class="gpu-name">${g.short}</span>
+        <span class="sm-tag ${cls}">${g.sm}</span>
+      </div>
+      <div class="gpu-specs">${g.sms} SMs · ${g.vram}GB VRAM · L2 ${g.l2.toFixed(0)}MB · ${g.clk}MHz</div>
+      <div class="gpu-metrics">
+        <div><span class="gm-k">SM9 Pairing</span><span class="gm-v">${fmtNum(byOp["Pairing"].v7, "op/s")} (${byOp["Pairing"].x.toFixed(1)}×)</span></div>
+        <div><span class="gm-k">SM2 Sign</span><span class="gm-v">${fmtNum(byOp["SM2 Sign"].v7, "op/s")} (${byOp["SM2 Sign"].x.toFixed(1)}×)</span></div>
+        <div><span class="gm-k">SM3 Multi</span><span class="gm-v">${fmtNum(byOp["SM3 Multi-Block"].v7, "Gbps")}</span></div>
+        <div><span class="gm-k">SM4 Best</span><span class="gm-v">${fmtNum(sm4Best, "Gbps")}</span></div>
+      </div>
+    </div>`;
+  }).join("");
+  grid.querySelectorAll(".gpu-card").forEach(el => {
+    el.onclick = () => {
+      const g = el.dataset.gpu;
+      state.selectedGpu = (state.selectedGpu === g) ? null : g;
+      document.getElementById("tblGpuFilter").value = state.selectedGpu || "ALL";
+      renderGpuCards();
+      renderCharts();
+      renderTable();
+    };
+  });
+}
+
+// Populate Op selector for active family
+function populateOps() {
+  const ops = [...new Set(DATA.rows.filter(r => r.fam === state.fam).map(r => r.op))];
+  const sel = document.getElementById("opSelect");
+  sel.innerHTML = ops.map(o => `<option value="${o}">${o}</option>`).join("");
+  if (!ops.includes(state.op)) state.op = ops[0];
+  sel.value = state.op;
+}
+
+// Render Grouped Bar Chart + SM Scaling Curve (pure crisp inline SVG)
+function renderCharts() {
+  const allRows = DATA.rows.filter(r => r.op === state.op && (state.arch === "ALL" || r.sm === state.arch));
+  if (!allRows.length) return;
+  const unit = allRows[0].unit;
+  const metric = (r, isBase) => {
+    const v = isBase ? r.base : r.v7;
+    return state.perSm ? (v / r.sms) : v;
+  };
+  const unitDisp = state.perSm ? `${unit}/SM` : unit;
+  document.getElementById("barChartTitle").textContent = `${state.op} — v7.0 vs ${allRows[0].baseSrc.replace(" (same GPU)", "")}`;
+  document.getElementById("barChartMeta").textContent = state.perSm ? `单 SM 效率 (${unitDisp})` : `总吞吐量 (${unitDisp})`;
+
+  // Bar Chart SVG
+  const W = 740, rowH = 38, padL = 122, padR = 125, padT = 10, padB = 22;
+  const H = padT + allRows.length * rowH + padB;
+  const maxV = Math.max(...allRows.map(r => Math.max(metric(r, false), metric(r, true)))) * 1.06;
+  const plotW = W - padL - padR;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;font-family:var(--mono);">`;
+  // Gridlines
+  for (let i = 0; i <= 4; i++) {
+    const gx = padL + (plotW * i / 4);
+    const gv = maxV * i / 4;
+    svg += `<line x1="${gx}" y1="${padT}" x2="${gx}" y2="${H - padB}" stroke="#1e2d4d" stroke-dasharray="3 3"/>`;
+    svg += `<text x="${gx}" y="${H - 6}" fill="#64748b" font-size="10" text-anchor="middle">${fmtNum(gv, unit)}</text>`;
+  }
+  allRows.forEach((r, idx) => {
+    const y = padT + idx * rowH;
+    const v7v = metric(r, false), bv = metric(r, true);
+    const w7 = Math.max(2, (v7v / maxV) * plotW);
+    const wb = Math.max(2, (bv / maxV) * plotW);
+    const col = archColor(r.sm);
+    const hi = state.selectedGpu === r.gpu ? 'stroke="#22d3ee" stroke-width="1.5"' : '';
+    const dim = (state.selectedGpu && state.selectedGpu !== r.gpu) ? 0.35 : 1.0;
+
+    svg += `<g opacity="${dim}" class="bar-row" data-idx="${idx}" style="cursor:pointer;">`;
+    svg += `<text x="${padL - 8}" y="${y + 16}" fill="#e2e8f0" font-size="11.5" font-weight="700" text-anchor="end">${r.gpu}</text>`;
+    svg += `<text x="${padL - 8}" y="${y + 29}" fill="#64748b" font-size="9.5" text-anchor="end">${r.sms} SM · ${r.sm}</text>`;
+    // v7 bar
+    svg += `<rect x="${padL}" y="${y + 4}" width="${w7}" height="15" rx="4" fill="${col}" ${hi}/>`;
+    // baseline bar
+    svg += `<rect x="${padL}" y="${y + 21}" width="${wb}" height="9" rx="3" fill="#475569" opacity="0.85"/>`;
+    // label
+    svg += `<text x="${padL + w7 + 6}" y="${y + 15}" fill="#f8fafc" font-size="11" font-weight="700">${fmtNum(v7v, unit)} <tspan fill="#34d399">(${r.x.toFixed(1)}×)</tspan></text>`;
+    svg += `<text x="${padL + wb + 6}" y="${y + 29}" fill="#94a3b8" font-size="9.5">${fmtNum(bv, unit)}</text>`;
+    svg += `</g>`;
+  });
+  svg += `</svg>`;
+  const box = document.getElementById("barChartBox");
+  box.innerHTML = svg;
+  box.querySelectorAll(".bar-row").forEach(el => {
+    const r = allRows[+el.dataset.idx];
+    el.addEventListener("mousemove", ev => showTip(ev, `
+      <div class="tt-title">${r.gpuFull} (${r.sm}, ${r.sms} SMs)</div>
+      <div>算子: <b>${r.op}</b></div>
+      <div>v7.0 吞吐: <span class="tt-mono">${fmtFull(r.v7, r.unit)}</span></div>
+      <div>基线 (${r.baseSrc}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>
+      <div>加速比: <b style="color:#34d399">${r.x.toFixed(2)}×</b> · 延迟 ${r.ms.toFixed(2)} ms · CV ${r.cv.toFixed(3)}%</div>
+    `));
+    el.addEventListener("mouseleave", hideTip);
+  });
+
+  // Scaling Scatter/Line Chart SVG
+  const SW = 520, SH = 390, spL = 62, spR = 24, spT = 18, spB = 42;
+  const sPW = SW - spL - spR, sPH = SH - spT - spB;
+  const maxSM = 180;
+  const maxY = Math.max(...DATA.rows.filter(r => r.op === state.op).map(r => r.v7)) * 1.12;
+  const sx = sm => spL + (sm / maxSM) * sPW;
+  const sy = v  => spT + sPH - (v / maxY) * sPH;
+
+  let ssvg = `<svg viewBox="0 0 ${SW} ${SH}" style="width:100%;height:auto;display:block;font-family:var(--mono);">`;
+  for (let i = 0; i <= 4; i++) {
+    const gy = spT + (sPH * i / 4);
+    const gv = maxY * (1 - i / 4);
+    ssvg += `<line x1="${spL}" y1="${gy}" x2="${SW - spR}" y2="${gy}" stroke="#1e2d4d" stroke-dasharray="3 3"/>`;
+    ssvg += `<text x="${spL - 6}" y="${gy + 4}" fill="#64748b" font-size="10" text-anchor="end">${fmtNum(gv, unit)}</text>`;
+  }
+  [30, 60, 90, 120, 150, 180].forEach(sm => {
+    const gx = sx(sm);
+    ssvg += `<line x1="${gx}" y1="${spT}" x2="${gx}" y2="${SH - spB}" stroke="#1e2d4d" stroke-dasharray="3 3"/>`;
+    ssvg += `<text x="${gx}" y="${SH - spB + 15}" fill="#64748b" font-size="10" text-anchor="middle">${sm}</text>`;
+  });
+  ssvg += `<text x="${spL + sPW / 2}" y="${SH - 6}" fill="#94a3b8" font-size="11" text-anchor="middle">Streaming Multiprocessors (SM Count)</text>`;
+
+  // Connect curves per architecture
+  ["sm_89", "sm_120"].forEach(arch => {
+    const pts = DATA.rows.filter(r => r.op === state.op && r.sm === arch).sort((a, b) => a.sms - b.sms);
+    if (pts.length > 1) {
+      const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.sms).toFixed(1)},${sy(p.v7).toFixed(1)}`).join(" ");
+      ssvg += `<path d="${d}" fill="none" stroke="${archColor(arch)}" stroke-width="2.5" opacity="0.85"/>`;
+    }
+  });
+  const sAll = DATA.rows.filter(r => r.op === state.op);
+  sAll.forEach((r, idx) => {
+    const cx = sx(r.sms), cy = sy(r.v7), col = archColor(r.sm);
+    const rad = state.selectedGpu === r.gpu ? 8 : 5.5;
+    const dx = r.gpu === "RTX 5060" ? 8 : (r.gpu === "B200" ? -12 : 0);
+    const dy = (r.gpu === "RTX 5060" || r.gpu === "RTX 4070 SUPER") ? 14 : -10;
+    ssvg += `<g class="sc-pt" data-idx="${idx}" style="cursor:pointer;">`;
+    ssvg += `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${col}" stroke="#070b14" stroke-width="1.8"/>`;
+    ssvg += `<text x="${cx + dx}" y="${cy + dy}" fill="#cbd5e1" font-size="9.5" text-anchor="middle">${r.gpu.replace("RTX ", "")}</text>`;
+    ssvg += `</g>`;
+  });
+  ssvg += `</svg>`;
+  const sbox = document.getElementById("scaleChartBox");
+  sbox.innerHTML = ssvg;
+  sbox.querySelectorAll(".sc-pt").forEach(el => {
+    const r = sAll[+el.dataset.idx];
+    el.addEventListener("mousemove", ev => showTip(ev, `
+      <div class="tt-title">${r.gpuFull} (${r.sm})</div>
+      <div>${r.sms} SMs · ${r.vram}GB VRAM</div>
+      <div>${r.op}: <span class="tt-mono">${fmtFull(r.v7, r.unit)}</span></div>
+      <div>单 SM 效率: <span class="tt-mono">${fmtNum(r.v7 / r.sms, r.unit)}/SM</span></div>
+    `));
+    el.addEventListener("mouseleave", hideTip);
+  });
+}
+
+// Heatmap Matrix
+function renderHeatmap() {
+  const gpus = DATA.gpus.filter(g => state.arch === "ALL" || g.sm === state.arch);
+  const ops = [...new Set(DATA.rows.map(r => r.op))];
+  const lookup = {};
+  DATA.rows.forEach(r => { lookup[r.gpu + "|" + r.op] = r; });
+
+  const cellBg = (x) => {
+    if (x < 1.0) return "rgba(245,158,11,0.16)";
+    if (x < 2.0) return "rgba(16,185,129,0.18)";
+    if (x < 8.0) return "rgba(16,185,129,0.34)";
+    if (x < 25.0) return "rgba(34,211,238,0.32)";
+    if (x < 100.0) return "rgba(56,189,248,0.44)";
+    return "rgba(129,140,248,0.52)";
+  };
+
+  let html = `<table class="hm"><thead><tr><th>操作算子 (26 Ops)</th>`;
+  gpus.forEach(g => { html += `<th>${g.short.replace("RTX ", "")}<br><span style="font-size:9.5px;color:var(--dim)">${g.sm}·${g.sms}SM</span></th>`; });
+  html += `</tr></thead><tbody>`;
+  ops.forEach(op => {
+    html += `<tr><td>${op}</td>`;
+    gpus.forEach(g => {
+      const r = lookup[g.short + "|" + op];
+      if (!r) { html += `<td>-</td>`; return; }
+      const txt = state.hmMode === "x" ? `${r.x.toFixed(1)}×` : fmtNum(r.v7, r.unit);
+      html += `<td class="hm-cell" style="background:${cellBg(r.x)};color:#f8fafc" data-k="${g.short}|${op}">${txt}</td>`;
+    });
+    html += `</tr>`;
+  });
+  html += `</tbody></table>`;
+  const box = document.getElementById("heatmapBox");
+  box.innerHTML = html;
+  box.querySelectorAll(".hm-cell").forEach(el => {
+    const r = lookup[el.dataset.k];
+    el.addEventListener("mousemove", ev => showTip(ev, `
+      <div class="tt-title">${r.gpuFull} · ${r.op}</div>
+      <div>v7.0 实测: <span class="tt-mono">${fmtFull(r.v7, r.unit)}</span></div>
+      <div>基线 (${r.baseSrc}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>
+      <div>加速比: <b style="color:#34d399">${r.x.toFixed(2)}×</b> · 延迟 ${r.ms.toFixed(2)} ms · CV ${r.cv.toFixed(3)}%</div>
+    `));
+    el.addEventListener("mouseleave", hideTip);
+    el.addEventListener("click", () => {
+      state.fam = r.fam; state.op = r.op;
+      document.querySelectorAll("#famPills .pill").forEach(p => p.classList.toggle("active", p.dataset.fam === r.fam));
+      populateOps(); renderCharts();
+      document.getElementById("barChartBox").scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+}
+
+// Data Table
+function getFilteredRows() {
+  const fam = document.getElementById("tblFamFilter").value;
+  const gpu = document.getElementById("tblGpuFilter").value;
+  const q = document.getElementById("tblSearch").value.trim().toLowerCase();
+  return DATA.rows.filter(r => {
+    if (state.arch !== "ALL" && r.sm !== state.arch) return false;
+    if (fam !== "ALL" && r.fam !== fam) return false;
+    if (gpu !== "ALL" && r.gpu !== gpu) return false;
+    if (q && !(r.gpuFull.toLowerCase().includes(q) || r.op.toLowerCase().includes(q) || r.fam.toLowerCase().includes(q) || r.baseSrc.toLowerCase().includes(q) || r.sm.includes(q))) return false;
+    return true;
+  }).sort((a, b) => {
+    const va = a[state.sortCol], vb = b[state.sortCol];
+    if (typeof va === "number") return (va - vb) * state.sortDir;
+    return String(va).localeCompare(String(vb)) * state.sortDir;
+  });
+}
+
+function renderTable() {
+  const rows = getFilteredRows();
+  document.getElementById("tableCountDesc").textContent = `当前显示 ${rows.length} / ${DATA.rows.length} 条实测记录`;
+  document.getElementById("tableBody").innerHTML = rows.map(r => {
+    const cls = r.sm === "sm_89" ? "sm-89" : (r.sm === "sm_100" ? "sm-100" : "sm-120");
+    const spCls = r.x >= 20 ? "mega" : (r.x < 1 ? "warn" : "");
+    return `<tr>
+      <td><strong>${r.gpu}</strong></td>
+      <td><span class="sm-tag ${cls}">${r.sm}</span></td>
+      <td class="num">${r.sms}</td>
+      <td><span class="fam-tag">${r.fam}</span></td>
+      <td>${r.op}</td>
+      <td style="color:var(--muted);font-size:11.5px;">${r.baseSrc}</td>
+      <td class="num" style="color:var(--muted)">${fmtFull(r.base, r.unit)}</td>
+      <td class="num"><strong>${fmtFull(r.v7, r.unit)}</strong></td>
+      <td class="num"><span class="spd-pill ${spCls}">${r.x.toFixed(2)}×</span></td>
+      <td class="num">${r.ms.toFixed(2)}</td>
+      <td class="num">${r.cv.toFixed(3)}%</td>
+    </tr>`;
+  }).join("");
+}
+
+function downloadCsv(rows, filename) {
+  const cols = ["gpuFull","sm","sms","vram","fam","op","unit","baseSrc","base","v7","x","ms","cv"];
+  const hdr = ["gpu_name","sm_arch","sm_count","vram_gib","algorithm_family","operation","unit","baseline_source","baseline_throughput","v7_throughput","speedup_x","mean_ms","cv_pct"];
+  const esc = v => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = [hdr.join(","), ...rows.map(r => cols.map(c => esc(r[c])).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// Init
+document.getElementById("tblGpuFilter").innerHTML += DATA.gpus.map(g => `<option value="${g.short}">${g.short} (${g.sm})</option>`).join("");
+document.querySelectorAll("#archFilterPills .pill").forEach(btn => {
+  btn.onclick = () => {
+    state.arch = btn.dataset.arch;
+    state.selectedGpu = null;
+    document.getElementById("tblGpuFilter").value = "ALL";
+    document.querySelectorAll("#archFilterPills .pill").forEach(p => p.classList.toggle("active", p === btn));
+    renderGpuCards(); renderCharts(); renderHeatmap(); renderTable();
+  };
+});
+document.querySelectorAll("#famPills .pill").forEach(btn => {
+  btn.onclick = () => {
+    state.fam = btn.dataset.fam;
+    document.querySelectorAll("#famPills .pill").forEach(p => p.classList.toggle("active", p === btn));
+    populateOps(); renderCharts();
+  };
+});
+document.getElementById("opSelect").onchange = e => { state.op = e.target.value; renderCharts(); };
+document.getElementById("btnPerSm").onclick = function() {
+  state.perSm = !state.perSm; this.classList.toggle("active", state.perSm); renderCharts();
+};
+document.getElementById("hmModeX").onclick = function() {
+  state.hmMode = "x"; this.classList.add("active"); document.getElementById("hmModeVal").classList.remove("active"); renderHeatmap();
+};
+document.getElementById("hmModeVal").onclick = function() {
+  state.hmMode = "val"; this.classList.add("active"); document.getElementById("hmModeX").classList.remove("active"); renderHeatmap();
+};
+["tblFamFilter", "tblGpuFilter"].forEach(id => document.getElementById(id).onchange = renderTable);
+document.getElementById("tblSearch").oninput = renderTable;
+document.querySelectorAll("#dataTable th[data-col]").forEach(th => {
+  th.onclick = () => {
+    const c = th.dataset.col;
+    if (state.sortCol === c) state.sortDir *= -1; else { state.sortCol = c; state.sortDir = -1; }
+    renderTable();
+  };
+});
+document.getElementById("btnExportAll").onclick = () => downloadCsv(DATA.rows, "guomi_v7_gpu_matrix.csv");
+document.getElementById("btnExportFiltered").onclick = () => downloadCsv(getFilteredRows(), "guomi_v7_gpu_matrix_filtered.csv");
+
+renderKPIs();
+populateOps();
+renderGpuCards();
+renderCharts();
+renderHeatmap();
+renderTable();
+</script>
+</body>
+</html>

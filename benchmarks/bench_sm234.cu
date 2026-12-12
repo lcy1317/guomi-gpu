@@ -18,10 +18,10 @@ int main() {
         return 1;
     }
 
-    printf("\n=== SM3 CUDA Benchmarks on RTX 5060 Ti (Baseline firefrogliu: 350.27 Gbps) ===\n");
+    printf("\n=== SM3 CUDA Benchmarks on %s ===\n", dev.name.c_str());
     guomi::sm3::run_sm3_benchmark(20);
 
-    printf("\n=== SM4 CUDA Benchmarks on RTX 5060 Ti (Baselines: BESTICSP 54.87 Gbps, caixianzhang 934.89 Gbps) ===\n");
+    printf("\n=== SM4 CUDA Benchmarks on %s ===\n", dev.name.c_str());
     guomi::sm4::run_sm4_benchmark(20);
 
     guomi::sm2::run_sm2_benchmark(15);
