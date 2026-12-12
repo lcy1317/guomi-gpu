@@ -128,6 +128,12 @@ $$\text{UB}(A) = \min\!\left(\frac{R_{\text{compute}}}{C_{\min}(A)},\;\frac{\tex
 
 > **实测亮点**：在 **RTX 5090 (`sm_120`, 170 SMs)** 上，`guomi-gpu` v7.0 达成 **SM3 `12,022.8 Gbps`（12.02 Tbps，13.0× firefrogliu）**、**SM4 `5,915.9 Gbps`（5.92 Tbps，1.40× caixianzhang）**、**SM2 Sign `765.34M op/s`（30.6× gECC）**、**SM9 Pairing `4.05M op/s`（25.3× GAPS）** 与 **SM9-IBS KeyGen `532.14M op/s`（261.1× GAPS）**；在数据中心 **NVIDIA B200 (`sm_100`, 148 SMs, 183 GiB HBM3e)** 上实现原生零改动编译运行并通过全部 25/25 项 GM/T 标准校验，达成 **SM3 `7,901.9 Gbps`**、**SM4 `4,620.0 Gbps`**、**SM2 Sign `564.10M op/s`（33.0× gECC）** 与 **SM9 Pairing `2.32M op/s`（14.5× GAPS）**。
 
+#### 前端全域对比看板预览（[`docs/index.html`](docs/index.html)）
+
+![guomi-gpu v7.0 11-GPU 全域对比看板总览与交互图表](docs/preview_dashboard.png)
+
+![guomi-gpu v7.0 11-GPU × 26 算子加速比热力矩阵与可检索明细表](docs/preview_heatmap_table.png)
+
 ---
 
 ## 4. v7.0 核心微架构冲顶与 Blackwell `sm_120` 证伪记录
