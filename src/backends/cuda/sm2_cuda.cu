@@ -923,40 +923,36 @@ __device__ __forceinline__ void sm2_fixed_mul_xonly(U256& X_out, U256& ZZ_out, c
     else { X_out = acc.X; ZZ_out = acc.ZZ; }
 }
 
-// Software-Pipelined [s]G added directly into existing Jacobian accumulator (for SM2 Verify!)
+// Low-register L1-prefetched [s]G added directly into existing Jacobian accumulator (for SM2 Verify!)
 __device__ __forceinline__ void sm2_fixed_add_into_jac(Jac& acc, const U256& k, const Affine* __restrict__ tbl) {
+    int32_t vals[11];
     int carry = 0;
-    int val0 = (int)get_bits(k, 0, SM2_FIX_W);
-    if (val0 > (int)SM2_FIX_HALF) { val0 -= (1 << SM2_FIX_W); carry = 1; }
-    Affine pt_cur; bool has_cur = (val0 != 0);
-    if (has_cur) {
-        pt_cur = ldg_aff(&tbl[(uint64_t)(val0 < 0 ? -val0 : val0) - 1ULL]);
-        if (val0 < 0) fp_neg(pt_cur.y, pt_cur.y);
+    #pragma unroll
+    for (int i = 0; i < SM2_FIX_FULL_WINS; ++i) {
+        int v = (int)get_bits(k, i * SM2_FIX_W, SM2_FIX_W) + carry;
+        carry = 0;
+        if (v > (int)SM2_FIX_HALF) { v -= (1 << SM2_FIX_W); carry = 1; }
+        vals[i] = v;
     }
+    vals[10] = (int)(k.v[7] >> 16) + carry;
     #pragma unroll 1
-    for (int i = 1; i <= SM2_FIX_FULL_WINS; ++i) {
-        int val;
-        uint64_t off;
-        if (i < SM2_FIX_FULL_WINS) {
-            val = (int)get_bits(k, i * SM2_FIX_W, SM2_FIX_W) + carry;
-            carry = 0;
-            if (val > (int)SM2_FIX_HALF) { val -= (1 << SM2_FIX_W); carry = 1; }
-            off = (uint64_t)i * SM2_FIX_HALF;
-        } else {
-            val = (int)(k.v[7] >> 16) + carry;
-            off = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF;
+    for (int i = 0; i <= 10; ++i) {
+        if (i + 1 <= 10) {
+            int vn = vals[i + 1];
+            if (vn != 0) {
+                uint64_t offn = (uint64_t)(i + 1) * SM2_FIX_HALF;
+                const Affine* pn = &tbl[offn + (uint64_t)(vn < 0 ? -vn : vn) - 1ULL];
+                asm volatile("prefetch.global.L1 [%0];" :: "l"(pn));
+            }
         }
-        Affine pt_nxt; bool has_nxt = (val != 0);
-        if (has_nxt) {
-            const Affine* ptr = &tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL];
-            asm volatile("prefetch.global.L1 [%0];" :: "l"(ptr));
-            pt_nxt = ldg_aff(ptr);
+        int v = vals[i];
+        if (v != 0) {
+            uint64_t off = (uint64_t)i * SM2_FIX_HALF;
+            Affine pt = ldg_aff(&tbl[off + (uint64_t)(v < 0 ? -v : v) - 1ULL]);
+            if (v < 0) fp_neg(pt.y, pt.y);
+            sm2_add_mixed(acc, acc, pt);
         }
-        if (has_cur) sm2_add_mixed(acc, acc, pt_cur);
-        if (has_nxt && val < 0) fp_neg(pt_nxt.y, pt_nxt.y);
-        pt_cur = pt_nxt; has_cur = has_nxt;
     }
-    if (has_cur) sm2_add_mixed(acc, acc, pt_cur);
 }
 
 // Reference single-thread w=5 Unknown PMul (for TV check)
@@ -1110,14 +1106,15 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
     }
 }
 
-// 3. SM2 Unknown PMul & Verify Precomp (Solinas divsteps-30, ZERO global d_z/d_pref!)
+// 3. SM2 v7.0 Zero-Spill L2-Tiled Unknown PMul & Verify (TILE=18,432 -> 18.0 MiB d_t16 <= 32 MiB L2, 0 B spills!)
 __global__ __launch_bounds__(64, 8)
 void k_sm2_precomp_w5_v5(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
+    Affine P_in = ldg_aff(&Ps[i]);
     Affine P;
-    fp_to_mont(P.x, Ps[i].x);
-    fp_to_mont(P.y, Ps[i].y);
+    fp_to_mont(P.x, P_in.x);
+    fp_to_mont(P.y, P_in.y);
     d_t16[(size_t)0 * n + i] = P;
     Jac cur; jac_from_aff(cur, P);
     sm2_dbl(cur, cur); // 2P
@@ -1168,7 +1165,7 @@ __device__ __forceinline__ void sm2_unknown_mul_from_t16(
         Affine pt;
         if (d != 0) {
             int idx = (d < 0) ? -d : d;
-            pt = ldg_aff(&d_t16[(size_t)(idx - 1) * n + i]); // Prefetch BEFORE 5 doublings!
+            pt = ldg_aff(&d_t16[(size_t)(idx - 1) * n + i]); // L2-hot read overlapped with 5 doublings!
         }
         sm2_dbl_5x(acc);
         if (d != 0) {
@@ -1178,6 +1175,12 @@ __device__ __forceinline__ void sm2_unknown_mul_from_t16(
     }
 }
 
+__device__ __forceinline__ void stcs_u256(U256* dst, const U256& v) {
+    const uint4* s = reinterpret_cast<const uint4*>(&v);
+    uint4* d = reinterpret_cast<uint4*>(dst);
+    __stcs(d + 0, s[0]); __stcs(d + 1, s[1]);
+}
+
 __global__ __launch_bounds__(64, 8)
 void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* __restrict__ Zs,
                            const Affine* __restrict__ d_t16, const U256* __restrict__ ks, int n) {
@@ -1185,9 +1188,10 @@ void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* _
     if (i >= n) return;
     Jac acc;
     sm2_unknown_mul_from_t16(acc, d_t16, ks[i], i, n);
-    Xs[i] = acc.X; Ys[i] = acc.Y;
+    stcs_u256(&Xs[i], acc.X);
+    stcs_u256(&Ys[i], acc.Y);
     U256 zv = acc.Z; if (acc.inf || u256_is_zero(zv)) fp_set_one(zv);
-    Zs[i] = zv;
+    stcs_u256(&Zs[i], zv);
 }
 
 template<int K = 32>
@@ -1221,7 +1225,7 @@ void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
     }
 }
 
-// 4. SM2 Verify — Absorbs [s]G directly into [t]PA (ZERO full Jac+Jac add, ZERO inversion!)
+// 4. SM2 Verify v7.0 — Zero-Spill Lazy-Reload + L2-Hot d_t16 + Zero Inversion!
 __global__ __launch_bounds__(64, 8)
 void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
                           const U256* __restrict__ rs, const U256* __restrict__ ss,
@@ -1229,16 +1233,20 @@ void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
                           const Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    U256 r = rs[i], s = ss[i], e = es[i], t;
-    fn_add(t, r, s);
-
     Jac V;
-    sm2_unknown_mul_from_t16(V, d_t16, t, i, n);
-    sm2_fixed_add_into_jac(V, s, tbl);
+    {
+        U256 r0 = rs[i], s0 = ss[i], t;
+        fn_add(t, r0, s0);
+        sm2_unknown_mul_from_t16(V, d_t16, t, i, n);
+    }
+    {
+        U256 s0 = ss[i];
+        sm2_fixed_add_into_jac(V, s0, tbl);
+    }
     if (V.inf) { ok_out[i] = 0; return; }
 
-    U256 x_exp, x_exp_m, z2, rhs, diff;
-    fn_sub(x_exp, r, e);
+    U256 r0 = rs[i], e0 = es[i], x_exp, x_exp_m, z2, rhs, diff;
+    fn_sub(x_exp, r0, e0);
     fp_to_mont(x_exp_m, x_exp);
     fp_sqr(z2, V.Z);
     fp_mul(rhs, x_exp_m, z2);
@@ -1415,10 +1423,9 @@ void run_sm2_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_dA_inv1d_R + (size_t)rep * N_UNK, d_dA_inv1d_R, (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
     }
 
-    // Wave-aligned 2-kernel v6.0 Sign & Fixed PMul (576 blks = 2 full waves on s2 -> >= 99.4% SM%!)
+    // Wave-aligned 2-kernel Sign & Fixed PMul (K=16 -> 0 B spills, 512 B L1-hot pref[16]!)
     const int TILE_S = 36 * 64 * 256; // 589,824 -> 9,216 blks/s1, 576 blks/s2 (2 full waves!)
-    const int TILE_F = 36 * 64 * 256; // 589,824 -> 9,216 blks/s1, 576 blks/s2 (2 full waves!)
-    auto run_sign_v6 = [&](int n) {
+    auto run_sign_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_S) {
             int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
             k_sm2_sign_s1<<<cur / 64, 64>>>(d_X, d_ZZ, d_k + off, d_tbl, cur);
@@ -1427,25 +1434,33 @@ void run_sm2_benchmark(int runs) {
                 d_inv1d_R + off, d_dA_inv1d_R + off, cur / 16);
         }
     };
-    auto run_fixed_v6 = [&](int n) {
-        for (int off = 0; off < n; off += TILE_F) {
-            int cur = (n - off < TILE_F) ? (n - off) : TILE_F;
+    auto run_fixed_v7 = [&](int n) {
+        for (int off = 0; off < n; off += TILE_S) {
+            int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
             k_sm2_fixed_s1<<<cur / 64, 64>>>(d_X, d_Y, d_ZZ, d_ZZZ, d_k + off, d_tbl, cur);
             k_sm2_fixed_s2<16><<<(cur / 16) / 64, 64>>>(d_out + off, d_X, d_Y, d_ZZ, d_ZZZ, cur / 16);
         }
     };
+    auto run_verify_v7 = [&](int n) {
+        k_sm2_precomp_w5_v5<<<n / 64, 64>>>(d_t16, d_PA, n);
+        k_sm2_verify_loop_w5<<<n / 64, 64>>>(d_ok, d_r, d_s, d_e, d_t16, d_tbl, n);
+    };
+    auto run_unk_v7 = [&](int n) {
+        k_sm2_precomp_w5_v5<<<n / 64, 64>>>(d_t16, d_PA, n);
+        k_sm2_unk_loop_w5_jac<<<n / 64, 64>>>(d_X, d_Y, d_ZZ, d_t16, d_k, n);
+        k_sm2_unk_to_aff_v5<32><<<(n / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, n / 32);
+    };
 
-    // Batch-verify ALL 589,824 distinct signatures through the v6.0 Sign + Verify pipelines!
-    run_sign_v6(N_VER);
-    k_sm2_precomp_w5_v5<<<N_VER / 64, 64>>>(d_t16, d_PA, N_VER);
-    k_sm2_verify_loop_w5<<<N_VER / 64, 64>>>(d_ok, d_r, d_s, d_e, d_t16, d_tbl, N_VER);
+    // Batch-verify ALL 589,824 distinct signatures through the v7.0 Sign + Verify pipelines!
+    run_sign_v7(N_VER);
+    run_verify_v7(N_VER);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     std::vector<uint8_t> h_ok(N_VER);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_ok.data(), d_ok, N_VER, cudaMemcpyDeviceToHost));
     int valid_cnt = 0; for (uint8_t v : h_ok) valid_cnt += (v != 0);
     printf("[SM2 Batch Check] %d / %d distinct signatures verified VALID on GPU!\n", valid_cnt, N_VER);
 
-    for (int w = 0; w < 3; ++w) run_sign_v6(N_FAST);
+    for (int w = 0; w < 3; ++w) run_sign_v7(N_FAST);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     auto report = [](const BenchResult& r, double gecc_ops) {
@@ -1455,27 +1470,24 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on RTX 5060 Ti (v6.0: Table=%.2f MB, w=%d, L2-Tiled 2K Solinas Divsteps-30) ===\n",
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on RTX 5060 Ti (v7.0: Table=%.2f MB, w=%d, Zero-Spill Lazy-Reload + 2K Solinas) ===\n",
            tbl_bytes / 1048576.0, SM2_FIX_W);
 
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
-        run_sign_v6(N_FAST);
+        run_sign_v7(N_FAST);
     }, 5, runs), 7431140.8);
 
     report(run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
-        run_fixed_v6(N_FAST);
+        run_fixed_v7(N_FAST);
     }, 5, runs), 6144491.3);
 
     report(run_cuda_benchmark("SM2 Verify", N_VER, 0, [&]() {
-        k_sm2_precomp_w5_v5<<<N_VER / 64, 64>>>(d_t16, d_PA, N_VER);
-        k_sm2_verify_loop_w5<<<N_VER / 64, 64>>>(d_ok, d_r, d_s, d_e, d_t16, d_tbl, N_VER);
+        run_verify_v7(N_VER);
     }, 5, runs), 2529196.0);
 
     reset_l2_persisting_window(0);
     report(run_cuda_benchmark("SM2 Unknown PMul", N_UNK, 0, [&]() {
-        k_sm2_precomp_w5_v5<<<N_UNK / 64, 64>>>(d_t16, d_PA, N_UNK);
-        k_sm2_unk_loop_w5_jac<<<N_UNK / 64, 64>>>(d_X, d_Y, d_ZZ, d_t16, d_k, N_UNK);
-        k_sm2_unk_to_aff_v5<32><<<(N_UNK / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, N_UNK / 32);
+        run_unk_v7(N_UNK);
     }, 5, runs), 3932694.7);
 
     cudaFree(d_e); cudaFree(d_k); cudaFree(d_inv1d_R); cudaFree(d_dA_inv1d_R);

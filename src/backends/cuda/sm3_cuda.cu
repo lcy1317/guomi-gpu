@@ -16,15 +16,15 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
     return __byte_perm(x, 0u, 0x0123u);
 }
 
-// Blackwell sm_120 1-for-1 FMA-pipe integer addition:
-// Runs on the 32-wide FMA/IMAD pipe (1 cyc/warp) in the odd cycles between 16-wide ALU instructions!
+// Blackwell sm_120 1-for-1 FMA-pipe integer addition (non-volatile so ptxas dual-issues freely!):
+// Offloads TT1/TT2 adds onto the FMA pipe while SS1 uses 1x 3-input IADD3 to halve critical-path latency!
 __device__ __forceinline__ uint32_t fma_add(uint32_t a, uint32_t b) {
     uint32_t r;
-    asm volatile("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
+    asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
     return r;
 }
 
-// Fully-in-register 16-word rolling message schedule SM3 compression (Dual-Pipe ALU + FMA!)
+// Fully-in-register 16-word rolling message schedule SM3 compression (v7.0: IADD3-SS1 + Dual-Pipe FMA-TT!)
 __device__ __forceinline__ void sm3_compress_reg(
     uint32_t& V0, uint32_t& V1, uint32_t& V2, uint32_t& V3,
     uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
@@ -44,7 +44,7 @@ __device__ __forceinline__ void sm3_compress_reg(
     #define SM3_ROUND_0_15(j, a, b, c, d, e, f, g, h, Tconst) do { \
         uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
         uint32_t _a12 = rotl32((a), 12); \
-        uint32_t _ss1 = rotl32(fma_add(fma_add(_a12, (e)), (Tconst)), 7); \
+        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
         uint32_t _tt1 = fma_add(fma_add((a) ^ (b) ^ (c), (d)), fma_add(_ss2, _w1)); \
         uint32_t _tt2 = fma_add(fma_add((e) ^ (f) ^ (g), (h)), fma_add(_ss1, W[(j) & 15])); \
@@ -55,7 +55,7 @@ __device__ __forceinline__ void sm3_compress_reg(
     #define SM3_ROUND_16_63(j, a, b, c, d, e, f, g, h, Tconst) do { \
         uint32_t _w1 = W[(j) & 15] ^ W[((j) + 4) & 15]; \
         uint32_t _a12 = rotl32((a), 12); \
-        uint32_t _ss1 = rotl32(fma_add(fma_add(_a12, (e)), (Tconst)), 7); \
+        uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
         uint32_t _tt1 = fma_add(fma_add(((a) & (b)) | (((a) | (b)) & (c)), (d)), fma_add(_ss2, _w1)); \
         uint32_t _tt2 = fma_add(fma_add(((e) & (f)) | (~(e) & (g)), (h)), fma_add(_ss1, W[(j) & 15])); \

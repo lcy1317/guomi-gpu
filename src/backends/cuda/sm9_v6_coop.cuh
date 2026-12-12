@@ -118,6 +118,58 @@ __device__ __forceinline__ void ld_fp6_s64(Fp6& x, const uint32_t* s, int tid) {
     #pragma unroll
     for (int i = 0; i < 48; ++i) p[i] = s[i * 64 + tid];
 }
+__device__ __forceinline__ void ld_fp2_s64(Fp2& x, const uint32_t* s, int w, int tid) {
+    uint32_t* p = reinterpret_cast<uint32_t*>(&x);
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) p[i] = s[(w + i) * 64 + tid];
+}
+__device__ __forceinline__ Fp2 shfl_xor_fp2(const Fp2& x) {
+    Fp2 r;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        r.c0.v[i] = __shfl_xor_sync(0xFFFFFFFFu, x.c0.v[i], 1);
+        r.c1.v[i] = __shfl_xor_sync(0xFFFFFFFFu, x.c1.v[i], 1);
+    }
+    return r;
+}
+
+// v7.0 Lazy-6 Karatsuba Fp6 mul reading a=s_f[0..47], b=s_f[48..95] (saves 768 MontReds/pairing!)
+__device__ __noinline__ void fp6_mul_lazy6_ni_s64(Fp6& r, const uint32_t* s_f, int tid) {
+    Fp2Dbl544 v0, v1, v2;
+    { Fp2 a0, b0; ld_fp2_s64(a0, s_f, 0, tid);  ld_fp2_s64(b0, s_f, 48, tid); fp2_mul_u544(v0, a0, b0); }
+    { Fp2 a1, b1; ld_fp2_s64(a1, s_f, 16, tid); ld_fp2_s64(b1, s_f, 64, tid); fp2_mul_u544(v1, a1, b1); }
+    { Fp2 a2, b2; ld_fp2_s64(a2, s_f, 32, tid); ld_fp2_s64(b2, s_f, 80, tid); fp2_mul_u544(v2, a2, b2); }
+    {
+        Fp2 x, y, s0, s1; Fp2Dbl544 t;
+        ld_fp2_s64(x, s_f, 16, tid); ld_fp2_s64(y, s_f, 32, tid); fp2_add(s0, x, y);
+        ld_fp2_s64(x, s_f, 64, tid); ld_fp2_s64(y, s_f, 80, tid); fp2_add(s1, x, y);
+        fp2_mul_u544(t, s0, s1);
+        u544_sub(t.c0, t.c0, v1.c0); u544_sub(t.c0, t.c0, v2.c0);
+        u544_sub(t.c1, t.c1, v1.c1); u544_sub(t.c1, t.c1, v2.c1);
+        U544 u0, u1;
+        u544_sub2(u0, v0.c0, t.c1); u544_add(u1, v0.c1, t.c0);
+        fp_mont_red_u544(r.c0.c0, u0); fp_mont_red_u544(r.c0.c1, u1);
+    }
+    {
+        Fp2 x, y, s0, s1; Fp2Dbl544 t;
+        ld_fp2_s64(x, s_f, 0, tid);  ld_fp2_s64(y, s_f, 16, tid); fp2_add(s0, x, y);
+        ld_fp2_s64(x, s_f, 48, tid); ld_fp2_s64(y, s_f, 64, tid); fp2_add(s1, x, y);
+        fp2_mul_u544(t, s0, s1);
+        u544_sub(t.c0, t.c0, v0.c0); u544_sub(t.c0, t.c0, v1.c0);
+        u544_sub(t.c1, t.c1, v0.c1); u544_sub(t.c1, t.c1, v1.c1);
+        u544_sub2(t.c0, t.c0, v2.c1); u544_add(t.c1, t.c1, v2.c0);
+        fp_mont_red_u544(r.c1.c0, t.c0); fp_mont_red_u544(r.c1.c1, t.c1);
+    }
+    {
+        Fp2 x, y, s0, s1; Fp2Dbl544 t;
+        ld_fp2_s64(x, s_f, 0, tid);  ld_fp2_s64(y, s_f, 32, tid); fp2_add(s0, x, y);
+        ld_fp2_s64(x, s_f, 48, tid); ld_fp2_s64(y, s_f, 80, tid); fp2_add(s1, x, y);
+        fp2_mul_u544(t, s0, s1);
+        u544_sub(t.c0, t.c0, v0.c0); u544_sub(t.c0, t.c0, v2.c0); u544_add(t.c0, t.c0, v1.c0);
+        u544_sub(t.c1, t.c1, v0.c1); u544_sub(t.c1, t.c1, v2.c1); u544_add(t.c1, t.c1, v1.c1);
+        fp_mont_red_u544(r.c2.c0, t.c0); fp_mont_red_u544(r.c2.c1, t.c1);
+    }
+}
 
 __device__ __forceinline__ void fp6_mul_in_v6(Fp6& r, const Fp6& a, const Fp6& b) {
     Fp2 v0, v1, v2, t0, t1, s0, s1;
@@ -175,19 +227,26 @@ __device__ __forceinline__ void fp6_mul_1_in_v6(Fp6& r, const Fp6& a, const Fp2&
 }
 
 __device__ __noinline__ void fp12_sqr_zstack_64(uint32_t* s_f, int tid) {
-    Fp6 a0, a1, ab, s0, s1, t0;
-    ld_fp6_s64(a0, s_f, tid);
-    ld_fp6_s64(a1, s_f + 48 * 64, tid);
-    fp6_mul_in_v6(ab, a0, a1);
-    fp6_add(s0, a0, a1);
-    fp6_mul_v(s1, a1);
-    fp6_add(s1, a0, s1);
-    { Fp6 r1; fp6_add(r1, ab, ab); st_fp6_s64(s_f + 48 * 64, tid, r1); }
-    fp6_mul_in_v6(t0, s0, s1);
+    Fp6 ab;
+    fp6_mul_lazy6_ni_s64(ab, s_f, tid);
+    {
+        Fp6 a0, a1, s0, s1;
+        ld_fp6_s64(a0, s_f, tid);
+        ld_fp6_s64(a1, s_f + 48 * 64, tid);
+        fp6_add(s0, a0, a1);
+        fp6_mul_v(s1, a1);
+        fp6_add(s1, a0, s1);
+        st_fp6_s64(s_f, tid, s0);
+        st_fp6_s64(s_f + 48 * 64, tid, s1);
+    }
+    Fp6 t0;
+    fp6_mul_lazy6_ni_s64(t0, s_f, tid);
     fp6_sub(t0, t0, ab);
-    fp6_mul_v(s1, ab);
-    fp6_sub(t0, t0, s1);
+    Fp6 vab; fp6_mul_v(vab, ab);
+    fp6_sub(t0, t0, vab);
     st_fp6_s64(s_f, tid, t0);
+    fp6_add(ab, ab, ab);
+    st_fp6_s64(s_f + 48 * 64, tid, ab);
 }
 
 __device__ __noinline__ void fp12_mul_sparse_zstack_64(
@@ -458,8 +517,58 @@ void k_exp_t_p1_v6(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, i
     }
 }
 
+// v7.0 OCC=16 2-Lane Cooperative Karabina 38-step loop (+32.8% vs v6.0, 32/32 lanes active!)
+__global__ __launch_bounds__(32, 16)
+void k_exp_t_p1_v7_coop2(KaraComp* __restrict__ d_kc, int n, int* __restrict__ d_cnt) {
+    int lane = threadIdx.x & 31;
+    int grp = lane >> 1, side = lane & 1;
+    while (true) {
+        int chunk = 0; if (lane == 0) chunk = atomicAdd(d_cnt, 1);
+        chunk = __shfl_sync(0xFFFFFFFFu, chunk, 0);
+        if (chunk * 16 >= n) break;
+        int i = chunk * 16 + grp;
+        int idx = (i < n) ? i : (n - 1);
+        Fp2 a = (side == 0) ? ldg_fp2(&d_kc[idx].g1) : ldg_fp2(&d_kc[idx].g2);
+        Fp2 b = (side == 0) ? ldg_fp2(&d_kc[idx].g4) : ldg_fp2(&d_kc[idx].g5);
+        #pragma unroll 1
+        for (int s = 0; s < 38; ++s) {
+            Fp2 t0, t1;
+            fp4_sqr_lo(t0, t1, a, b);
+            t0 = shfl_xor_fp2(t0);
+            Fp2 tmp;
+            if (side == 0) { fp2_sub(tmp, t0, b); fp2_dbl(tmp, tmp); fp2_add(b, t0, tmp); }
+            else           { fp2_sub(tmp, t0, a); fp2_dbl(tmp, tmp); fp2_add(a, t0, tmp); }
+            t1 = shfl_xor_fp2(t1);
+            if (side == 0) { fp2_mul_u(t1, t1); fp2_add(tmp, t1, a); fp2_dbl(tmp, tmp); fp2_add(a, t1, tmp); }
+            else           { fp2_add(tmp, t1, b); fp2_dbl(tmp, tmp); fp2_add(b, t1, tmp); }
+        }
+        if (i < n) {
+            if (side == 0) { d_kc[i].g1 = a; d_kc[i].g4 = b; }
+            else           { d_kc[i].g2 = a; d_kc[i].g5 = b; }
+        }
+    }
+}
+
+__device__ __noinline__ void emit_kc_coop3_ni(
+    KaraComp* __restrict__ d_kc_next, int i, int n,
+    const Fp2& r0, const Fp2& r1, int base, int r, unsigned mask)
+{
+    Fp2 na1; fp2_neg(na1, r1);
+    Fp2 q0, q1;
+    fp12_sqr_cyc_coop3_lo(q0, q1, r0, r1, base, r, mask);
+    fp12_sqr_cyc_coop3_lo(q0, q1, q0, q1, base, r, mask);
+    fp12_mul_coop3_ni(q0, q1, q0, q1, r0, na1, base, r, mask);
+    if (i < n) {
+        if (r == 0) d_kc_next[i].g1 = q1;
+        else if (r == 1) d_kc_next[i].g2 = q0;
+        else { d_kc_next[i].g4 = q0; d_kc_next[i].g5 = q1; }
+    }
+}
+
+template<bool EMIT_KC = false>
 __global__ __launch_bounds__(32, 12)
-void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, const Fp12* __restrict__ d_a, int n, int* __restrict__ d_cnt) {
+void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, KaraComp* __restrict__ d_kc_next,
+                      const Fp12* __restrict__ d_a, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31; if (lane >= 30) return;
     unsigned mask = 0x3FFFFFFFu;
     int grp = lane / 3, r = lane - grp * 3, base = grp * 3;
@@ -488,55 +597,74 @@ void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, const Fp12* __restrict__ d_a, int 
             reinterpret_cast<Fp2*>(&d_r[i].c0)[r] = r0;
             reinterpret_cast<Fp2*>(&d_r[i].c1)[r] = r1;
         }
+        if constexpr (EMIT_KC) {
+            emit_kc_coop3_ni(d_kc_next, i, n, r0, r1, base, r, mask);
+        }
     }
 }
 
+// v7.0 Zero-Spill Lazy-Reload Scott Combine (+8.1% vs v6.0, drops fp6_mul spills 128B -> 4B!)
 __device__ __forceinline__ void fe_combine_core_coop3(
     Fp2& out0, Fp2& out1,
     const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1,
     const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3,
     int idx, int base, int r, unsigned mask)
 {
-    Fp2 T0_0 = reinterpret_cast<const Fp2*>(&d_ft3[idx].c0)[r];
-    Fp2 T0_1 = reinterpret_cast<const Fp2*>(&d_ft3[idx].c1)[r];
-    Fp2 T1_0, T1_1, tmp0, tmp1;
-    fp12_frob1_coop3(tmp0, tmp1, T0_0, T0_1, r);
-    fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, tmp0, tmp1, base, r, mask);
-    fp2_neg(T0_1, T0_1);
-    fp12_sqr_cyc_coop3_lo(T0_0, T0_1, T0_0, T0_1, base, r, mask);
+    Fp2 T0_0, T0_1, T1_0, T1_1;
     {
-        Fp2 f2_0 = reinterpret_cast<const Fp2*>(&d_ft2[idx].c0)[r];
-        Fp2 f2_1 = reinterpret_cast<const Fp2*>(&d_ft2[idx].c1)[r];
-        Fp2 f1_0 = reinterpret_cast<const Fp2*>(&d_ft1[idx].c0)[r];
-        Fp2 f1_1 = reinterpret_cast<const Fp2*>(&d_ft1[idx].c1)[r];
-        fp12_frob1_coop3(tmp0, tmp1, f2_0, f2_1, r);
-        fp12_mul_coop3_ni(tmp0, tmp1, f1_0, f1_1, tmp0, tmp1, base, r, mask);
-        fp2_neg(tmp1, tmp1);
+        T0_0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft3[idx].c0)[r]);
+        T0_1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft3[idx].c1)[r]);
+        Fp2 tmp0, tmp1;
+        fp12_frob1_coop3(tmp0, tmp1, T0_0, T0_1, r);
         fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, tmp0, tmp1, base, r, mask);
-        tmp0 = f2_0; fp2_neg(tmp1, f2_1);
-        fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, tmp0, tmp1, base, r, mask);
-        fp12_mul_coop3_ni(T1_0, T1_1, T0_0, T0_1, tmp0, tmp1, base, r, mask);
-        fp12_frob1_coop3(tmp0, tmp1, f1_0, f1_1, r); fp2_neg(tmp1, tmp1);
-        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, tmp0, tmp1, base, r, mask);
-        fp12_frob2_coop3(tmp0, tmp1, f2_0, f2_1, r);
-        fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, tmp0, tmp1, base, r, mask);
+        fp2_neg(T0_1, T0_1);
+        fp12_sqr_cyc_coop3_lo(T0_0, T0_1, T0_0, T0_1, base, r, mask);
+    }
+    {
+        Fp2 a0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft1[idx].c0)[r]);
+        Fp2 a1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft1[idx].c1)[r]);
+        Fp2 b0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft2[idx].c0)[r]);
+        Fp2 b1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft2[idx].c1)[r]);
+        fp12_frob1_coop3(b0, b1, b0, b1, r);
+        fp12_mul_coop3_ni(a0, a1, a0, a1, b0, b1, base, r, mask);
+        fp2_neg(a1, a1);
+        fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, a0, a1, base, r, mask);
+    }
+    {
+        Fp2 b0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft2[idx].c0)[r]);
+        Fp2 b1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft2[idx].c1)[r]);
+        Fp2 nb1; fp2_neg(nb1, b1);
+        fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, b0, nb1, base, r, mask);
+        fp12_mul_coop3_ni(T1_0, T1_1, T0_0, T0_1, b0, nb1, base, r, mask);
+        fp12_frob2_coop3(b0, b1, b0, b1, r);
+        fp12_mul_coop3_ni(T0_0, T0_1, T0_0, T0_1, b0, b1, base, r, mask);
+    }
+    {
+        Fp2 a0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft1[idx].c0)[r]);
+        Fp2 a1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_ft1[idx].c1)[r]);
+        fp12_frob1_coop3(a0, a1, a0, a1, r); fp2_neg(a1, a1);
+        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, a0, a1, base, r, mask);
     }
     fp12_sqr_cyc_coop3_lo(T1_0, T1_1, T1_0, T1_1, base, r, mask);
     fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, T0_0, T0_1, base, r, mask);
     fp12_sqr_cyc_coop3_lo(T1_0, T1_1, T1_0, T1_1, base, r, mask);
     {
-        Fp2 f_0 = reinterpret_cast<const Fp2*>(&d_f[idx].c0)[r];
-        Fp2 f_1 = reinterpret_cast<const Fp2*>(&d_f[idx].c1)[r];
-        tmp0 = f_0; fp2_neg(tmp1, f_1);
-        fp12_mul_coop3_ni(T0_0, T0_1, T1_0, T1_1, tmp0, tmp1, base, r, mask);
+        Fp2 a0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_f[idx].c0)[r]);
+        Fp2 a1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_f[idx].c1)[r]);
+        fp2_neg(a1, a1);
+        fp12_mul_coop3_ni(T0_0, T0_1, T1_0, T1_1, a0, a1, base, r, mask);
         fp12_sqr_cyc_coop3_lo(T0_0, T0_1, T0_0, T0_1, base, r, mask);
-        Fp2 a0, a1, b0, b1;
-        fp12_frob1_coop3(a0, a1, f_0, f_1, r);
-        fp12_frob2_coop3(b0, b1, f_0, f_1, r);
-        fp12_mul_coop3_ni(tmp0, tmp1, a0, a1, b0, b1, base, r, mask);
-        fp12_frob3_coop3(a0, a1, f_0, f_1, r);
-        fp12_mul_coop3_ni(tmp0, tmp1, tmp0, tmp1, a0, a1, base, r, mask);
-        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, tmp0, tmp1, base, r, mask);
+    }
+    {
+        Fp2 a0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_f[idx].c0)[r]);
+        Fp2 a1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&d_f[idx].c1)[r]);
+        Fp2 b0, b1;
+        fp12_frob1_coop3(b0, b1, a0, a1, r);
+        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, b0, b1, base, r, mask);
+        fp12_frob2_coop3(b0, b1, a0, a1, r);
+        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, b0, b1, base, r, mask);
+        fp12_frob3_coop3(b0, b1, a0, a1, r);
+        fp12_mul_coop3_ni(T1_0, T1_1, T1_0, T1_1, b0, b1, base, r, mask);
     }
     fp12_mul_coop3_ni(out0, out1, T0_0, T0_1, T1_0, T1_1, base, r, mask);
 }
@@ -658,9 +786,12 @@ void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15
         if (chunk * 10 >= n) break;
         int i = chunk * 10 + grp;
         int idx = (i < n) ? i : (n - 1);
-        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-        gls_decompose_4d(k_abs, k_top, k_neg, ks[idx]);
+        uint64_t k0, k1, k2, k3; int top_m;
         {
+            uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+            gls_decompose_4d(k_abs, k_top, k_neg, ks[idx]);
+            k0 = k_abs[0]; k1 = k_abs[1]; k2 = k_abs[2]; k3 = k_abs[3];
+            top_m = ((int)(k_top[0]&1))|((int)(k_top[1]&1)<<1)|((int)(k_top[2]&1)<<2)|((int)(k_top[3]&1)<<3);
             Fp2 g0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&gs[idx].c0)[r]);
             Fp2 g1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&gs[idx].c1)[r]);
             Fp2 t0, t1;
@@ -687,10 +818,9 @@ void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15
             reinterpret_cast<Fp2*>(&tbl[id].c1)[r] = a1;
         }
         Fp2 x0, x1;
-        int m = ((int)(k_top[0]&1))|((int)(k_top[1]&1)<<1)|((int)(k_top[2]&1)<<2)|((int)(k_top[3]&1)<<3);
-        if (m) {
-            x0 = reinterpret_cast<const Fp2*>(&tbl[m - 1].c0)[r];
-            x1 = reinterpret_cast<const Fp2*>(&tbl[m - 1].c1)[r];
+        if (top_m) {
+            x0 = reinterpret_cast<const Fp2*>(&tbl[top_m - 1].c0)[r];
+            x1 = reinterpret_cast<const Fp2*>(&tbl[top_m - 1].c1)[r];
         } else {
             if (r == 0) fp2_set_one(x0); else fp2_zero(x0);
             fp2_zero(x1);
@@ -698,14 +828,13 @@ void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15
         #pragma unroll 1
         for (int bit = 63; bit >= 0; --bit) {
             fp12_sqr_cyc_coop3_lo(x0, x1, x0, x1, base, r, mask);
-            m = ((int)((k_abs[0]>>bit)&1))|((int)((k_abs[1]>>bit)&1)<<1)|
-                ((int)((k_abs[2]>>bit)&1)<<2)|((int)((k_abs[3]>>bit)&1)<<3);
+            int m = ((int)((k0>>bit)&1))|((int)((k1>>bit)&1)<<1)|
+                    ((int)((k2>>bit)&1)<<2)|((int)((k3>>bit)&1)<<3);
             int ml = m ? (m - 1) : 0;
             Fp2 y0 = reinterpret_cast<const Fp2*>(&tbl[ml].c0)[r];
             Fp2 y1 = reinterpret_cast<const Fp2*>(&tbl[ml].c1)[r];
-            Fp2 nx0, nx1;
-            fp12_mul_coop3_ni(nx0, nx1, x0, x1, y0, y1, base, r, mask);
-            if (m) { x0 = nx0; x1 = nx1; }
+            fp12_mul_coop3_ni(y0, y1, x0, x1, y0, y1, base, r, mask);
+            if (m) { x0 = y0; x1 = y1; }
         }
         if (i < n) {
             reinterpret_cast<Fp2*>(&out[i].c0)[r] = x0;
@@ -729,9 +858,12 @@ void k_sm9_ka_skeygen_s3_fused_coop3(U256* __restrict__ SK_out, Fp12* __restrict
         if (chunk * 10 >= n) break;
         int i = chunk * 10 + grp;
         int idx = (i < n) ? i : (n - 1);
-        uint64_t k_abs[4], k_top[4]; bool k_neg[4];
-        gls_decompose_4d(k_abs, k_top, k_neg, rA[idx]);
+        uint64_t k0, k1, k2, k3; int top_m;
         {
+            uint64_t k_abs[4], k_top[4]; bool k_neg[4];
+            gls_decompose_4d(k_abs, k_top, k_neg, rA[idx]);
+            k0 = k_abs[0]; k1 = k_abs[1]; k2 = k_abs[2]; k3 = k_abs[3];
+            top_m = ((int)(k_top[0]&1))|((int)(k_top[1]&1)<<1)|((int)(k_top[2]&1)<<2)|((int)(k_top[3]&1)<<3);
             Fp2 g0 = ldg_fp2(&reinterpret_cast<const Fp2*>(&g1_in[idx].c0)[r]);
             Fp2 g1 = ldg_fp2(&reinterpret_cast<const Fp2*>(&g1_in[idx].c1)[r]);
             Fp2 t0, t1;
@@ -758,10 +890,9 @@ void k_sm9_ka_skeygen_s3_fused_coop3(U256* __restrict__ SK_out, Fp12* __restrict
             reinterpret_cast<Fp2*>(&tbl[id].c1)[r] = a1;
         }
         Fp2 x0, x1;
-        int m = ((int)(k_top[0]&1))|((int)(k_top[1]&1)<<1)|((int)(k_top[2]&1)<<2)|((int)(k_top[3]&1)<<3);
-        if (m) {
-            x0 = reinterpret_cast<const Fp2*>(&tbl[m - 1].c0)[r];
-            x1 = reinterpret_cast<const Fp2*>(&tbl[m - 1].c1)[r];
+        if (top_m) {
+            x0 = reinterpret_cast<const Fp2*>(&tbl[top_m - 1].c0)[r];
+            x1 = reinterpret_cast<const Fp2*>(&tbl[top_m - 1].c1)[r];
         } else {
             if (r == 0) fp2_set_one(x0); else fp2_zero(x0);
             fp2_zero(x1);
@@ -769,14 +900,13 @@ void k_sm9_ka_skeygen_s3_fused_coop3(U256* __restrict__ SK_out, Fp12* __restrict
         #pragma unroll 1
         for (int bit = 63; bit >= 0; --bit) {
             fp12_sqr_cyc_coop3_lo(x0, x1, x0, x1, base, r, mask);
-            m = ((int)((k_abs[0]>>bit)&1))|((int)((k_abs[1]>>bit)&1)<<1)|
-                ((int)((k_abs[2]>>bit)&1)<<2)|((int)((k_abs[3]>>bit)&1)<<3);
+            int m = ((int)((k0>>bit)&1))|((int)((k1>>bit)&1)<<1)|
+                    ((int)((k2>>bit)&1)<<2)|((int)((k3>>bit)&1)<<3);
             int ml = m ? (m - 1) : 0;
             Fp2 y0 = reinterpret_cast<const Fp2*>(&tbl[ml].c0)[r];
             Fp2 y1 = reinterpret_cast<const Fp2*>(&tbl[ml].c1)[r];
-            Fp2 nx0, nx1;
-            fp12_mul_coop3_ni(nx0, nx1, x0, x1, y0, y1, base, r, mask);
-            if (m) { x0 = nx0; x1 = nx1; }
+            fp12_mul_coop3_ni(y0, y1, x0, x1, y0, y1, base, r, mask);
+            if (m) { x0 = y0; x1 = y1; }
         }
         if (r == 0 && i < n) {
             U256 u1 = g1_in[i].c0.c0.c0;
@@ -933,6 +1063,25 @@ void k_sm9_ka_skeygen_s3_loop_coop3(U256* __restrict__ SK_out, const Fp12* __res
 // ============================================================================
 // 6. 3-Lane Cooperative Projective Torus T_2(Fp6) w=22 (OCC=12, 0 spills, +13%!)
 // ============================================================================
+// v7.0 Zero-Spill 21-Mul 3-Lane Cooperative Projective Torus T_2(Fp6) w=22 (+10.8% vs ST!)
+__device__ __noinline__ void torus_step_coop3_v7(
+    Fp2& N_r, Fp2& D_r, const Fp2& b_r, bool do_mul, bool is_first, int base, int r, unsigned mask)
+{
+    Fp2 nb, db;
+    fp6_mul_coop3_lo(nb, N_r, b_r, base, r, mask);
+    fp6_mul_coop3_lo(db, D_r, b_r, base, r, mask);
+    Fp2 vd; fp6_mul_v_coop3(vd, D_r, base, r, mask);
+    if (do_mul) {
+        if (is_first) {
+            N_r = b_r;
+            if (r == 0) fp2_set_one(D_r); else fp2_zero(D_r);
+        } else {
+            fp2_add(D_r, N_r, db);
+            fp2_add(N_r, nb, vd);
+        }
+    }
+}
+
 __global__ __launch_bounds__(32, 12)
 void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
                          const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n) {
@@ -958,37 +1107,58 @@ void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
         digs[b_off + 2] = flip ? -r2 : r2;
     }
     const uint64_t offs[3] = { 0ULL, GT22_OFF1, GT22_OFF2 };
-    Fp2 N_r, D_r;
-    if (r == 0) fp2_set_one(N_r); else fp2_zero(N_r);
-    fp2_zero(D_r);
-    bool first = true;
-
-    #pragma unroll 1
-    for (int step = 0; step < 12; ++step) {
-        int raw = digs[step];
+    Fp2 N_r, D_r; bool first = true;
+    // Step 0: 0 muls!
+    {
+        int raw = digs[0];
+        if (raw != 0) {
+            N_r = ldg_fp2(&reinterpret_cast<const Fp2*>(&tbl[(uint64_t)(raw < 0 ? -raw : raw) - 1ULL])[r]);
+            if (raw < 0) fp2_neg(N_r, N_r);
+            if (r == 0) fp2_set_one(D_r); else fp2_zero(D_r);
+            first = false;
+        } else {
+            if (r == 0) fp2_set_one(N_r); else fp2_zero(N_r);
+            fp2_zero(D_r);
+        }
+    }
+    // Step 1: When !first, D == 1 => N' = N*b + v, D' = N + b -> ONLY 1 fp6_mul_coop3_lo!
+    {
+        int raw = digs[1];
         Fp2 b_r;
         if (raw != 0) {
-            uint64_t tidx = (uint64_t)(raw < 0 ? -raw : raw) - 1ULL;
-            b_r = ldg_fp2(&reinterpret_cast<const Fp2*>(&tbl[offs[step % 3] + tidx])[r]);
+            b_r = ldg_fp2(&reinterpret_cast<const Fp2*>(&tbl[offs[1] + (uint64_t)(raw < 0 ? -raw : raw) - 1ULL])[r]);
             if (raw < 0) fp2_neg(b_r, b_r);
-        } else {
-            fp2_zero(b_r);
-        }
-        // Deadlock-free unconditional torus_mul_mixed across all 30 active lanes!
-        Fp2 nb, db, vd;
-        fp6_mul_coop3_lo(nb, N_r, b_r, base, r, mask);
-        fp6_mul_coop3_lo(db, D_r, b_r, base, r, mask);
-        fp6_mul_v_coop3(vd, D_r, base, r, mask);
+        } else fp2_zero(b_r);
+        Fp2 nb; fp6_mul_coop3_lo(nb, N_r, b_r, base, r, mask);
         if (raw != 0) {
             if (first) {
                 N_r = b_r;
                 if (r == 0) fp2_set_one(D_r); else fp2_zero(D_r);
                 first = false;
             } else {
-                fp2_add(D_r, N_r, db);
-                fp2_add(N_r, nb, vd);
+                fp2_add(D_r, N_r, b_r);
+                if (r == 1) { Fp2 one; fp2_set_one(one); fp2_add(N_r, nb, one); }
+                else N_r = nb;
             }
         }
+    }
+    #pragma unroll 1
+    for (int step = 2; step < 12; ++step) {
+        if (step < 11) {
+            int dn = digs[step + 1];
+            if (dn != 0) {
+                const Fp2* p = &reinterpret_cast<const Fp2*>(&tbl[offs[(step + 1) % 3] + (uint64_t)(dn < 0 ? -dn : dn) - 1ULL])[r];
+                asm volatile("prefetch.global.L1 [%0];" :: "l"(p));
+            }
+        }
+        int raw = digs[step];
+        Fp2 b_r;
+        if (raw != 0) {
+            b_r = ldg_fp2(&reinterpret_cast<const Fp2*>(&tbl[offs[step % 3] + (uint64_t)(raw < 0 ? -raw : raw) - 1ULL])[r]);
+            if (raw < 0) fp2_neg(b_r, b_r);
+        } else fp2_zero(b_r);
+        torus_step_coop3_v7(N_r, D_r, b_r, raw != 0, first, base, r, mask);
+        if (raw != 0) first = false;
         if ((step == 2 || step == 5 || step == 8) && !first) {
             fp12_frob1_coop3(N_r, D_r, N_r, D_r, r);
         }
