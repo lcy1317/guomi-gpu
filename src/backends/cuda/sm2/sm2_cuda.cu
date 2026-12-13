@@ -1,5 +1,5 @@
-#include "guomi_gpu/guomi_all.h"
-#include "../../core/bench_utils.h"
+#include "guomi_gpu/sm2.h"
+#include "core/bench_utils.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>

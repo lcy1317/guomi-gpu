@@ -42,5 +42,11 @@ bool verify_sm9_standard_vectors(bool verbose = true);
 // Run full GAPS-comparable SM9 benchmark suite on CUDA (Table 4 curve ops + Table 2 IBS/IBE/KA)
 void run_sm9_full_benchmark(int runs = 15);
 
+// Unified peer API aliases
+inline bool verify_sm9_cuda(bool verbose = true) { return verify_sm9_standard_vectors(verbose); }
+inline void run_sm9_benchmark(int runs = 10)     { run_sm9_full_benchmark(runs); }
+inline bool verify_cuda(bool verbose = true)     { return verify_sm9_standard_vectors(verbose); }
+inline void run_benchmark(int runs = 10)         { run_sm9_full_benchmark(runs); }
+
 } // namespace sm9
 } // namespace guomi

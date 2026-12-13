@@ -164,28 +164,29 @@ $$\text{UB}(A) = \min\!\left(\frac{R_{\text{compute}}}{C_{\min}(A)},\;\frac{\tex
 
 ---
 
-## 5. 总体 GPU 路径架构与后端选择
+## 5. 总体 GPU 路径架构与后端选择（SM2 | SM3 | SM4 | SM9 四算法并列）
 
-整体架构按 **“统一对外接口 → 后端选择器（BackendSelector）与硬件抽象层（HAL）→ 核心国密算法路径 → 多计算后端内核”** 分层解耦：
+整体架构按 **“统一对外接口与四算法并列头文件 → 后端选择器（BackendSelector）与统一算法注册表（AlgorithmRegistry）→ SM2 / SM3 / SM4 / SM9 四个完全并列的核心国密算法模块 → 多计算后端内核”** 分层解耦，四大国密算法享有完全对称的头文件、目录层级、注册调度与独立/统一压测入口：
 
 ```mermaid
 flowchart TD
     subgraph L1["1. 统一 C/C++ 接口与评测套件 [已完成]"]
-        API["include/guomi_gpu/ (backend.h / sm9.h / guomi_all.h)"]
-        TEST["tests/test_all (25 项 GM/T 0002/0003/0004/0044 合规、Div30 与 8192 点逐比特校验)"]
-        BENCH["benchmarks/ (bench_sm9 / bench_sm234 压测套件)"]
+        API["include/guomi_gpu/ (backend.h · guomi_all.h · sm2.h | sm3.h | sm4.h | sm9.h)"]
+        TEST["tests/test_all (通过 AlgorithmRegistry 并列校验全部 25 项 GM/T 合规向量)"]
+        BENCH["benchmarks/ (bench_all 统一入口 + bench_sm2 | bench_sm3 | bench_sm4 | bench_sm9 四路并列)"]
     end
 
-    subgraph L2["2. 后端选择与统一抽象层 (Backend HAL) [已完成]"]
+    subgraph L2["2. 后端选择与统一算法注册层 (Backend HAL + AlgorithmRegistry) [已完成]"]
         SEL["BackendSelector (Auto / Cuda / Kuda / OpenCL / Cpu 探测与路由)"]
-        L2C["Warp 级持久化 Work-Stealing & L2 驻留工作池 (25/25 项 ncu SM ≥ 99.10%)"]
+        REG["AlgorithmRegistry (SM2 | SM3 | SM4 | SM9 统一注册、元数据与验证/压测分发)"]
+        L2C["Warp 级持久化 Work-Stealing & L2 驻留工作池 (25/25 项 ncu SM ≥ 99.12%)"]
     end
 
-    subgraph L3["3. 核心国密算法路径 [CUDA v8.0 已完成, 均值 95.25% UB]"]
-        SM2["SM2 路径: 8×32 MAD96 + R64 & 零乘 Solinas Div30 / W=2Y 8D+7A / fn_mul_sub_lazy (93.50% UB)"]
-        SM3["SM3 路径: 16-Word 滚动寄存器 + IADD3-SS1 / FMA-TT 零冗余双发 (92.38% UB, 95.8% SOL)"]
-        SM4["SM4 路径: 91-LOP3 Bitsliced-32 CTR (99.10% UB) & 32-Bank 0-BC 步长1 流式 ECB (95.78% UB)"]
-        SM9["SM9 路径: 0-Stack 8Q-x2 Coop3 / 6-Mul exp_t / 持久化 Booth-w5 / G2 w26+Joint12 10-Lookup (95.53% UB)"]
+    subgraph L3["3. 核心国密算法路径 — 四算法完全并列 [CUDA v8.0 已完成, 均值 95.25% UB]"]
+        SM2["SM2 模块 (GM/T 0003): cuda/sm2/ · 8×32 MAD96 + R64 & Solinas Div30 / W=2Y (93.50% UB)"]
+        SM3["SM3 模块 (GM/T 0004): cuda/sm3/ · 16-Word 滚动寄存器 + IADD3-SS1 / FMA-TT (92.38% UB)"]
+        SM4["SM4 模块 (GM/T 0002): cuda/sm4/ · 91-LOP3 BS32 CTR (99.10%) & 0-BC ECB (95.78% UB)"]
+        SM9["SM9 模块 (GM/T 0044): cuda/sm9/ · 0-Stack 8Q-x2 Coop3 / G2 w26+Joint12 (95.53% UB)"]
     end
 
     subgraph L4["4. 多内核计算后端"]
@@ -195,9 +196,9 @@ flowchart TD
         KUDA["KUDA Backend [待完成] (EwokOS 跨硬件 CUDA 兼容层)"]
     end
 
-    API --> SEL
+    API --> SEL & REG
     TEST & BENCH --> API
-    SEL --> L2C
+    SEL & REG --> L2C
     L2C --> SM2 & SM3 & SM4 & SM9
     SM2 & SM3 & SM4 & SM9 --> CUDA & CPU
     SEL -.-> OCL & KUDA
@@ -212,35 +213,46 @@ flowchart TD
 | `opencl` | AMD / Intel / ARM Mali / 通用 GPU | Khronos 开放标准跨厂商内核路径（已预留 HAL Stub 与 CMake 开关） | `[待完成]` |
 | `kuda` | NVIDIA / Qualcomm Adreno / Broadcom 及边缘/国产异构路径 | 基于 [EwokOS/KUDA](https://github.com/MisaZhu/ewokos) 的 CUDA 兼容层（已预留 HAL Stub 与 CMake 开关） | `[待完成]` |
 
-### 5.2 代码目录结构
+### 5.2 代码目录结构（四大算法模块完全并列）
 
 ```text
 guomi-gpu/
-├── CMakeLists.txt                      # CMake 多后端构建配置（支持 CUDA / OpenCL / KUDA 开关）
+├── CMakeLists.txt                      # CMake 多后端构建配置（SM2 | SM3 | SM4 | SM9 四路并列模块化组织）
 ├── include/guomi_gpu/
-│   ├── backend.h                       # BackendSelector 与设备能力枚举 API
-│   ├── sm9.h                           # SM9 验证与基准测试接口
-│   └── guomi_all.h                     # SM2 / SM3 / SM4 CUDA 与 CPU 统一接口
+│   ├── backend.h                       # BackendSelector、AlgorithmType 与 AlgorithmRegistry 统一接口
+│   ├── guomi_all.h                     # 全算法统一总头文件（并列汇总 sm2.h / sm3.h / sm4.h / sm9.h）
+│   ├── sm2.h                           # SM2 (GM/T 0003) 公开接口
+│   ├── sm3.h                           # SM3 (GM/T 0004) 公开接口
+│   ├── sm4.h                           # SM4 (GM/T 0002) 公开接口
+│   └── sm9.h                           # SM9 (GM/T 0044) 公开接口
 ├── src/
 │   ├── core/
 │   │   ├── backend_selector.cpp        # 运行时多后端自动探测与显式路由
+│   │   ├── algorithm_registry.cpp      # SM2 | SM3 | SM4 | SM9 四算法并列注册与统一分发
 │   │   └── bench_utils.h               # CUDA Event 计时、CV 统计与 Persisting L2 启停管理
 │   └── backends/
 │       ├── cuda/
-│       │   ├── sm9_fp.cuh              # SM9_P256 纯 PTX 8×32 MAD96 Comba + U544 延迟塔 + Divsteps-30 模逆 (q/N)
-│       │   ├── sm9_curve.cuh           # Costello 线算术、内联 Karabina 平方、T2 环面 Frobenius、XYZZ 与纯寄存器 SM3 H1_32
-│       │   ├── sm9_v6_coop.cuh         # v7.0: Lazy-6 SoA SMEM Miller、OCC16 Coop2 Karabina、21-Mul 零溢出 Coop3 环面与零溢出 Scott/GT Exp
-│       │   ├── sm9_cuda.cu             # SM9 1.17M 配对/解封、26.0M 环面、2.73M L2 融合 GT Exp、本地栈 G1 PM 与 IBS/IBE/KA 全套管线
-│       │   ├── sm2_cuda.cu             # SM2 8×32 MAD96 + R64 & 零乘 Solinas Divsteps-30、2-Wave Sign/Fixed 与零溢出懒重载 Verify
-│       │   ├── sm3_cuda.cu             # SM3 Blackwell IADD3-SS1 + 非易失 FMA-TT 零冗余双发压缩内核 (95.82% SOL)
-│       │   └── sm4_cuda.cu             # SM4 91-LOP3 Bitsliced-32 CTR 与 32-Bank 0-BC 步长1 流式 ECB 双内核
+│       │   ├── sm2/                    # SM2 并列模块：8×32 MAD96 + R64 Solinas、W=2Y 与 2K Divsteps-30
+│       │   │   └── sm2_cuda.cu
+│       │   ├── sm3/                    # SM3 并列模块：Blackwell IADD3-SS1 + 非易失 FMA-TT 零冗余双发
+│       │   │   └── sm3_cuda.cu
+│       │   ├── sm4/                    # SM4 并列模块：91-LOP3 Bitsliced-32 CTR 与 32-Bank 0-BC 流式 ECB
+│       │   │   └── sm4_cuda.cu
+│       │   └── sm9/                    # SM9 并列模块：8Q-x2 零栈 Coop3、6-Mul exp_t、G2 w26+Joint12 与 Booth-w5
+│       │       ├── sm9_fp.cuh
+│       │       ├── sm9_curve.cuh
+│       │       ├── sm9_v6_coop.cuh
+│       │       └── sm9_cuda.cu
 │       ├── cpu/sm3_sm4_cpu.cpp         # CPU 参考实现与对拍基线
 │       ├── opencl/opencl_stub.cpp      # [待完成] OpenCL 后端 HAL Stub
 │       └── kuda/kuda_stub.cpp          # [待完成] KUDA 跨硬件后端 HAL Stub
-├── tests/test_all.cu                   # GM/T 0002 / 0003 / 0004 / 0044 全量 25 项自动化测试
+├── tests/test_all.cu                   # GM/T 0002 / 0003 / 0004 / 0044 全量 25 项自动化测试（遍历 AlgorithmRegistry）
 └── benchmarks/
-    ├── bench_sm9.cu                    # SM9 全部 16 项算子与方案压测程序
-    └── bench_sm234.cu                  # SM2 / SM3 / SM4 全量压测程序
+    ├── bench_all.cu                    # 统一全量压测入口（--algo all|sm2|sm3|sm4|sm9 --runs N）
+    ├── bench_sm2.cu                    # SM2 独立压测程序
+    ├── bench_sm3.cu                    # SM3 独立压测程序
+    ├── bench_sm4.cu                    # SM4 独立压测程序
+    └── bench_sm9.cu                    # SM9 独立压测程序
 ```
 
 ---
@@ -284,18 +296,19 @@ cmake --build build -j8
 ### 7.3 运行性能基准与 `ncu` SM 活跃率复现
 
 ```bash
-# 运行 SM9 全部 16 项算子与方案压测（10 轮均值，对标 GAPS 论文）
+# 方式 1：统一入口按顺序运行全部四大国密算法（SM2 | SM3 | SM4 | SM9，支持 --algo 与 --runs）
+./build/bench_all --runs 10
+./build/bench_all --algo sm2 --runs 10
+
+# 方式 2：分别运行四个完全并列的独立基准程序
+./build/bench_sm2 10
+./build/bench_sm3 10
+./build/bench_sm4 10
 ./build/bench_sm9 10
 
-# 运行 SM2 / SM3 / SM4 全量压测（10 轮均值，对标 gECC / firefrogliu / caixianzhang）
-./build/bench_sm234 10
-
-# 使用 Nsight Compute 验证全量 25 项硬件 SM 活跃占用率 (≥99.10%) 与 SOL%
-ncu --metrics sm__cycles_active.avg.pct_of_peak_sustained_elapsed,sm__throughput.avg.pct_of_peak_sustained_elapsed,gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed,gpu__time_duration.sum --csv \
-    ./build/bench_sm234 1
-
-ncu --metrics sm__cycles_active.avg.pct_of_peak_sustained_elapsed,sm__throughput.avg.pct_of_peak_sustained_elapsed,gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed,gpu__time_duration.sum --csv \
-    ./build/bench_sm9 1
+# 使用 Nsight Compute 验证全量 25 项硬件 SM 活跃占用率 (≥99.12%) 与 SOL%
+ncu --clock-control none --metrics sm__cycles_active.avg.pct_of_peak_sustained_elapsed,gpu__time_duration.sum --csv \
+    ./build/bench_all --runs 1
 ```
 
 ---

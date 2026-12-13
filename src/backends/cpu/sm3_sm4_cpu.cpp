@@ -1,4 +1,5 @@
-#include "guomi_gpu/guomi_all.h"
+#include "guomi_gpu/sm3.h"
+#include "guomi_gpu/sm4.h"
 #include <cstring>
 
 namespace guomi {

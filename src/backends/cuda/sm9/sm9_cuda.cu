@@ -1,7 +1,7 @@
 #include "guomi_gpu/sm9.h"
 #include "sm9_curve.cuh"
 #include "sm9_v6_coop.cuh"
-#include "../../core/bench_utils.h"
+#include "core/bench_utils.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>

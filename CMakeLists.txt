@@ -23,18 +23,33 @@ if(GUOMI_ENABLE_CUDA)
     message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
 endif()
 
-add_library(guomi_gpu STATIC
+# Core HAL & Registry + Backend Stubs
+set(GUOMI_CORE_SOURCES
     src/core/backend_selector.cpp
+    src/core/algorithm_registry.cpp
     src/backends/cpu/sm3_sm4_cpu.cpp
     src/backends/opencl/opencl_stub.cpp
     src/backends/kuda/kuda_stub.cpp
-    src/backends/cuda/sm2_cuda.cu
-    src/backends/cuda/sm3_cuda.cu
-    src/backends/cuda/sm4_cuda.cu
-    src/backends/cuda/sm9_cuda.cu
 )
 
-target_include_directories(guomi_gpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# Four symmetric peer GM/T algorithm modules (SM2 | SM3 | SM4 | SM9)
+set(GUOMI_SM2_CUDA_SOURCES src/backends/cuda/sm2/sm2_cuda.cu)
+set(GUOMI_SM3_CUDA_SOURCES src/backends/cuda/sm3/sm3_cuda.cu)
+set(GUOMI_SM4_CUDA_SOURCES src/backends/cuda/sm4/sm4_cuda.cu)
+set(GUOMI_SM9_CUDA_SOURCES src/backends/cuda/sm9/sm9_cuda.cu)
+
+add_library(guomi_gpu STATIC
+    ${GUOMI_CORE_SOURCES}
+    ${GUOMI_SM2_CUDA_SOURCES}
+    ${GUOMI_SM3_CUDA_SOURCES}
+    ${GUOMI_SM4_CUDA_SOURCES}
+    ${GUOMI_SM9_CUDA_SOURCES}
+)
+
+target_include_directories(guomi_gpu
+    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
 if(GUOMI_ENABLE_CUDA)
     find_package(CUDAToolkit REQUIRED)
     target_compile_definitions(guomi_gpu PUBLIC GUOMI_ENABLE_CUDA)
@@ -45,11 +60,16 @@ target_compile_options(guomi_gpu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
 )
 
-add_executable(bench_sm9 benchmarks/bench_sm9.cu)
-target_link_libraries(bench_sm9 PRIVATE guomi_gpu)
-
-add_executable(bench_sm234 benchmarks/bench_sm234.cu)
-target_link_libraries(bench_sm234 PRIVATE guomi_gpu)
-
+# Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
 add_executable(test_all tests/test_all.cu)
 target_link_libraries(test_all PRIVATE guomi_gpu)
+
+# Unified benchmark runner (--algo all|sm2|sm3|sm4|sm9 --runs N)
+add_executable(bench_all benchmarks/bench_all.cu)
+target_link_libraries(bench_all PRIVATE guomi_gpu)
+
+# Four symmetric peer per-algorithm benchmarks
+foreach(ALGO sm2 sm3 sm4 sm9)
+    add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
+    target_link_libraries(bench_${ALGO} PRIVATE guomi_gpu)
+endforeach()

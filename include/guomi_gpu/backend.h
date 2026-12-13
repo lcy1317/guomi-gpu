@@ -15,6 +15,21 @@ enum class BackendType : int {
     Cpu    = 4
 };
 
+enum class AlgorithmType : int {
+    Sm2 = 0,  // GM/T 0003-2012 (Elliptic Curve Public Key Cryptography)
+    Sm3 = 1,  // GM/T 0004-2012 (Cryptographic Hash Algorithm)
+    Sm4 = 2,  // GM/T 0002-2016 (Block Cipher Algorithm)
+    Sm9 = 3   // GM/T 0044-2016 (Identity-Based Cryptographic Algorithms)
+};
+
+struct AlgorithmDescriptor {
+    AlgorithmType type = AlgorithmType::Sm2;
+    const char* id = "";
+    const char* standard = "";
+    const char* description = "";
+    int default_bench_runs = 10;
+};
+
 struct DeviceInfo {
     BackendType backend = BackendType::Cpu;
     std::string name;
@@ -48,6 +63,15 @@ public:
     static DeviceInfo query_device(BackendType type);
     static const char* backend_name(BackendType type);
     static std::vector<DeviceInfo> enumerate_all();
+};
+
+class AlgorithmRegistry {
+public:
+    static const std::vector<AlgorithmDescriptor>& all();
+    static const AlgorithmDescriptor& describe(AlgorithmType algo);
+    static bool parse_name(const std::string& name, AlgorithmType& out);
+    static bool verify(AlgorithmType algo, bool verbose = true);
+    static void benchmark(AlgorithmType algo, int runs = 0);
 };
 
 } // namespace guomi
