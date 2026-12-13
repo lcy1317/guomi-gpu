@@ -66,13 +66,13 @@ __device__ __forceinline__ void fp_set_one(U256& r) { u256_load(r, DC_SM2_P_R1);
 // Pure-PTX 8x32 Comba MAD96 + Radix-2^64 Zero-Mul Solinas-Montgomery Engine
 // RTX 5060 Ti (sm_120): 32.50 Gmul/s & 43.95 Gsqr/s (ZERO pack/unpack!)
 // ============================================================================
-#define SM2_MAD96(lo, mid, hi, x, y) asm volatile( \
+#define SM2_MAD96(lo, mid, hi, x, y) asm( \
     "mad.lo.cc.u32  %0, %3, %4, %0;\n\t" \
     "madc.hi.cc.u32 %1, %3, %4, %1;\n\t" \
     "addc.u32       %2, %2, 0;\n\t" \
     : "+r"(lo), "+r"(mid), "+r"(hi) : "r"(x), "r"(y))
 
-#define SM2_ADD96(lo, mid, hi, x) asm volatile( \
+#define SM2_ADD96(lo, mid, hi, x) asm( \
     "add.cc.u32  %0, %0, %3;\n\t" \
     "addc.cc.u32 %1, %1, 0;\n\t" \
     "addc.u32    %2, %2, 0;\n\t" \
@@ -80,7 +80,7 @@ __device__ __forceinline__ void fp_set_one(U256& r) { u256_load(r, DC_SM2_P_R1);
 
 __device__ __forceinline__ void fp_add(U256& r, const U256& a, const U256& b) {
     uint32_t t0,t1,t2,t3,t4,t5,t6,t7,c;
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %9,  %17;\n\t" "addc.cc.u32 %1, %10, %18;\n\t"
         "addc.cc.u32 %2, %11, %19;\n\t" "addc.cc.u32 %3, %12, %20;\n\t"
         "addc.cc.u32 %4, %13, %21;\n\t" "addc.cc.u32 %5, %14, %22;\n\t"
@@ -91,7 +91,7 @@ __device__ __forceinline__ void fp_add(U256& r, const U256& a, const U256& b) {
           "r"(b.v[0]),"r"(b.v[1]),"r"(b.v[2]),"r"(b.v[3]),"r"(b.v[4]),"r"(b.v[5]),"r"(b.v[6]),"r"(b.v[7])
     );
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -108,7 +108,7 @@ __device__ __forceinline__ void fp_add(U256& r, const U256& a, const U256& b) {
 
 __device__ __forceinline__ void fp_sub(U256& r, const U256& a, const U256& b) {
     uint32_t t0,t1,t2,t3,t4,t5,t6,t7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -118,7 +118,7 @@ __device__ __forceinline__ void fp_sub(U256& r, const U256& a, const U256& b) {
         : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(a.v[4]),"r"(a.v[5]),"r"(a.v[6]),"r"(a.v[7]),
           "r"(b.v[0]),"r"(b.v[1]),"r"(b.v[2]),"r"(b.v[3]),"r"(b.v[4]),"r"(b.v[5]),"r"(b.v[6]),"r"(b.v[7])
     );
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %8,  %16;\n\t" "addc.cc.u32 %1, %9,  %17;\n\t"
         "addc.cc.u32 %2, %10, %18;\n\t" "addc.cc.u32 %3, %11, %19;\n\t"
         "addc.cc.u32 %4, %12, %20;\n\t" "addc.cc.u32 %5, %13, %21;\n\t"
@@ -134,7 +134,7 @@ __device__ __forceinline__ void fp_neg(U256& r, const U256& a) {
     uint32_t nz = a.v[0]|a.v[1]|a.v[2]|a.v[3]|a.v[4]|a.v[5]|a.v[6]|a.v[7];
     uint32_t mask = (nz != 0u) ? 0xFFFFFFFFu : 0u;
     uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %8,  %16;\n\t" "subc.cc.u32 %1, %9,  %17;\n\t"
         "subc.cc.u32 %2, %10, %18;\n\t" "subc.cc.u32 %3, %11, %19;\n\t"
         "subc.cc.u32 %4, %12, %20;\n\t" "subc.cc.u32 %5, %13, %21;\n\t"
@@ -159,7 +159,7 @@ __device__ __forceinline__ void fp_dbl(U256& r, const U256& a) {
     uint32_t t1 = __funnelshift_l(a.v[0], a.v[1], 1);
     uint32_t t0 = a.v[0] << 1;
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -179,7 +179,7 @@ __device__ __forceinline__ void fp_fold_small(U256& r, uint32_t t0, uint32_t t1,
                                               uint32_t t4, uint32_t t5, uint32_t t6, uint32_t t7, uint32_t k) {
     // k * 2^256 == k * (2^224 + 2^96 - 2^64 + 1) mod SM2_P!
     uint32_t c;
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, 0;\n\t"
         "addc.cc.u32 %2, %2, 0;\n\t"   "addc.cc.u32 %3, %3, %9;\n\t"
         "addc.cc.u32 %4, %4, 0;\n\t"   "addc.cc.u32 %5, %5, 0;\n\t"
@@ -188,7 +188,7 @@ __device__ __forceinline__ void fp_fold_small(U256& r, uint32_t t0, uint32_t t1,
         : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"=r"(c) : "r"(k)
     );
     // Subtract k at word 2 (can borrow from c -> since k*2^224 > k*2^64, (c, t7..t2) >= k always!)
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %0, %7;\n\t"  "subc.cc.u32 %1, %1, 0;\n\t"
         "subc.cc.u32 %2, %2, 0;\n\t"   "subc.cc.u32 %3, %3, 0;\n\t"
         "subc.cc.u32 %4, %4, 0;\n\t"   "subc.cc.u32 %5, %5, 0;\n\t"
@@ -197,7 +197,7 @@ __device__ __forceinline__ void fp_fold_small(U256& r, uint32_t t0, uint32_t t1,
     );
     // If c != 0 (can be 0 or 1), or t >= P, subtract P (at most 1 sub since k<=7 -> result < 2*P!)
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -283,7 +283,7 @@ __device__ __forceinline__ void u512_sqr_comba(U512& s, const U256& a) {
     #pragma unroll
     for (int i = 14; i >= 2; --i) s.v[i] = __funnelshift_l(s.v[i-1], s.v[i], 1);
     s.v[1] <<= 1;
-    asm volatile(
+    asm(
         "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
         "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
         "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
@@ -306,7 +306,7 @@ __device__ __forceinline__ void fp_mont_red_r64(U256& r, const U512& c) {
 
     #define MSTEP64(u0, u1, w0, w1, w2, w3, w4, w5, w6, w7, top_c) do { \
         uint32_t add_c; \
-        asm volatile( \
+        asm( \
             "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t" \
             "addc.cc.u32 %2, %2, 0;\n\t"   "addc.cc.u32 %3, %3, 0;\n\t" \
             "addc.cc.u32 %4, %4, 0;\n\t"   "addc.cc.u32 %5, %5, 0;\n\t" \
@@ -315,7 +315,7 @@ __device__ __forceinline__ void fp_mont_red_r64(U256& r, const U512& c) {
             : "+r"(w0),"+r"(w1),"+r"(w2),"+r"(w3),"+r"(w4),"+r"(w5),"+r"(w6),"+r"(w7),"=r"(add_c) \
             : "r"(u0),"r"(u1) \
         ); \
-        asm volatile( \
+        asm( \
             "sub.cc.u32  %0, %0, %8;\n\t"  "subc.cc.u32 %1, %1, %9;\n\t" \
             "subc.cc.u32 %2, %2, 0;\n\t"   "subc.cc.u32 %3, %3, 0;\n\t" \
             "subc.cc.u32 %4, %4, %8;\n\t"  "subc.cc.u32 %5, %5, %9;\n\t" \
@@ -327,18 +327,18 @@ __device__ __forceinline__ void fp_mont_red_r64(U256& r, const U512& c) {
     } while(0)
 
     MSTEP64(t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, ca);
-    asm volatile(
+    asm(
         "add.cc.u32 %0,%0,%7;\n\taddc.cc.u32 %1,%1,0;\n\taddc.cc.u32 %2,%2,0;\n\taddc.cc.u32 %3,%3,0;\n\t"
         "addc.cc.u32 %4,%4,0;\n\taddc.cc.u32 %5,%5,0;\n\taddc.u32 %6,%6,0;\n\t"
         : "+r"(t10),"+r"(t11),"+r"(t12),"+r"(t13),"+r"(t14),"+r"(t15),"+r"(c_hi) : "r"(ca)
     );
     MSTEP64(t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, ca);
-    asm volatile(
+    asm(
         "add.cc.u32 %0,%0,%5;\n\taddc.cc.u32 %1,%1,0;\n\taddc.cc.u32 %2,%2,0;\n\taddc.cc.u32 %3,%3,0;\n\taddc.u32 %4,%4,0;\n\t"
         : "+r"(t12),"+r"(t13),"+r"(t14),"+r"(t15),"+r"(c_hi) : "r"(ca)
     );
     MSTEP64(t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, ca);
-    asm volatile(
+    asm(
         "add.cc.u32 %0,%0,%3;\n\taddc.cc.u32 %1,%1,0;\n\taddc.u32 %2,%2,0;\n\t"
         : "+r"(t14),"+r"(t15),"+r"(c_hi) : "r"(ca)
     );
@@ -347,7 +347,7 @@ __device__ __forceinline__ void fp_mont_red_r64(U256& r, const U512& c) {
     #undef MSTEP64
 
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -367,6 +367,64 @@ __device__ __forceinline__ void fp_mul(U256& r, const U256& a, const U256& b) {
 }
 __device__ __forceinline__ void fp_sqr(U256& r, const U256& a) {
     U512 s; u512_sqr_comba(s, a); fp_mont_red_r64(r, s);
+}
+// v8.0 Lazy U512 Solinas subtract-and-reduce: r = (p1 - p2)*R^{-1} mod SM2_P in ONE R64 reduction!
+__device__ __forceinline__ void u512_sub_red_r64(U256& r, const U512& p1, const U512& p2) {
+    U512 s; uint32_t bw;
+    asm(
+        "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"
+        "subc.cc.u32 %2,  %19, %35;\n\t" "subc.cc.u32 %3,  %20, %36;\n\t"
+        "subc.cc.u32 %4,  %21, %37;\n\t" "subc.cc.u32 %5,  %22, %38;\n\t"
+        "subc.cc.u32 %6,  %23, %39;\n\t" "subc.cc.u32 %7,  %24, %40;\n\t"
+        "subc.cc.u32 %8,  %25, %41;\n\t" "subc.cc.u32 %9,  %26, %42;\n\t"
+        "subc.cc.u32 %10, %27, %43;\n\t" "subc.cc.u32 %11, %28, %44;\n\t"
+        "subc.cc.u32 %12, %29, %45;\n\t" "subc.cc.u32 %13, %30, %46;\n\t"
+        "subc.cc.u32 %14, %31, %47;\n\t" "subc.cc.u32 %15, %32, %48;\n\t"
+        "subc.u32    %16, 0,   0;\n\t"
+        : "=r"(s.v[0]),"=r"(s.v[1]),"=r"(s.v[2]),"=r"(s.v[3]),"=r"(s.v[4]),"=r"(s.v[5]),"=r"(s.v[6]),"=r"(s.v[7]),
+          "=r"(s.v[8]),"=r"(s.v[9]),"=r"(s.v[10]),"=r"(s.v[11]),"=r"(s.v[12]),"=r"(s.v[13]),"=r"(s.v[14]),"=r"(s.v[15]),"=r"(bw)
+        : "r"(p1.v[0]),"r"(p1.v[1]),"r"(p1.v[2]),"r"(p1.v[3]),"r"(p1.v[4]),"r"(p1.v[5]),"r"(p1.v[6]),"r"(p1.v[7]),
+          "r"(p1.v[8]),"r"(p1.v[9]),"r"(p1.v[10]),"r"(p1.v[11]),"r"(p1.v[12]),"r"(p1.v[13]),"r"(p1.v[14]),"r"(p1.v[15]),
+          "r"(p2.v[0]),"r"(p2.v[1]),"r"(p2.v[2]),"r"(p2.v[3]),"r"(p2.v[4]),"r"(p2.v[5]),"r"(p2.v[6]),"r"(p2.v[7]),
+          "r"(p2.v[8]),"r"(p2.v[9]),"r"(p2.v[10]),"r"(p2.v[11]),"r"(p2.v[12]),"r"(p2.v[13]),"r"(p2.v[14]),"r"(p2.v[15])
+    );
+    asm(
+        "add.cc.u32  %0, %0, %8;\n\t"  "addc.cc.u32 %1, %1, %9;\n\t"
+        "addc.cc.u32 %2, %2, %10;\n\t" "addc.cc.u32 %3, %3, %11;\n\t"
+        "addc.cc.u32 %4, %4, %12;\n\t" "addc.cc.u32 %5, %5, %13;\n\t"
+        "addc.cc.u32 %6, %6, %14;\n\t" "addc.u32    %7, %7, %15;\n\t"
+        : "+r"(s.v[8]),"+r"(s.v[9]),"+r"(s.v[10]),"+r"(s.v[11]),"+r"(s.v[12]),"+r"(s.v[13]),"+r"(s.v[14]),"+r"(s.v[15])
+        : "r"(DC_SM2_P[0]&bw),"r"(DC_SM2_P[1]&bw),"r"(DC_SM2_P[2]&bw),"r"(DC_SM2_P[3]&bw),
+          "r"(DC_SM2_P[4]&bw),"r"(DC_SM2_P[5]&bw),"r"(DC_SM2_P[6]&bw),"r"(DC_SM2_P[7]&bw)
+    );
+    fp_mont_red_r64(r, s);
+}
+__device__ __forceinline__ void fp_mul_sub_r64_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
+    U512 p1, p2; u512_mul_comba(p1, a, b); u512_mul_comba(p2, c, d);
+    u512_sub_red_r64(r, p1, p2);
+}
+__device__ __forceinline__ void fp_mul_sub_sqr_r64_lazy(U256& r, const U256& a, const U256& b, const U256& g) {
+    U512 p1, p2; u512_mul_comba(p1, a, b); u512_sqr_comba(p2, g);
+    u512_sub_red_r64(r, p1, p2);
+}
+__device__ __forceinline__ void fp_half(U256& r, const U256& a) {
+    uint32_t odd = -(a.v[0] & 1u);
+    uint32_t t0, t1, t2, t3, t4, t5, t6, t7, carry;
+    asm(
+        "add.cc.u32  %0, %9,  %17;\n\t" "addc.cc.u32 %1, %10, %18;\n\t"
+        "addc.cc.u32 %2, %11, %19;\n\t" "addc.cc.u32 %3, %12, %20;\n\t"
+        "addc.cc.u32 %4, %13, %21;\n\t" "addc.cc.u32 %5, %14, %22;\n\t"
+        "addc.cc.u32 %6, %15, %23;\n\t" "addc.cc.u32 %7, %16, %24;\n\t"
+        "addc.u32    %8, 0,   0;\n\t"
+        : "=r"(t0),"=r"(t1),"=r"(t2),"=r"(t3),"=r"(t4),"=r"(t5),"=r"(t6),"=r"(t7),"=r"(carry)
+        : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(a.v[4]),"r"(a.v[5]),"r"(a.v[6]),"r"(a.v[7]),
+          "r"(DC_SM2_P[0]&odd),"r"(DC_SM2_P[1]&odd),"r"(DC_SM2_P[2]&odd),"r"(DC_SM2_P[3]&odd),
+          "r"(DC_SM2_P[4]&odd),"r"(DC_SM2_P[5]&odd),"r"(DC_SM2_P[6]&odd),"r"(DC_SM2_P[7]&odd)
+    );
+    r.v[0] = __funnelshift_r(t0, t1, 1); r.v[1] = __funnelshift_r(t1, t2, 1);
+    r.v[2] = __funnelshift_r(t2, t3, 1); r.v[3] = __funnelshift_r(t3, t4, 1);
+    r.v[4] = __funnelshift_r(t4, t5, 1); r.v[5] = __funnelshift_r(t5, t6, 1);
+    r.v[6] = __funnelshift_r(t6, t7, 1); r.v[7] = __funnelshift_r(t7, carry, 1);
 }
 __device__ __forceinline__ void fp_to_mont(U256& r, const U256& a) {
     U256 r2; u256_load(r2, DC_SM2_P_R2);
@@ -585,8 +643,7 @@ __device__ __forceinline__ void fn_sub(U256& r, const U256& a, const U256& b) {
     );
 }
 
-__device__ __forceinline__ void fn_mul(U256& r, const U256& a, const U256& b) {
-    U512 T; u512_mul_comba(T, a, b);
+__device__ __forceinline__ void fn_mont_red_u512(U256& r, const U512& T) {
     uint32_t m0=DC_SM2_N[0], m1=DC_SM2_N[1], m2=DC_SM2_N[2], m3=DC_SM2_N[3];
     uint32_t m4=DC_SM2_N[4], m5=DC_SM2_N[5], m6=DC_SM2_N[6], m7=DC_SM2_N[7];
     uint32_t lo=T.v[0], mid=0, hi=0;
@@ -627,6 +684,41 @@ __device__ __forceinline__ void fn_mul(U256& r, const U256& a, const U256& b) {
     );
     r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
     r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
+}
+__device__ __forceinline__ void fn_mul(U256& r, const U256& a, const U256& b) {
+    U512 T; u512_mul_comba(T, a, b); fn_mont_red_u512(r, T);
+}
+// v8.0 Lazy F_N mul-sub: r = (a*b - c*d)*R^{-1} mod SM2_N in ONE MontRed!
+__device__ __forceinline__ void fn_mul_sub_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
+    U512 p1, p2, s; uint32_t bw;
+    u512_mul_comba(p1, a, b); u512_mul_comba(p2, c, d);
+    asm volatile(
+        "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"
+        "subc.cc.u32 %2,  %19, %35;\n\t" "subc.cc.u32 %3,  %20, %36;\n\t"
+        "subc.cc.u32 %4,  %21, %37;\n\t" "subc.cc.u32 %5,  %22, %38;\n\t"
+        "subc.cc.u32 %6,  %23, %39;\n\t" "subc.cc.u32 %7,  %24, %40;\n\t"
+        "subc.cc.u32 %8,  %25, %41;\n\t" "subc.cc.u32 %9,  %26, %42;\n\t"
+        "subc.cc.u32 %10, %27, %43;\n\t" "subc.cc.u32 %11, %28, %44;\n\t"
+        "subc.cc.u32 %12, %29, %45;\n\t" "subc.cc.u32 %13, %30, %46;\n\t"
+        "subc.cc.u32 %14, %31, %47;\n\t" "subc.cc.u32 %15, %32, %48;\n\t"
+        "subc.u32    %16, 0,   0;\n\t"
+        : "=r"(s.v[0]),"=r"(s.v[1]),"=r"(s.v[2]),"=r"(s.v[3]),"=r"(s.v[4]),"=r"(s.v[5]),"=r"(s.v[6]),"=r"(s.v[7]),
+          "=r"(s.v[8]),"=r"(s.v[9]),"=r"(s.v[10]),"=r"(s.v[11]),"=r"(s.v[12]),"=r"(s.v[13]),"=r"(s.v[14]),"=r"(s.v[15]),"=r"(bw)
+        : "r"(p1.v[0]),"r"(p1.v[1]),"r"(p1.v[2]),"r"(p1.v[3]),"r"(p1.v[4]),"r"(p1.v[5]),"r"(p1.v[6]),"r"(p1.v[7]),
+          "r"(p1.v[8]),"r"(p1.v[9]),"r"(p1.v[10]),"r"(p1.v[11]),"r"(p1.v[12]),"r"(p1.v[13]),"r"(p1.v[14]),"r"(p1.v[15]),
+          "r"(p2.v[0]),"r"(p2.v[1]),"r"(p2.v[2]),"r"(p2.v[3]),"r"(p2.v[4]),"r"(p2.v[5]),"r"(p2.v[6]),"r"(p2.v[7]),
+          "r"(p2.v[8]),"r"(p2.v[9]),"r"(p2.v[10]),"r"(p2.v[11]),"r"(p2.v[12]),"r"(p2.v[13]),"r"(p2.v[14]),"r"(p2.v[15])
+    );
+    asm volatile(
+        "add.cc.u32  %0, %0, %8;\n\t"  "addc.cc.u32 %1, %1, %9;\n\t"
+        "addc.cc.u32 %2, %2, %10;\n\t" "addc.cc.u32 %3, %3, %11;\n\t"
+        "addc.cc.u32 %4, %4, %12;\n\t" "addc.cc.u32 %5, %5, %13;\n\t"
+        "addc.cc.u32 %6, %6, %14;\n\t" "addc.u32    %7, %7, %15;\n\t"
+        : "+r"(s.v[8]),"+r"(s.v[9]),"+r"(s.v[10]),"+r"(s.v[11]),"+r"(s.v[12]),"+r"(s.v[13]),"+r"(s.v[14]),"+r"(s.v[15])
+        : "r"(DC_SM2_N[0]&bw),"r"(DC_SM2_N[1]&bw),"r"(DC_SM2_N[2]&bw),"r"(DC_SM2_N[3]&bw),
+          "r"(DC_SM2_N[4]&bw),"r"(DC_SM2_N[5]&bw),"r"(DC_SM2_N[6]&bw),"r"(DC_SM2_N[7]&bw)
+    );
+    fn_mont_red_u512(r, s);
 }
 
 // ============================================================================
@@ -675,7 +767,69 @@ __device__ __forceinline__ void sm2_dbl_5x(Jac& P) {
     for (int d = 0; d < 5; ++d) sm2_dbl(P, P);
 }
 
-// Jacobian Mixed Addition (7M + 4S!)
+// v8.0 Scaled-Y Jacobian (W = 2*Y) for SM2 a = -3: saves fp_mul4, fp_mul8, 2 fp_dbl, 1 R64/dbl, AND replaces Z3 fp_mul with fp_sqr+fp_half!
+__device__ __forceinline__ void sm2_dbl_w_nz(Jac& R, const Jac& P) {
+    U256 delta, gamma, beta, alpha, alpha2, t1, t2, X3, W3, Z3;
+    fp_sqr(delta, P.Z);                     // Z^2
+    fp_sqr(gamma, P.Y);                     // W^2 = 4*Y^2
+    fp_mul(beta, P.X, gamma);               // 4*X*Y^2 (0 mul4!)
+    fp_sub(t1, P.X, delta);
+    fp_add(t2, P.X, delta);
+    fp_mul(alpha, t1, t2);
+    fp_tpl(alpha, alpha);                   // 3*(X^2 - Z^4)
+    fp_sqr(X3, alpha);
+    fp_dbl(t2, beta);
+    fp_sub(X3, X3, t2);                     // alpha^2 - 8*X*Y^2
+    fp_add(t1, P.Y, P.Z);
+    fp_sqr(Z3, t1);                         // (W+Z)^2 = 4*Y^2 + 4*Y*Z + Z^2 (36 IMAD vs 64!)
+    fp_sub(Z3, Z3, gamma);
+    fp_sub(Z3, Z3, delta);
+    fp_half(Z3, Z3);                        // Z3 = 2*Y*Z!
+    fp_sub(t1, beta, X3);
+    fp_dbl(alpha2, alpha);
+    fp_mul_sub_sqr_r64_lazy(W3, alpha2, t1, gamma); // W3 = 2*alpha*(beta-X3) - gamma^2 in ONE R64!
+    R.X = X3; R.Y = W3; R.Z = Z3; R.inf = false;
+}
+__device__ __forceinline__ void sm2_dbl_w(Jac& R, const Jac& P) {
+    if (P.inf || u256_is_zero(P.Y)) { jac_set_inf(R); return; }
+    sm2_dbl_w_nz(R, P);
+}
+__device__ __forceinline__ void sm2_dbl_w_5x(Jac& P) {
+    if (P.inf || u256_is_zero(P.Y)) return;
+    #pragma unroll 1
+    for (int d = 0; d < 5; ++d) sm2_dbl_w_nz(P, P);
+}
+__device__ __forceinline__ void sm2_add_mixed_w(Jac& R, const Jac& P, const Affine& Qw) {
+    if (P.inf) { jac_from_aff(R, Qw); return; }
+    U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, W3, Z3, t;
+    fp_sqr(Z1Z1, P.Z);
+    fp_mul(U2, Qw.x, Z1Z1);
+    fp_mul(t, P.Z, Z1Z1);
+    fp_mul(S2, Qw.y, t);                    // 2*y2*Z1^3
+    fp_sub(H, U2, P.X);
+    fp_sub(r, S2, P.Y);                     // 2*(y2*Z1^3 - Y1) (0 dbl!)
+    if (u256_is_zero(H)) {
+        if (u256_is_zero(r)) { sm2_dbl_w(R, P); return; }
+        jac_set_inf(R); return;
+    }
+    fp_sqr(HH, H);
+    fp_mul4(I, HH);
+    fp_mul(J, H, I);
+    fp_mul(V, P.X, I);
+    fp_sqr(X3, r);
+    fp_sub(X3, X3, J);
+    fp_dbl(t, V); fp_sub(X3, X3, t);
+    fp_sub(t, V, X3);
+    fp_mul_sub_r64_lazy(W3, r, t, P.Y, J);  // r*(V-X3) - W1*J in ONE R64!
+    fp_dbl(W3, W3);                         // W3 = 2*Y3!
+    fp_add(t, P.Z, H);
+    fp_sqr(Z3, t);
+    fp_sub(Z3, Z3, Z1Z1);
+    fp_sub(Z3, Z3, HH);
+    R.X = X3; R.Y = W3; R.Z = Z3; R.inf = false;
+}
+
+// Jacobian Mixed Addition (7M + 4S, v8.0 Lazy R64 Y3!)
 __device__ __forceinline__ void sm2_add_mixed(Jac& R, const Jac& P, const Affine& Q) {
     if (P.inf) { jac_from_aff(R, Q); return; }
     U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, Y3, Z3, t;
@@ -698,9 +852,8 @@ __device__ __forceinline__ void sm2_add_mixed(Jac& R, const Jac& P, const Affine
     fp_sub(X3, X3, J);
     fp_dbl(t, V); fp_sub(X3, X3, t);
     fp_sub(t, V, X3);
-    fp_mul(Y3, r, t);                       // 6M
-    fp_mul(t, P.Y, J);                      // 7M
-    fp_dbl(t, t); fp_sub(Y3, Y3, t);
+    U256 y2; fp_dbl(y2, P.Y);
+    fp_mul_sub_r64_lazy(Y3, r, t, y2, J);   // 6M+7M in ONE R64!
     fp_add(t, P.Z, H);
     fp_sqr(Z3, t);                          // 4S
     fp_sub(Z3, Z3, Z1Z1);
@@ -719,8 +872,34 @@ __device__ __forceinline__ Affine ldg_aff(const Affine* p) {
     return r;
 }
 
-// XYZZ Mixed Addition for strictly disjoint fixed-base windows (madd-2008-s: 8M + 2S, ZERO ABI call!)
-// Proof: for any k in [1, N-1], partial sum |s| < 2^(24*i-1) < 2^(24*i) <= |d_i*2^(24*i)| and sum < N => H != 0!
+__device__ __forceinline__ Affine ldcs_aff(const Affine* p) {
+    const uint4* q = reinterpret_cast<const uint4*>(p);
+    Affine r;
+    uint4 a = __ldcs(q + 0), b = __ldcs(q + 1), c = __ldcs(q + 2), d = __ldcs(q + 3);
+    r.x.v[0]=a.x; r.x.v[1]=a.y; r.x.v[2]=a.z; r.x.v[3]=a.w;
+    r.x.v[4]=b.x; r.x.v[5]=b.y; r.x.v[6]=b.z; r.x.v[7]=b.w;
+    r.y.v[0]=c.x; r.y.v[1]=c.y; r.y.v[2]=c.z; r.y.v[3]=c.w;
+    r.y.v[4]=d.x; r.y.v[5]=d.y; r.y.v[6]=d.z; r.y.v[7]=d.w;
+    return r;
+}
+
+// v8.0 XYZZ Affine+Affine First Addition (ONLY 4M + 2S + 1 Lazy R64 -> saves 4 full fp_muls!)
+__device__ __forceinline__ void xyzz_add_aff_aff(XYZZ& R, const Affine& P, const Affine& Q) {
+    U256 H, r, PP, PPP, Q1, X3, Y3, t;
+    fp_sub(H, Q.x, P.x);
+    fp_sub(r, Q.y, P.y);
+    fp_sqr(PP, H);                          // 1S
+    fp_mul(PPP, H, PP);                     // 1M
+    fp_mul(Q1, P.x, PP);                    // 2M
+    fp_sqr(X3, r);                          // 2S
+    fp_sub(X3, X3, PPP);
+    fp_dbl(t, Q1); fp_sub(X3, X3, t);
+    fp_sub(t, Q1, X3);
+    fp_mul_sub_r64_lazy(Y3, r, t, P.y, PPP);// 3M+4M in ONE R64!
+    R.X = X3; R.Y = Y3; R.ZZ = PP; R.ZZZ = PPP; R.inf = false;
+}
+
+// XYZZ Mixed Addition for strictly disjoint fixed-base windows (v8.0 Lazy R64 Y3!)
 __device__ __forceinline__ void xyzz_add_mixed_disjoint(XYZZ& R, const XYZZ& P, const Affine& Q) {
     if (P.inf) { xyzz_from_aff(R, Q); return; }
     U256 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
@@ -735,9 +914,7 @@ __device__ __forceinline__ void xyzz_add_mixed_disjoint(XYZZ& R, const XYZZ& P, 
     fp_sub(X3, X3, PPP);
     fp_dbl(t, Q1); fp_sub(X3, X3, t);
     fp_sub(t, Q1, X3);
-    fp_mul(Y3, r, t);                       // 5M
-    fp_mul(t, P.Y, PPP);                    // 6M
-    fp_sub(Y3, Y3, t);
+    fp_mul_sub_r64_lazy(Y3, r, t, P.Y, PPP);// 5M+6M in ONE R64!
     fp_mul(ZZ3, P.ZZ, PP);                  // 7M
     fp_mul(ZZZ3, P.ZZZ, PPP);               // 8M
     R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
@@ -852,15 +1029,16 @@ static void build_sm2_table_w24(Affine* d_tbl) {
     cudaFree(d_steps);
 }
 
-// Software-Pipelined w=24 XYZZ Fixed-Base Mul (overlaps GDDR7/TLB latency with 8M+2S ALU!)
+// v8.0 Software-Pipelined w=24 XYZZ Fixed-Base Mul (aff+aff 4M+2S first add + __ldcs on 5 GiB w0..w9!)
 __device__ __forceinline__ void sm2_fixed_mul_xyzz(XYZZ& acc, const U256& k, const Affine* __restrict__ tbl) {
     xyzz_set_inf(acc);
+    bool is_aff = false;
     int carry = 0;
     int val0 = (int)get_bits(k, 0, SM2_FIX_W);
     if (val0 > (int)SM2_FIX_HALF) { val0 -= (1 << SM2_FIX_W); carry = 1; }
     Affine pt_cur; bool has_cur = (val0 != 0);
     if (has_cur) {
-        pt_cur = ldg_aff(&tbl[(uint64_t)(val0 < 0 ? -val0 : val0) - 1ULL]);
+        pt_cur = ldcs_aff(&tbl[(uint64_t)(val0 < 0 ? -val0 : val0) - 1ULL]);
         if (val0 < 0) fp_neg(pt_cur.y, pt_cur.y);
     }
     #pragma unroll 1
@@ -877,24 +1055,36 @@ __device__ __forceinline__ void sm2_fixed_mul_xyzz(XYZZ& acc, const U256& k, con
             off = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF;
         }
         Affine pt_nxt; bool has_nxt = (val != 0);
-        if (has_nxt) pt_nxt = ldg_aff(&tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL]);
-        if (has_cur) xyzz_add_mixed_disjoint(acc, acc, pt_cur);
+        if (has_nxt) {
+            const Affine* p = &tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL];
+            pt_nxt = (i < SM2_FIX_FULL_WINS) ? ldcs_aff(p) : ldg_aff(p);
+        }
+        if (has_cur) {
+            if (acc.inf)     { xyzz_from_aff(acc, pt_cur); is_aff = true; }
+            else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); is_aff = false; }
+            else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+        }
         if (has_nxt && val < 0) fp_neg(pt_nxt.y, pt_nxt.y);
         pt_cur = pt_nxt; has_cur = has_nxt;
     }
-    if (has_cur) xyzz_add_mixed_disjoint(acc, acc, pt_cur);
+    if (has_cur) {
+        if (acc.inf)     { xyzz_from_aff(acc, pt_cur); }
+        else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); }
+        else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+    }
 }
 
-// Software-Pipelined w=24 XYZZ x-only Fixed-Base Mul (skips Y3 & ZZZ3 on final add for SM2 Sign!)
+// v8.0 Software-Pipelined w=24 XYZZ x-only Fixed-Base Mul (aff+aff 4M+2S first add + skips Y3 & ZZZ3 on final add!)
 __device__ __forceinline__ void sm2_fixed_mul_xonly(U256& X_out, U256& ZZ_out, const U256& k, const Affine* __restrict__ tbl) {
     XYZZ acc;
     xyzz_set_inf(acc);
+    bool is_aff = false;
     int carry = 0;
     int val0 = (int)get_bits(k, 0, SM2_FIX_W);
     if (val0 > (int)SM2_FIX_HALF) { val0 -= (1 << SM2_FIX_W); carry = 1; }
     Affine pt_cur; bool has_cur = (val0 != 0);
     if (has_cur) {
-        pt_cur = ldg_aff(&tbl[(uint64_t)(val0 < 0 ? -val0 : val0) - 1ULL]);
+        pt_cur = ldcs_aff(&tbl[(uint64_t)(val0 < 0 ? -val0 : val0) - 1ULL]);
         if (val0 < 0) fp_neg(pt_cur.y, pt_cur.y);
     }
     #pragma unroll 1
@@ -911,10 +1101,19 @@ __device__ __forceinline__ void sm2_fixed_mul_xonly(U256& X_out, U256& ZZ_out, c
             off = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF;
         }
         Affine pt_nxt; bool has_nxt = (val != 0);
-        if (has_nxt) pt_nxt = ldg_aff(&tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL]);
+        if (has_nxt) {
+            const Affine* p = &tbl[off + (uint64_t)(val < 0 ? -val : val) - 1ULL];
+            pt_nxt = (i < SM2_FIX_FULL_WINS) ? ldcs_aff(p) : ldg_aff(p);
+        }
         if (has_cur) {
-            if (i < SM2_FIX_FULL_WINS || has_nxt) xyzz_add_mixed_disjoint(acc, acc, pt_cur);
-            else { xyzz_add_mixed_xonly(X_out, ZZ_out, acc, pt_cur); return; }
+            if (i < SM2_FIX_FULL_WINS || has_nxt) {
+                if (acc.inf)     { xyzz_from_aff(acc, pt_cur); is_aff = true; }
+                else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); is_aff = false; }
+                else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+            } else {
+                xyzz_add_mixed_xonly(X_out, ZZ_out, acc, pt_cur);
+                return;
+            }
         }
         if (has_nxt && val < 0) fp_neg(pt_nxt.y, pt_nxt.y);
         pt_cur = pt_nxt; has_cur = has_nxt;
@@ -923,35 +1122,79 @@ __device__ __forceinline__ void sm2_fixed_mul_xonly(U256& X_out, U256& ZZ_out, c
     else { X_out = acc.X; ZZ_out = acc.ZZ; }
 }
 
-// Low-register L1-prefetched [s]G added directly into existing Jacobian accumulator (for SM2 Verify!)
-__device__ __forceinline__ void sm2_fixed_add_into_jac(Jac& acc, const U256& k, const Affine* __restrict__ tbl) {
-    int32_t vals[11];
-    int carry = 0;
-    #pragma unroll
-    for (int i = 0; i < SM2_FIX_FULL_WINS; ++i) {
-        int v = (int)get_bits(k, i * SM2_FIX_W, SM2_FIX_W) + carry;
-        carry = 0;
-        if (v > (int)SM2_FIX_HALF) { v -= (1 << SM2_FIX_W); carry = 1; }
-        vals[i] = v;
+// Zero-spill software-pipelined Scaled-Y (W=2Y) [s]G added directly into Jacobian-W accumulator (for SM2 Verify!)
+__device__ __forceinline__ void sm2_add_mixed_w_xonly(U256& X_out, U256& Z_out, const Jac& P, const Affine& Qw) {
+    if (P.inf) { X_out = Qw.x; fp_set_one(Z_out); return; }
+    U256 Z1Z1, U2, S2, H, HH, I, J, r, V, t;
+    fp_sqr(Z1Z1, P.Z);
+    fp_mul(U2, Qw.x, Z1Z1);
+    fp_mul(t, P.Z, Z1Z1);
+    fp_mul(S2, Qw.y, t);
+    fp_sub(H, U2, P.X);
+    fp_sub(r, S2, P.Y);
+    if (u256_is_zero(H)) {
+        if (u256_is_zero(r)) { Jac R; sm2_dbl_w(R, P); X_out = R.X; Z_out = R.Z; return; }
+        u256_zero(X_out); u256_zero(Z_out); return;
     }
-    vals[10] = (int)(k.v[7] >> 16) + carry;
+    fp_sqr(HH, H);
+    fp_dbl(I, HH); fp_dbl(I, I);
+    fp_mul(J, H, I);
+    fp_mul(V, P.X, I);
+    fp_sqr(X_out, r); fp_sub(X_out, X_out, J); fp_dbl(t, V); fp_sub(X_out, X_out, t);
+    fp_add(t, P.Z, H); fp_sqr(Z_out, t); fp_sub(Z_out, Z_out, Z1Z1); fp_sub(Z_out, Z_out, HH);
+}
+
+__device__ __forceinline__ void sm2_fixed_add_into_jacw_xonly(
+    U256& X_out, U256& Z_out, bool& inf_out, Jac& acc, const U256& k, const Affine* __restrict__ tbl)
+{
+    int carry = 0;
+    int val_cur = (int)get_bits(k, 0, SM2_FIX_W);
+    if (val_cur > (int)SM2_FIX_HALF) { val_cur -= (1 << SM2_FIX_W); carry = 1; }
+    uint64_t off_cur = 0ULL;
+    if (val_cur != 0) {
+        const Affine* p = &tbl[(uint64_t)(val_cur < 0 ? -val_cur : val_cur) - 1ULL];
+        asm volatile("prefetch.global.L1 [%0];\n\t" :: "l"(p));
+    }
     #pragma unroll 1
-    for (int i = 0; i <= 10; ++i) {
-        if (i + 1 <= 10) {
-            int vn = vals[i + 1];
-            if (vn != 0) {
-                uint64_t offn = (uint64_t)(i + 1) * SM2_FIX_HALF;
-                const Affine* pn = &tbl[offn + (uint64_t)(vn < 0 ? -vn : vn) - 1ULL];
-                asm volatile("prefetch.global.L1 [%0];" :: "l"(pn));
+    for (int i = 1; i <= SM2_FIX_FULL_WINS; ++i) {
+        int val_nxt; uint64_t off_nxt;
+        if (i < SM2_FIX_FULL_WINS) {
+            val_nxt = (int)get_bits(k, i * SM2_FIX_W, SM2_FIX_W) + carry;
+            carry = 0;
+            if (val_nxt > (int)SM2_FIX_HALF) { val_nxt -= (1 << SM2_FIX_W); carry = 1; }
+            off_nxt = (uint64_t)i * SM2_FIX_HALF;
+        } else {
+            val_nxt = (int)(k.v[7] >> 16) + carry;
+            off_nxt = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF;
+        }
+        if (val_nxt != 0) {
+            const Affine* pn = &tbl[off_nxt + (uint64_t)(val_nxt < 0 ? -val_nxt : val_nxt) - 1ULL];
+            asm volatile("prefetch.global.L1 [%0];\n\t" :: "l"(pn));
+        }
+        if (val_cur != 0) {
+            const Affine* pc = &tbl[off_cur + (uint64_t)(val_cur < 0 ? -val_cur : val_cur) - 1ULL];
+            Affine pt = ldcs_aff(pc);
+            if (val_cur < 0) fp_neg(pt.y, pt.y);
+            fp_dbl(pt.y, pt.y); // Scaled-Y W = 2*Y!
+            if (i < SM2_FIX_FULL_WINS || val_nxt != 0) {
+                sm2_add_mixed_w(acc, acc, pt);
+            } else {
+                sm2_add_mixed_w_xonly(X_out, Z_out, acc, pt);
+                inf_out = u256_is_zero(Z_out);
+                return;
             }
         }
-        int v = vals[i];
-        if (v != 0) {
-            uint64_t off = (uint64_t)i * SM2_FIX_HALF;
-            Affine pt = ldg_aff(&tbl[off + (uint64_t)(v < 0 ? -v : v) - 1ULL]);
-            if (v < 0) fp_neg(pt.y, pt.y);
-            sm2_add_mixed(acc, acc, pt);
-        }
+        val_cur = val_nxt; off_cur = off_nxt;
+    }
+    if (val_cur != 0) {
+        const Affine* pc = &tbl[off_cur + (uint64_t)(val_cur < 0 ? -val_cur : val_cur) - 1ULL];
+        Affine pt = ldg_aff(pc);
+        if (val_cur < 0) fp_neg(pt.y, pt.y);
+        fp_dbl(pt.y, pt.y);
+        sm2_add_mixed_w_xonly(X_out, Z_out, acc, pt);
+        inf_out = u256_is_zero(Z_out);
+    } else {
+        X_out = acc.X; Z_out = acc.Z; inf_out = acc.inf;
     }
 }
 
@@ -1025,7 +1268,7 @@ void k_sm2_fixed_s1(U256* __restrict__ Xs, U256* __restrict__ Ys,
 }
 
 template<int K = 16>
-__global__ __launch_bounds__(64, 8)
+__global__ __launch_bounds__(32, 16)
 void k_sm2_fixed_s2(Affine* __restrict__ out,
                     const U256* __restrict__ Xs, const U256* __restrict__ Ys,
                     const U256* __restrict__ ZZs, const U256* __restrict__ ZZZs, int stride) {
@@ -1070,8 +1313,8 @@ void k_sm2_sign_s1(U256* __restrict__ Xs, U256* __restrict__ ZZs,
     ZZs[i] = ZZ;
 }
 
-template<int K = 16>
-__global__ __launch_bounds__(64, 8)
+template<int K = 32>
+__global__ __launch_bounds__(32, 16)
 void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
                    const U256* __restrict__ Xs, const U256* __restrict__ ZZs,
                    const U256* __restrict__ es, const U256* __restrict__ ks,
@@ -1087,90 +1330,110 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
         pref[k] = prod;
     }
     U256 inv; fp_inv(inv, prod);
+    fp_from_mont(inv, inv); // v8.0: normal-form inv -> eliminates K fp_from_monts inside loop!
     U256 zero; u256_zero(zero);
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
-        U256 izz, x1_m, x1, r, t1, t2, s;
+        U256 izz, x1, r, s;
         if (k > 0) { fp_mul(izz, inv, pref[k - 1]); fp_mul(inv, inv, ZZs[i]); }
         else izz = inv;
-        fp_mul(x1_m, Xs[i], izz);
-        fp_from_mont(x1, x1_m);
+        fp_mul(x1, Xs[i], izz); // (x1*ZZ*R) * (ZZ^-1) * R^-1 = normal x1 directly!
         fn_add(x1, x1, zero);
         fn_add(r, es[i], x1);
-        fn_mul(t1, ks[i], inv1d_R[i]);
-        fn_mul(t2, r, dA_inv1d_R[i]);
-        fn_sub(s, t1, t2);
+        fn_mul_sub_lazy(s, ks[i], inv1d_R[i], r, dA_inv1d_R[i]); // v8.0: 1 fn_mont_red instead of 2!
         r_out[i] = r;
         s_out[i] = s;
     }
 }
 
-// 3. SM2 v7.0 Zero-Spill L2-Tiled Unknown PMul & Verify (TILE=18,432 -> 18.0 MiB d_t16 <= 32 MiB L2, 0 B spills!)
+// 3. SM2 v8.0 Scaled-Y (W=2Y) 8-Dbl+7-Add Precomp + L2-Tiled Unknown PMul & Verify!
+template<int K = 1>
 __global__ __launch_bounds__(64, 8)
-void k_sm2_precomp_w5_v5(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    Affine P_in = ldg_aff(&Ps[i]);
-    Affine P;
-    fp_to_mont(P.x, P_in.x);
-    fp_to_mont(P.y, P_in.y);
-    d_t16[(size_t)0 * n + i] = P;
-    Jac cur; jac_from_aff(cur, P);
-    sm2_dbl(cur, cur); // 2P
-    U256 Z[15], pref[15], prod;
+void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    const int n = stride * K;
+    U256 Z[K * 15], pref[K * 15], prod;
     fp_set_one(prod);
     #pragma unroll 1
-    for (int s = 0; s < 15; ++s) {
-        Affine tmp; tmp.x = cur.X; tmp.y = cur.Y;
-        d_t16[(size_t)(s + 1) * n + i] = tmp;
-        U256 zv = cur.Z; if (cur.inf || u256_is_zero(zv)) fp_set_one(zv);
-        Z[s] = zv;
-        if (s == 0) prod = zv; else fp_mul(prod, prod, zv);
-        pref[s] = prod;
-        if (s < 14) sm2_add_mixed(cur, cur, P);
+    for (int b = 0; b < K; ++b) {
+        int i = tid + b * stride;
+        int base = b * 15;
+        Affine P_in = ldg_aff(&Ps[i]);
+        Affine Pw;
+        fp_to_mont(Pw.x, P_in.x);
+        fp_to_mont(Pw.y, P_in.y);
+        fp_dbl(Pw.y, Pw.y); // W = 2*Y in Montgomery form!
+        d_t16[(size_t)0 * n + i] = Pw;
+
+        auto push = [&](int slot, const Jac& pt) {
+            Affine tmp; tmp.x = pt.X; tmp.y = pt.Y;
+            d_t16[(size_t)slot * n + i] = tmp;
+            U256 zv = pt.Z; if (pt.inf || u256_is_zero(zv)) fp_set_one(zv);
+            int idx = base + (slot - 1);
+            Z[idx] = zv;
+            if (idx == 0) prod = zv; else fp_mul(prod, prod, zv);
+            pref[idx] = prod;
+        };
+
+        Jac cur; jac_from_aff(cur, Pw);
+        sm2_dbl_w_nz(cur, cur);        push(1, cur); // 2P
+        sm2_add_mixed_w(cur, cur, Pw); push(2, cur); // 3P
+        #pragma unroll 1
+        for (int k = 2; k <= 8; ++k) {
+            Affine par = d_t16[(size_t)(k - 1) * n + i];
+            cur.X = par.x; cur.Y = par.y; cur.Z = Z[base + (k - 2)]; cur.inf = false;
+            sm2_dbl_w_nz(cur, cur); push(2 * k - 1, cur); // (2k)P
+            if (k < 8) {
+                sm2_add_mixed_w(cur, cur, Pw); push(2 * k, cur); // (2k+1)P
+            }
+        }
     }
     U256 inv; fp_inv(inv, prod);
     #pragma unroll 1
-    for (int s = 14; s >= 0; --s) {
+    for (int idx = K * 15 - 1; idx >= 0; --idx) {
+        int b = idx / 15;
+        int s = idx % 15;
+        int i = tid + b * stride;
         U256 zi, z2, z3;
-        if (s > 0) { fp_mul(zi, inv, pref[s - 1]); fp_mul(inv, inv, Z[s]); }
+        if (idx > 0) { fp_mul(zi, inv, pref[idx - 1]); fp_mul(inv, inv, Z[idx]); }
         else zi = inv;
         Affine pt = d_t16[(size_t)(s + 1) * n + i];
         fp_sqr(z2, zi); fp_mul(z3, z2, zi);
         fp_mul(pt.x, pt.x, z2);
-        fp_mul(pt.y, pt.y, z3);
+        fp_mul(pt.y, pt.y, z3); // preserves W = 2*y!
         d_t16[(size_t)(s + 1) * n + i] = pt;
     }
+}
+
+__device__ __forceinline__ int sm2_booth_w5(const U256& k, int w) {
+    int bit = w * 5;
+    int raw = (int)get_bits(k, bit, 5);
+    int prev = (w > 0) ? (int)((k.v[(bit - 1) >> 5] >> ((bit - 1) & 31)) & 1u) : 0;
+    int top = (raw >> 4) & 1;
+    return raw + prev - (top << 5);
 }
 
 __device__ __forceinline__ void sm2_unknown_mul_from_t16(
     Jac& acc, const Affine* __restrict__ d_t16, const U256& k, int i, int n)
 {
-    int8_t digits[52]; int carry = 0;
-    #pragma unroll
-    for (int w = 0; w < 51; ++w) {
-        int val = (int)get_bits(k, w * 5, 5) + carry; carry = 0;
-        if (val > 16) { val -= 32; carry = 1; }
-        digits[w] = (int8_t)val;
-    }
-    digits[51] = (int8_t)((int)((k.v[7] >> 31) & 1u) + carry);
-
-    if (digits[51] > 0) jac_from_aff(acc, ldg_aff(&d_t16[(size_t)(digits[51] - 1) * n + i]));
+    int top_d = (int)((k.v[7] >> 31) & 1u) + (int)((k.v[7] >> 30) & 1u);
+    if (top_d > 0) jac_from_aff(acc, ldg_aff(&d_t16[(size_t)(top_d - 1) * n + i]));
     else jac_set_inf(acc);
 
     #pragma unroll 1
     for (int w = 50; w >= 0; --w) {
-        int d = digits[w];
+        int d = sm2_booth_w5(k, w);
         Affine pt;
         if (d != 0) {
             int idx = (d < 0) ? -d : d;
-            pt = ldg_aff(&d_t16[(size_t)(idx - 1) * n + i]); // L2-hot read overlapped with 5 doublings!
+            pt = ldg_aff(&d_t16[(size_t)(idx - 1) * n + i]); // Zero-stack Booth w5 + overlapped L2-hot load!
         }
-        sm2_dbl_5x(acc);
+        sm2_dbl_w_5x(acc);
         if (d != 0) {
             if (d < 0) fp_neg(pt.y, pt.y);
-            sm2_add_mixed(acc, acc, pt);
+            sm2_add_mixed_w(acc, acc, pt);
         }
     }
 }
@@ -1188,6 +1451,7 @@ void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* _
     if (i >= n) return;
     Jac acc;
     sm2_unknown_mul_from_t16(acc, d_t16, ks[i], i, n);
+    if (!acc.inf) fp_half(acc.Y, acc.Y); // unscale W = 2*Y -> Y!
     stcs_u256(&Xs[i], acc.X);
     stcs_u256(&Ys[i], acc.Y);
     U256 zv = acc.Z; if (acc.inf || u256_is_zero(zv)) fp_set_one(zv);
@@ -1225,7 +1489,7 @@ void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
     }
 }
 
-// 4. SM2 Verify v7.0 — Zero-Spill Lazy-Reload + L2-Hot d_t16 + Zero Inversion!
+// 4. SM2 Verify v8.0 — Zero-Spill Scaled-Y W=2Y Software-Pipelined + x-only Final Add + Zero Inversion!
 __global__ __launch_bounds__(64, 8)
 void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
                           const U256* __restrict__ rs, const U256* __restrict__ ss,
@@ -1237,27 +1501,28 @@ void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
     {
         U256 r0 = rs[i], s0 = ss[i], t;
         fn_add(t, r0, s0);
-        sm2_unknown_mul_from_t16(V, d_t16, t, i, n);
+        sm2_unknown_mul_from_t16(V, d_t16, t, i, n); // stays in Scaled-Y W = 2*Y!
     }
+    U256 VX, VZ; bool Vinf = false;
     {
         U256 s0 = ss[i];
-        sm2_fixed_add_into_jac(V, s0, tbl);
+        sm2_fixed_add_into_jacw_xonly(VX, VZ, Vinf, V, s0, tbl);
     }
-    if (V.inf) { ok_out[i] = 0; return; }
+    if (Vinf) { ok_out[i] = 0; return; }
 
     U256 r0 = rs[i], e0 = es[i], x_exp, x_exp_m, z2, rhs, diff;
     fn_sub(x_exp, r0, e0);
     fp_to_mont(x_exp_m, x_exp);
-    fp_sqr(z2, V.Z);
+    fp_sqr(z2, VZ);
     fp_mul(rhs, x_exp_m, z2);
-    fp_sub(diff, V.X, rhs);
+    fp_sub(diff, VX, rhs);
     if (u256_is_zero(diff)) { ok_out[i] = 1u; return; }
 
     U256 n_u, n_m; u256_load(n_u, DC_SM2_N);
     fp_to_mont(n_m, n_u);
     fp_add(x_exp_m, x_exp_m, n_m);
     fp_mul(rhs, x_exp_m, z2);
-    fp_sub(diff, V.X, rhs);
+    fp_sub(diff, VX, rhs);
     ok_out[i] = u256_is_zero(diff) ? 1u : 0u;
 }
 
@@ -1316,12 +1581,14 @@ __global__ void k_verify_sm2_tv(int* flags, const Affine* tbl) {
     Affine PA_m; fp_to_mont(PA_m.x, exp_pax); fp_to_mont(PA_m.y, exp_pay);
     Jac V;
     sm2_unknown_mul_jac(V, PA_m, t);
-    sm2_fixed_add_into_jac(V, s, tbl);
+    if (!V.inf) fp_dbl(V.Y, V.Y);
+    U256 VX, VZ; bool Vinf = false;
+    sm2_fixed_add_into_jacw_xonly(VX, VZ, Vinf, V, s, tbl);
     U256 x_exp, x_exp_m, rhs, diff; fn_sub(x_exp, r, e);
     fp_to_mont(x_exp_m, x_exp);
-    fp_sqr(z2, V.Z); fp_mul(rhs, x_exp_m, z2);
-    fp_sub(diff, V.X, rhs);
-    flags[3] = u256_is_zero(diff) ? 1 : 0;
+    fp_sqr(z2, VZ); fp_mul(rhs, x_exp_m, z2);
+    fp_sub(diff, VX, rhs);
+    flags[3] = (!Vinf && u256_is_zero(diff)) ? 1 : 0;
 
     // 5. Check Zero-Mul Solinas divsteps-30 fp_inv == Fermat across edge cases + random
     int ok_inv = 1;
@@ -1394,10 +1661,15 @@ void run_sm2_benchmark(int runs) {
     build_sm2_table_w24(d_tbl);
     reset_l2_persisting_window(0);
 
-    // Exact wave multiples on ANY GPU (sms * 8 blks/SM per wave; VRAM-safe from 12 GiB to 192 GiB!):
-    // On RTX 5060 Ti (36 SMs, 16 GiB): TILE_S=589,824, N_VER=589,824, N_UNK=1,179,648, N_FAST=9,437,184 (exact v7.0!)
-    const int unit   = sms * 64 * 256; // 2 full waves on s2<16>, 1 full wave on s2<32>
-    const int TILE_S = unit;
+    // Exact wave multiples on ANY GPU (sms * 8 blks/SM per wave; L2-resident inter-stage tiles!):
+    // On RTX 5060 Ti (36 SMs, 32 MiB L2):
+    //   TILE_SIGN = 294,912 -> Xs+ZZs = 18.0 MiB <= 32 MiB L2, s2<16> = 1 full wave (288 blks)!
+    //   TILE_FIX  = 147,456 -> Xs+Ys+ZZs+ZZZs = 18.0 MiB <= 32 MiB L2, s2<8> = 1 full wave (288 blks)!
+    //   TILE_U    =  18,432 -> d_t16 = 18.0 MiB <= 32 MiB L2, precomp+loop = 1 full wave (288 blks)!
+    const int unit      = sms * 64 * 256; // 2 full waves on s2<16>, 1 full wave on s2<32>
+    const int TILE_SIGN = sms * 64 * 128; // 18.0 MiB L2-resident + s2<32> @ 32t = 1 full wave!
+    const int TILE_FIX  = sms * 64 * 128; // 2 full waves on s2<16> @ 32t -> >=99.2% hardware SM active!
+    const int TILE_U    = sms * 64 * 16;  // 36,864 -> 1 full wave on precomp<2> (2x fewer fp_invs & launches!)
     size_t avail = (hw.vram_bytes > (6800ULL << 20)) ? (hw.vram_bytes - (6800ULL << 20)) : (2500ULL << 20);
     int unk_mult = (sms == 36) ? 2 : std::max(1, std::min(4, (int)((avail * 35 / 100) / ((size_t)unit * 1088ULL))));
     int fast_mult = (sms == 36) ? 16 : std::max(4, std::min(16, (int)((avail * 55 / 100) / ((size_t)unit * 384ULL))));
@@ -1422,7 +1694,7 @@ void run_sm2_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ZZZ,        (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_PA,         (size_t)N_UNK  * sizeof(Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out,        (size_t)N_FAST * sizeof(Affine)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_t16,        (size_t)16 * N_UNK * sizeof(Affine)));
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_t16,        (size_t)16 * TILE_U * sizeof(Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ok,         (size_t)N_VER));
 
     k_sm2_fill_scalars<<<N_FAST/256, 256>>>(d_e, N_FAST, 0x11111111u);
@@ -1433,30 +1705,36 @@ void run_sm2_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_dA_inv1d_R + (size_t)rep * N_UNK, d_dA_inv1d_R, (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
     }
 
-    // Wave-aligned 2-kernel Sign & Fixed PMul (K=16 -> 0 B spills, 512 B L1-hot pref[16]!)
+    // L2-resident wave-aligned v8.0 pipelines (18 MiB L2-hot + K=32 Sign / K=16 Fixed @ 32t!)
     auto run_sign_v7 = [&](int n) {
-        for (int off = 0; off < n; off += TILE_S) {
-            int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
+        for (int off = 0; off < n; off += TILE_SIGN) {
+            int cur = (n - off < TILE_SIGN) ? (n - off) : TILE_SIGN;
             k_sm2_sign_s1<<<cur / 64, 64>>>(d_X, d_ZZ, d_k + off, d_tbl, cur);
-            k_sm2_sign_s2<16><<<(cur / 16) / 64, 64>>>(
+            k_sm2_sign_s2<32><<<(cur / 32) / 32, 32>>>(
                 d_r + off, d_s + off, d_X, d_ZZ, d_e + off, d_k + off,
-                d_inv1d_R + off, d_dA_inv1d_R + off, cur / 16);
+                d_inv1d_R + off, d_dA_inv1d_R + off, cur / 32);
         }
     };
     auto run_fixed_v7 = [&](int n) {
-        for (int off = 0; off < n; off += TILE_S) {
-            int cur = (n - off < TILE_S) ? (n - off) : TILE_S;
+        for (int off = 0; off < n; off += TILE_FIX) {
+            int cur = (n - off < TILE_FIX) ? (n - off) : TILE_FIX;
             k_sm2_fixed_s1<<<cur / 64, 64>>>(d_X, d_Y, d_ZZ, d_ZZZ, d_k + off, d_tbl, cur);
-            k_sm2_fixed_s2<16><<<(cur / 16) / 64, 64>>>(d_out + off, d_X, d_Y, d_ZZ, d_ZZZ, cur / 16);
+            k_sm2_fixed_s2<16><<<(cur / 16) / 32, 32>>>(d_out + off, d_X, d_Y, d_ZZ, d_ZZZ, cur / 16);
         }
     };
     auto run_verify_v7 = [&](int n) {
-        k_sm2_precomp_w5_v5<<<n / 64, 64>>>(d_t16, d_PA, n);
-        k_sm2_verify_loop_w5<<<n / 64, 64>>>(d_ok, d_r, d_s, d_e, d_t16, d_tbl, n);
+        for (int off = 0; off < n; off += TILE_U) {
+            int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
+            k_sm2_precomp_w5_v8<2><<<(cur / 2) / 64, 64>>>(d_t16, d_PA + off, cur / 2);
+            k_sm2_verify_loop_w5<<<cur / 64, 64>>>(d_ok + off, d_r + off, d_s + off, d_e + off, d_t16, d_tbl, cur);
+        }
     };
     auto run_unk_v7 = [&](int n) {
-        k_sm2_precomp_w5_v5<<<n / 64, 64>>>(d_t16, d_PA, n);
-        k_sm2_unk_loop_w5_jac<<<n / 64, 64>>>(d_X, d_Y, d_ZZ, d_t16, d_k, n);
+        for (int off = 0; off < n; off += TILE_U) {
+            int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
+            k_sm2_precomp_w5_v8<2><<<(cur / 2) / 64, 64>>>(d_t16, d_PA + off, cur / 2);
+            k_sm2_unk_loop_w5_jac<<<cur / 64, 64>>>(d_X + off, d_Y + off, d_ZZ + off, d_t16, d_k + off, cur);
+        }
         k_sm2_unk_to_aff_v5<32><<<(n / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, n / 32);
     };
 
@@ -1479,7 +1757,7 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v7.0: Table=%.2f MB, w=%d, Zero-Spill Lazy-Reload + 2K Solinas) ===\n",
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v8.0: Table=%.2f MB, w=%d, Scaled-Y W=2Y + 2K Solinas) ===\n",
            hw.name, tbl_bytes / 1048576.0, SM2_FIX_W);
 
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
