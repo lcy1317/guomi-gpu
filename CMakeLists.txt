@@ -36,7 +36,7 @@ set(GUOMI_CORE_SOURCES
 set(GUOMI_SM2_CUDA_SOURCES src/backends/cuda/sm2/sm2_cuda.cu)
 set(GUOMI_SM3_CUDA_SOURCES src/backends/cuda/sm3/sm3_cuda.cu)
 set(GUOMI_SM4_CUDA_SOURCES src/backends/cuda/sm4/sm4_cuda.cu)
-set(GUOMI_SM9_CUDA_SOURCES src/backends/cuda/sm9/sm9_cuda.cu)
+set(GUOMI_SM9_CUDA_SOURCES src/backends/cuda/sm9/sm9_cuda.cu src/backends/cuda/sm9/sm9_api_cuda.cu)
 
 add_library(guomi_gpu STATIC
     ${GUOMI_CORE_SOURCES}
@@ -73,3 +73,24 @@ foreach(ALGO sm2 sm3 sm4 sm9)
     add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
     target_link_libraries(bench_${ALGO} PRIVATE guomi_gpu)
 endforeach()
+
+# Tier-3 Host-to-Host End-to-End benchmark (H2D + Kernel + D2H + Sync)
+add_executable(bench_e2e benchmarks/bench_e2e.cu)
+target_include_directories(bench_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(bench_e2e PRIVATE guomi_gpu)
+
+# Minimal application integration example
+add_executable(demo_guomi examples/demo_guomi.cpp)
+target_link_libraries(demo_guomi PRIVATE guomi_gpu)
+
+# Optional GmSSL 3.x cross-library interoperability test suite (-DGUOMI_GMSSL_DIR=/path/to/GmSSL)
+set(GUOMI_GMSSL_DIR "" CACHE PATH "Optional path to built GmSSL 3.x root directory for cross-library interop tests")
+if(GUOMI_GMSSL_DIR AND EXISTS "${GUOMI_GMSSL_DIR}/include/gmssl/sm9.h")
+    find_library(GMSSL_LIB NAMES gmssl PATHS "${GUOMI_GMSSL_DIR}/build/bin" "${GUOMI_GMSSL_DIR}/lib" NO_DEFAULT_PATH)
+    if(GMSSL_LIB)
+        message(STATUS "[guomi-gpu] Enabling GmSSL 3.x cross-library interop target: ${GMSSL_LIB}")
+        add_executable(test_gmssl_interop tests/test_gmssl_interop.cu)
+        target_include_directories(test_gmssl_interop PRIVATE "${GUOMI_GMSSL_DIR}/include")
+        target_link_libraries(test_gmssl_interop PRIVATE guomi_gpu "${GMSSL_LIB}")
+    endif()
+endif()

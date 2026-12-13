@@ -1119,6 +1119,85 @@ __device__ __forceinline__ void fp_mul_sub_lazy(U256& r, const U256& a, const U2
     r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
     r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
 }
+// v9.0 Lazy Fp mul-sub-sqr: r = (a*b - c^2)*R^{-1} mod Q using ONLY ONE Montgomery reduction & fp_sqr_u512!
+__device__ __forceinline__ void fp_mul_sub_sqr_lazy(U256& r, const U256& a, const U256& b, const U256& c) {
+    U512 p1, p2;
+    fp_mul_u512(p1, a, b);
+    fp_sqr_u512(p2, c);
+    U544 T;
+    asm volatile(
+        "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"
+        "subc.cc.u32 %2,  %19, %35;\n\t" "subc.cc.u32 %3,  %20, %36;\n\t"
+        "subc.cc.u32 %4,  %21, %37;\n\t" "subc.cc.u32 %5,  %22, %38;\n\t"
+        "subc.cc.u32 %6,  %23, %39;\n\t" "subc.cc.u32 %7,  %24, %40;\n\t"
+        "subc.cc.u32 %8,  %25, %41;\n\t" "subc.cc.u32 %9,  %26, %42;\n\t"
+        "subc.cc.u32 %10, %27, %43;\n\t" "subc.cc.u32 %11, %28, %44;\n\t"
+        "subc.cc.u32 %12, %29, %45;\n\t" "subc.cc.u32 %13, %30, %46;\n\t"
+        "subc.cc.u32 %14, %31, %47;\n\t" "subc.cc.u32 %15, %32, %48;\n\t"
+        "subc.u32    %16, 0,   0;\n\t"
+        : "=r"(T.v[0]),"=r"(T.v[1]),"=r"(T.v[2]),"=r"(T.v[3]),"=r"(T.v[4]),"=r"(T.v[5]),"=r"(T.v[6]),"=r"(T.v[7]),
+          "=r"(T.v[8]),"=r"(T.v[9]),"=r"(T.v[10]),"=r"(T.v[11]),"=r"(T.v[12]),"=r"(T.v[13]),"=r"(T.v[14]),"=r"(T.v[15]),"=r"(T.hi)
+        : "r"(p1.v[0]),"r"(p1.v[1]),"r"(p1.v[2]),"r"(p1.v[3]),"r"(p1.v[4]),"r"(p1.v[5]),"r"(p1.v[6]),"r"(p1.v[7]),
+          "r"(p1.v[8]),"r"(p1.v[9]),"r"(p1.v[10]),"r"(p1.v[11]),"r"(p1.v[12]),"r"(p1.v[13]),"r"(p1.v[14]),"r"(p1.v[15]),
+          "r"(p2.v[0]),"r"(p2.v[1]),"r"(p2.v[2]),"r"(p2.v[3]),"r"(p2.v[4]),"r"(p2.v[5]),"r"(p2.v[6]),"r"(p2.v[7]),
+          "r"(p2.v[8]),"r"(p2.v[9]),"r"(p2.v[10]),"r"(p2.v[11]),"r"(p2.v[12]),"r"(p2.v[13]),"r"(p2.v[14]),"r"(p2.v[15])
+    );
+    uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
+    uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
+    uint32_t lo=T.v[0], mid=0, hi=0;
+    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
+    #define SHIFT() lo = mid; mid = hi; hi = 0;
+    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
+    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
+    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
+    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
+    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
+    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
+    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
+    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
+    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
+    #undef SHIFT
+    int32_t shi = (int32_t)lo + T.hi;
+    uint32_t nmask = (uint32_t)(shi >> 31);
+    asm volatile(
+        "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
+        "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
+        "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
+        "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
+        "addc.u32    %8, %8, 0;\n\t"
+        : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
+        : "r"(m0&nmask),"r"(m1&nmask),"r"(m2&nmask),"r"(m3&nmask),
+          "r"(m4&nmask),"r"(m5&nmask),"r"(m6&nmask),"r"(m7&nmask)
+    );
+    uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
+    asm volatile(
+        "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
+        "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
+        "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
+        "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
+        "subc.u32    %8, %25, 0;\n\t"
+        : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
+        : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),
+          "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"((uint32_t)shi)
+    );
+    r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
+    r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
+}
 // v8.0 Lazy Fp mul-sub-dbl: r = 2*(a*b - c*d)*R^{-1} mod Q using ONLY ONE Montgomery reduction!
 __device__ __forceinline__ void fp_mul_sub_dbl_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
     U512 p1, p2;
@@ -1563,7 +1642,7 @@ __device__ __forceinline__ void fp2_sqr_u544(Fp2Dbl544& r, const Fp2& a) {
     u544_add(r.c1, u1, u1);
 }
 
-// Low-register inlined Comba U544 Fp2 mul (ILP=2 dual Comba!)
+// Low-register inlined Comba U544 Fp2 mul (ILP=2 dual Comba, 0 spill in 252-reg G2!)
 __device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
     U512 v0, v1;
     fp_mul_u512_x2(v0, a.c0, b.c0, v1, a.c1, b.c1);
@@ -1589,34 +1668,64 @@ __device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
     r.c0 = rc0;
 }
 
-// Low-register inlined Comba U544 Fp2 sqr (ONLY 2 Fp muls!)
+__device__ __forceinline__ void fp2_mul_lo_in(Fp2& r, const Fp2& a, const Fp2& b) {
+    fp2_mul_in(r, a, b);
+}
+
+// Low-register inlined Comba U544 Fp2 sqr (ONLY 2 Fp muls + ILP=2 dual MontRed!)
 __device__ __forceinline__ void fp2_sqr_in(Fp2& r, const Fp2& a) {
+    Fp2Dbl544 d;
+    fp2_sqr_u544(d, a);
+    fp_mont_red_u544_small_x2<false>(r.c0, d.c0, r.c1, d.c1);
+}
+
+__device__ __forceinline__ void fp2_sqr_lo_in(Fp2& r, const Fp2& a) {
     Fp2Dbl544 d;
     fp2_sqr_u544(d, a);
     fp_mont_red_u544_small<false>(r.c0, d.c0);
     fp_mont_red_u544_small<false>(r.c1, d.c1);
 }
 
-// v8.0 Lazy Fp2 mul-sub: r = a*b - c*d (ONLY 2 MontReds instead of 4!)
+// v9.0 Lazy Fp2 mul-sub: r = a*b - c*d (ILP=2 dual MontRed!)
 __device__ __forceinline__ void fp2_mul_sub_lazy(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c, const Fp2& d) {
     Fp2Dbl544 p1, p2;
     fp2_mul_u544(p1, a, b);
     fp2_mul_u544(p2, c, d);
     u544_sub(p1.c0, p1.c0, p2.c0);
     u544_sub(p1.c1, p1.c1, p2.c1);
+    fp_mont_red_u544_small_x2<true>(r.c0, p1.c0, r.c1, p1.c1);
+}
+
+// Low-register single-chain Fp2 mul-sub-sqr: r = a*b - c^2 (ONLY 2 MontReds instead of 4! Saves 126 MontReds/G2 PM!)
+__device__ __forceinline__ void fp2_mul_sub_sqr_lazy_lo(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c) {
+    Fp2Dbl544 p1, p2;
+    fp2_mul_u544_lo(p1, a, b);
+    fp2_sqr_u544(p2, c);
+    u544_sub(p1.c0, p1.c0, p2.c0);
+    u544_sub(p1.c1, p1.c1, p2.c1);
     fp_mont_red_u544_small<true>(r.c0, p1.c0);
     fp_mont_red_u544_small<true>(r.c1, p1.c1);
 }
 
-// v8.0 Lazy Fp2 mul-sub2: r = a*b - 2*c*d (ONLY 2 MontReds instead of 4!)
+// Low-register single-chain Fp2 mul-sub for OCC=12 (168-reg) G2 kernels
+__device__ __forceinline__ void fp2_mul_sub_lazy_lo(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c, const Fp2& d) {
+    Fp2Dbl544 p1, p2;
+    fp2_mul_u544_lo(p1, a, b);
+    fp2_mul_u544_lo(p2, c, d);
+    u544_sub(p1.c0, p1.c0, p2.c0);
+    u544_sub(p1.c1, p1.c1, p2.c1);
+    fp_mont_red_u544_small<true>(r.c0, p1.c0);
+    fp_mont_red_u544_small<true>(r.c1, p1.c1);
+}
+
+// v9.0 Lazy Fp2 mul-sub2: r = a*b - 2*c*d (ILP=2 zero-IMAD 8Q dual MontRed!)
 __device__ __forceinline__ void fp2_mul_sub2_lazy(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c, const Fp2& d) {
     Fp2Dbl544 p1, p2;
     fp2_mul_u544(p1, a, b);
     fp2_mul_u544(p2, c, d);
     u544_sub2(p1.c0, p1.c0, p2.c0);
     u544_sub2(p1.c1, p1.c1, p2.c1);
-    fp_mont_red_u544(r.c0, p1.c0);
-    fp_mont_red_u544(r.c1, p1.c1);
+    fp_mont_red_u544_8q_x2(r.c0, p1.c0, r.c1, p1.c1);
 }
 
 __device__ __forceinline__ void fp2_mul_sub_dbl_lazy(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c, const Fp2& d) {
@@ -1625,19 +1734,27 @@ __device__ __forceinline__ void fp2_mul_sub_dbl_lazy(Fp2& r, const Fp2& a, const
     fp2_mul_u544(p2, c, d);
     u544_sub(p1.c0, p1.c0, p2.c0); u544_dbl(p1.c0, p1.c0);
     u544_sub(p1.c1, p1.c1, p2.c1); u544_dbl(p1.c1, p1.c1);
-    fp_mont_red_u544(r.c0, p1.c0);
-    fp_mont_red_u544(r.c1, p1.c1);
+    fp_mont_red_u544_8q_x2(r.c0, p1.c0, r.c1, p1.c1);
 }
 
-// v8.0 Lazy Fp2 sqr-sub3: r = g^2 - 3*e^2 (ONLY 2 MontReds instead of 4! Used 65x/Pairing in sm9_line_dbl!)
+__device__ __forceinline__ void fp2_mul_sub_dbl_lazy_lo(Fp2& r, const Fp2& a, const Fp2& b, const Fp2& c, const Fp2& d) {
+    Fp2Dbl544 p1, p2;
+    fp2_mul_u544(p1, a, b);
+    fp2_mul_u544(p2, c, d);
+    u544_sub(p1.c0, p1.c0, p2.c0); u544_dbl(p1.c0, p1.c0);
+    u544_sub(p1.c1, p1.c1, p2.c1); u544_dbl(p1.c1, p1.c1);
+    fp_mont_red_u544_8q(r.c0, p1.c0);
+    fp_mont_red_u544_8q(r.c1, p1.c1);
+}
+
+// v9.0 Lazy Fp2 sqr-sub3: r = g^2 - 3*e^2 (ILP=2 zero-IMAD 8Q dual MontRed!)
 __device__ __forceinline__ void fp2_sqr_sub3_lazy(Fp2& r, const Fp2& g, const Fp2& e) {
     Fp2Dbl544 p1, p2;
     fp2_sqr_u544(p1, g);
     fp2_sqr_u544(p2, e);
     u544_sub(p1.c0, p1.c0, p2.c0); u544_sub2(p1.c0, p1.c0, p2.c0);
     u544_sub(p1.c1, p1.c1, p2.c1); u544_sub2(p1.c1, p1.c1, p2.c1);
-    fp_mont_red_u544(r.c0, p1.c0);
-    fp_mont_red_u544(r.c1, p1.c1);
+    fp_mont_red_u544_8q_x2(r.c0, p1.c0, r.c1, p1.c1);
 }
 
 // Lazy Karatsuba Comba U544 Fp2 multiplication (7.24 G/s on RTX 5060 Ti!)

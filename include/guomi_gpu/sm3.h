@@ -6,13 +6,22 @@
 namespace guomi {
 namespace sm3 {
 
-// CPU reference implementation (GM/T 0004-2012)
+// CPU reference implementation (GM/T 0004-2012 / GB/T 32905)
 void sm3_cpu(const uint8_t* msg, size_t len, uint8_t out[32]);
 
-// Verify GM/T 0004-2012 SM3 standard test vectors on CUDA
+// Batched full-message SM3 hashing on CUDA with standard GB/T 32905 padding & 64-bit bit-length.
+// Supports arbitrary and mixed message lengths (including 0, 1, 55, 56, 63, 64, 65, 1024, 8192+ bytes).
+// - msgs:          concatenated host input buffer (may be nullptr if all lengths are 0)
+// - offsets:       byte offset of message i in msgs (length n_msgs)
+// - lengths:       byte length of message i (length n_msgs)
+// - digests32_out: host output buffer of size n_msgs * 32 bytes
+bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
+                              const size_t* lengths, uint8_t* digests32_out, size_t n_msgs);
+
+// Verify GM/T 0004-2012 SM3 standard test vectors & boundary-length batched hashing on CUDA
 bool verify_sm3_cuda(bool verbose = true);
 
-// Run SM3 CUDA benchmark suite (64B-block batch & Multi-Block Coalesced)
+// Run SM3 CUDA benchmark suite (Raw 64B/Multi-Block compression + Full-Message padded hashing)
 void run_sm3_benchmark(int runs = 20);
 
 // Unified peer API aliases

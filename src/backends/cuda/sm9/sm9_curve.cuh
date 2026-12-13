@@ -999,6 +999,104 @@ __device__ __forceinline__ void gls_decompose_4d_tight_u64(
     }
 }
 
+// v9.0 Exact 4D-GLS Voronoi CVP Lattice Vectors: v[j] = m[j]*t + d[j] (sum v[j]*p^j == 0 mod N)
+// Shrinks provable L_inf bound from 2.5*t -> 1.5001*t (< 2306 * 2^52)!
+__device__ __constant__ int8_t DC_GLS_CVP[20][8] = {
+    { -2, -1,  1, -1,   0, -1,  0,  0 },
+    { -1, -1, -1,  2,  -1,  0,  0,  0 },
+    {  2,  0,  2,  0,   1,  0,  0,  1 },
+    {  0, -2,  0, -2,   1, -1, -1,  0 },
+    { -3, -2,  0,  1,  -1, -1,  0,  0 },
+    { -1,  0,  2, -3,   1, -1,  0,  0 },
+    {  1, -1,  1,  2,   0,  0,  0,  1 },
+    { -1, -3, -1,  0,   0, -1, -1,  0 },
+    {  0, -1,  3, -1,   1, -1,  0,  1 },
+    {  2, -1, -1, -1,   1,  0, -1,  0 },
+    {  2, -2,  2, -2,   2, -1, -1,  1 },
+    {  2,  2,  2,  2,   0,  1,  1,  1 },
+    {  1, -2, -2,  1,   0,  0, -1,  0 },
+    {  1, -3,  1,  0,   1, -1, -1,  1 },
+    { -1, -2,  2,  1,   0, -1,  0,  1 },
+    {  0,  1,  3,  1,   0,  0,  1,  1 },
+    {  3,  0,  0, -3,   2,  0, -1,  0 },
+    { -1,  0,  2,  3,  -1,  0,  1,  1 },
+    {  3,  0,  0,  3,   0,  1,  0,  1 },
+    {  3, -2,  0,  1,   1,  0, -1,  1 },
+};
+
+// v9.0 Voronoi CVP 4D-GLS Decomposition: provable |k_j| <= 1.5001*t (< 2306*2^52)!
+// 80.7% of scalars satisfy threshold directly from Babai (0 extra work); 19.3% run 1-step CVP!
+__device__ __forceinline__ void gls_decompose_4d_cvp_u64(
+    uint64_t k_abs[4], bool k_neg[4], const U256& k)
+{
+    const U256 g0 = {{ 0x210396A3u, 0x72EDBC8Eu, 0x005A094Eu, 0x7EE62E24u, 0xE3EC39C4u, 0x097BA41Au, 0xC6B2FE2Du, 0x71C71C71u }};
+    const U256 g1 = {{ 0x09BE79EEu, 0x80F6F61Au, 0x879C4CE6u, 0xF80D28DFu, 0xE3EC39C3u, 0x097BA41Au, 0xC6B2FE2Du, 0x71C71C71u }};
+    const U256 g2 = {{ 0xF0ABCA5Au, 0x40A22407u, 0x83CA9524u, 0x7A195F42u, 0xB7145757u, 0xE38EFC5Bu, 0x8D65FC58u, 0xE38E38E3u }};
+    const U256 g3 = {{ 0x19E19311u, 0x4B859AF4u, 0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u, 0u, 0u }};
+
+    auto mul_round64 = [&](const U256& g) -> unsigned __int128 {
+        U256 hi; u256_mul_hi(hi, k, g);
+        unsigned __int128 v = ((unsigned __int128)hi.v[2]) | ((unsigned __int128)hi.v[3] << 32)
+                            | ((unsigned __int128)hi.v[4] << 64) | ((unsigned __int128)hi.v[5] << 96);
+        return v + (unsigned __int128)(hi.v[1] >> 31);
+    };
+
+    __int128 u0 =  (__int128)mul_round64(g0);
+    __int128 u1 =  (__int128)mul_round64(g1);
+    __int128 u2 = -(__int128)mul_round64(g2);
+    __int128 u3 = -(__int128)mul_round64(g3);
+
+    const __int128 T   = 0x600000000058F98AULL;
+    const __int128 T1  = T + 1;
+    const __int128 T2  = 2 * T;
+    const __int128 T21 = 2 * T + 1;
+
+    __int128 k_lo128 = ((__int128)(((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32) |
+                                   ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96)));
+    __int128 ks[4];
+    ks[0] = k_lo128 - (u0 * T21 + u1 - u2 * T2 - u3 * T1);
+    ks[1] = u1 * T21 + u2 * T1 + u3 * T;
+    ks[2] = -u0 * T2 + u1 - u2 * T + u3 * T;
+    ks[3] = -u0 + u1 * T2 + u2 * T - u3 * T2;
+
+    auto abs128 = [](__int128 x) -> unsigned __int128 {
+        return (x < 0) ? (unsigned __int128)(-x) : (unsigned __int128)x;
+    };
+    unsigned __int128 a0 = abs128(ks[0]), a1 = abs128(ks[1]), a2 = abs128(ks[2]), a3 = abs128(ks[3]);
+    unsigned __int128 bm = a0 > a1 ? a0 : a1;
+    if (a2 > bm) bm = a2;
+    if (a3 > bm) bm = a3;
+    if (bm > (unsigned __int128)0x9003000000000000ULL) {
+        __int128 b0 = ks[0], b1 = ks[1], b2 = ks[2], b3 = ks[3];
+        #pragma unroll 1
+        for (int idx = 0; idx < 20; ++idx) {
+            __int128 v0 = (__int128)DC_GLS_CVP[idx][0] * T + (__int128)DC_GLS_CVP[idx][4];
+            __int128 v1 = (__int128)DC_GLS_CVP[idx][1] * T + (__int128)DC_GLS_CVP[idx][5];
+            __int128 v2 = (__int128)DC_GLS_CVP[idx][2] * T + (__int128)DC_GLS_CVP[idx][6];
+            __int128 v3 = (__int128)DC_GLS_CVP[idx][3] * T + (__int128)DC_GLS_CVP[idx][7];
+            for (int sgn = 0; sgn < 2; ++sgn) {
+                __int128 c0 = sgn ? (ks[0] + v0) : (ks[0] - v0);
+                __int128 c1 = sgn ? (ks[1] + v1) : (ks[1] - v1);
+                __int128 c2 = sgn ? (ks[2] + v2) : (ks[2] - v2);
+                __int128 c3 = sgn ? (ks[3] + v3) : (ks[3] - v3);
+                unsigned __int128 m0 = abs128(c0), m1 = abs128(c1), m2 = abs128(c2), m3 = abs128(c3);
+                unsigned __int128 cm = m0 > m1 ? m0 : m1;
+                if (m2 > cm) cm = m2;
+                if (m3 > cm) cm = m3;
+                if (cm < bm) { bm = cm; b0 = c0; b1 = c1; b2 = c2; b3 = c3; }
+            }
+            if (bm <= (unsigned __int128)0x9003000000000000ULL) break; // early exit!
+        }
+        ks[0] = b0; ks[1] = b1; ks[2] = b2; ks[3] = b3;
+    }
+
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        k_neg[j] = (ks[j] < 0);
+        k_abs[j] = (uint64_t)abs128(ks[j]);
+    }
+}
+
 // v8.0 Globally Optimal 4D GLS Basis (320-bit exact rounding: provable |k_j| <= 15.0001*2^60 < 2^64!)
 // Emits 13 packed 4x int8_t signed Booth w=5 windows (|d_{w,j}| <= 16 GUARANTEED for all k in [0, N)!)
 __device__ __forceinline__ void gls_decompose_4d_tight_w5(uint32_t digits[13], const U256& k) {
@@ -1307,17 +1405,29 @@ __device__ __forceinline__ uint32_t sm9_lop3(uint32_t a, uint32_t b, uint32_t c)
     return r;
 }
 
-__device__ __noinline__ void sm3_compress_dev(uint32_t V[8], const uint32_t B[16]) {
-    uint32_t W[16];
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) W[i] = B[i];
+__device__ __constant__ uint32_t DC_SM9_SM3_ONE = 1u;
+__device__ __forceinline__ uint32_t sm9_fma_add(uint32_t a, uint32_t b) {
+    uint32_t r;
+    asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM9_SM3_ONE), "r"(b));
+    return r;
+}
 
+// Pure-register dual-pipe (FMA-TT + IADD3-SS1 + LOP3.LUT) SM3 compression (matches 2,768 Gbps sm3_cuda.cu!)
+__device__ __forceinline__ void sm3_compress_reg_sm9(uint32_t V[8], uint32_t W[16]) {
     uint32_t A = V[0], Bv = V[1], C = V[2], D = V[3];
     uint32_t E = V[4], F = V[5], G = V[6], H = V[7];
-
+    static constexpr uint32_t TJ[64] = {
+        0x79cc4519u,0xf3988a32u,0xe7311465u,0xce6228cbu,0x9cc45197u,0x3988a32fu,0x7311465eu,0xe6228cbcu,
+        0xcc451979u,0x988a32f3u,0x311465e7u,0x6228cbceu,0xc451979cu,0x88a32f39u,0x11465e73u,0x228cbce6u,
+        0x9d8a7a87u,0x3b14f50fu,0x7629ea1eu,0xec53d43cu,0xd8a7a879u,0xb14f50f3u,0x629ea1e7u,0xc53d43ceu,
+        0x8a7a879du,0x14f50f3bu,0x29ea1e76u,0x53d43cecu,0xa7a879d8u,0x4f50f3b1u,0x9ea1e762u,0x3d43cec5u,
+        0x7a879d8au,0xf50f3b14u,0xea1e7629u,0xd43cec53u,0xa879d8a7u,0x50f3b14fu,0xa1e7629eu,0x43cec53du,
+        0x879d8a7au,0x0f3b14f5u,0x1e7629eau,0x3cec53d4u,0x79d8a7a8u,0xf3b14f50u,0xe7629ea1u,0xcec53d43u,
+        0x9d8a7a87u,0x3b14f50fu,0x7629ea1eu,0xec53d43cu,0xd8a7a879u,0xb14f50f3u,0x629ea1e7u,0xc53d43ceu,
+        0x8a7a879du,0x14f50f3bu,0x29ea1e76u,0x53d43cecu,0xa7a879d8u,0x4f50f3b1u,0x9ea1e762u,0x3d43cec5u
+    };
     auto P0 = [](uint32_t x) { return sm9_lop3<0x96>(x, sm3_rotl(x, 9), sm3_rotl(x, 17)); };
     auto P1 = [](uint32_t x) { return sm9_lop3<0x96>(x, sm3_rotl(x, 15), sm3_rotl(x, 23)); };
-
     #pragma unroll
     for (int j = 0; j < 64; ++j) {
         uint32_t Wj = W[j & 15];
@@ -1331,19 +1441,25 @@ __device__ __noinline__ void sm3_compress_dev(uint32_t V[8], const uint32_t B[16
             Wj4 = W[(j + 4) & 15];
         }
         uint32_t W1j = Wj ^ Wj4;
-        uint32_t Tj = (j < 16) ? sm3_rotl(0x79cc4519u, j) : sm3_rotl(0x7a879d8au, j & 31);
         uint32_t A12 = sm3_rotl(A, 12);
-        uint32_t SS1 = sm3_rotl(A12 + E + Tj, 7);
+        uint32_t SS1 = sm3_rotl(A12 + E + TJ[j], 7);
         uint32_t SS2 = SS1 ^ A12;
         uint32_t FF = (j < 16) ? sm9_lop3<0x96>(A, Bv, C) : sm9_lop3<0xE8>(A, Bv, C);
         uint32_t GG = (j < 16) ? sm9_lop3<0x96>(E, F, G)  : sm9_lop3<0xCA>(E, F, G);
-        uint32_t TT1 = FF + D + SS2 + W1j;
-        uint32_t TT2 = GG + H + SS1 + Wj;
+        uint32_t TT1 = sm9_fma_add(sm9_fma_add(FF, D), sm9_fma_add(SS2, W1j));
+        uint32_t TT2 = sm9_fma_add(sm9_fma_add(GG, H), sm9_fma_add(SS1, Wj));
         D = C; C = sm3_rotl(Bv, 9); Bv = A; A = TT1;
         H = G; G = sm3_rotl(F, 19); F = E; E = P0(TT2);
     }
     V[0] ^= A; V[1] ^= Bv; V[2] ^= C; V[3] ^= D;
     V[4] ^= E; V[5] ^= F;  V[6] ^= G; V[7] ^= H;
+}
+
+__device__ __noinline__ void sm3_compress_dev(uint32_t V[8], const uint32_t B[16]) {
+    uint32_t W[16];
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) W[i] = B[i];
+    sm3_compress_reg_sm9(V, W);
 }
 
 // Fast zero-local-array Barrett reduction helper for SM9 H1/H2 (320-bit Ha[0..9] -> (Ha mod (N-1)) + 1)
@@ -1418,9 +1534,161 @@ __device__ __forceinline__ void sm9_ha_to_scalar(U256& out, const uint32_t Ha[10
     }
 }
 
-// Fast register-only SM9 H1 for 32-byte ID (1 + 32 + 4 = 37 bytes -> single 64B SM3 block per ct!)
-__device__ __forceinline__ void sm9_hash_to_scalar_32(U256& out, uint8_t tag, const uint32_t* id_u32) {
-    // Load 32 bytes via 2 coalesced/aligned uint4s or 8 uint32s (little-endian bytes in memory)
+// ============================================================================
+// GB/T 38635.2 / GM/T 0044-2016 Compliant Streaming SM3, H1, H2, KDF & Serialization
+// ============================================================================
+struct Sm3StreamDev {
+    uint32_t V[8];
+    uint8_t  blk[64];
+    int      pos;
+    uint64_t total;
+
+    __device__ __forceinline__ void init() {
+        V[0] = 0x7380166fu; V[1] = 0x4914b2b9u; V[2] = 0x172442d7u; V[3] = 0xda8a0600u;
+        V[4] = 0xa96f30bcu; V[5] = 0x163138aau; V[6] = 0xe38dee4du; V[7] = 0xb0fb0e4eu;
+        pos = 0; total = 0;
+    }
+
+    __device__ __noinline__ void compress_blk() {
+        uint32_t W[16];
+        #pragma unroll
+        for (int wi = 0; wi < 16; ++wi) {
+            W[wi] = ((uint32_t)blk[4*wi] << 24) | ((uint32_t)blk[4*wi+1] << 16)
+                  | ((uint32_t)blk[4*wi+2] << 8) | (uint32_t)blk[4*wi+3];
+        }
+        sm3_compress_dev(V, W);
+        pos = 0;
+    }
+
+    __device__ __forceinline__ void update_byte(uint8_t b) {
+        blk[pos++] = b;
+        total += 1ULL;
+        if (pos == 64) compress_blk();
+    }
+
+    __device__ __noinline__ void update(const uint8_t* data, int len) {
+        for (int i = 0; i < len; ++i) {
+            blk[pos++] = data[i];
+            total += 1ULL;
+            if (pos == 64) compress_blk();
+        }
+    }
+
+    // Stream 256-bit normal-form integer in big-endian (32 bytes)
+    __device__ __noinline__ void update_u256_be(const U256& x) {
+        #pragma unroll 1
+        for (int w = 7; w >= 0; --w) {
+            uint32_t word = x.v[w];
+            update_byte((uint8_t)(word >> 24));
+            update_byte((uint8_t)(word >> 16));
+            update_byte((uint8_t)(word >> 8));
+            update_byte((uint8_t)(word));
+        }
+    }
+
+    __device__ __forceinline__ void update_u256_mont_be(const U256& x_m) {
+        U256 x; fp_from_mont(x, x_m);
+        update_u256_be(x);
+    }
+
+    // GB/T 38635.2 Fp2 canonical big-endian serialization: c1 (imag) || c0 (real) (64 bytes)
+    __device__ __forceinline__ void update_fp2_be(const Fp2& a) {
+        update_u256_be(a.c1);
+        update_u256_be(a.c0);
+    }
+
+    __device__ __forceinline__ void update_fp2_mont_be(const Fp2& a_m) {
+        update_u256_mont_be(a_m.c1);
+        update_u256_mont_be(a_m.c0);
+    }
+
+    // GB/T 38635.2 / GmSSL Fp12 384-byte canonical order (isomorphism from 2-3-2 to 2-2-3 tower):
+    //   a[2][1] (c1.c2) || a[2][0] (c0.c1) || a[1][1] (c0.c2) || a[1][0] (c1.c0) || a[0][1] (c1.c1) || a[0][0] (c0.c0)
+    __device__ __noinline__ void update_fp12_mont_be(const Fp12& w) {
+        update_fp2_mont_be(w.c1.c2);
+        update_fp2_mont_be(w.c0.c1);
+        update_fp2_mont_be(w.c0.c2);
+        update_fp2_mont_be(w.c1.c0);
+        update_fp2_mont_be(w.c1.c1);
+        update_fp2_mont_be(w.c0.c0);
+    }
+
+    // Fork current streaming state, append 4-byte BE counter `ct`, pad, and output 8-word SM3 digest!
+    // Allows ct=1, ct=2, ... to share the entire prefix hash!
+    __device__ __noinline__ void finish_with_ct(uint32_t out_V[8], uint32_t ct) const {
+        Sm3StreamDev tmp = *this;
+        tmp.update_byte((uint8_t)(ct >> 24));
+        tmp.update_byte((uint8_t)(ct >> 16));
+        tmp.update_byte((uint8_t)(ct >> 8));
+        tmp.update_byte((uint8_t)(ct));
+        uint64_t bitlen = tmp.total * 8ULL;
+        tmp.blk[tmp.pos++] = 0x80u;
+        if (tmp.pos == 64) tmp.compress_blk();
+        if (tmp.pos > 56) {
+            while (tmp.pos < 64) tmp.blk[tmp.pos++] = 0;
+            tmp.compress_blk();
+        }
+        while (tmp.pos < 56) tmp.blk[tmp.pos++] = 0;
+        for (int i = 7; i >= 0; --i) tmp.blk[tmp.pos++] = (uint8_t)(bitlen >> (8 * i));
+        tmp.compress_blk();
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) out_V[i] = tmp.V[i];
+    }
+
+    // Finalize SM9 H1/H2: Ha = SM3(Z || ct=1) || SM3(Z || ct=2)[0..7], out = (Ha mod (N-1)) + 1
+    __device__ __noinline__ void finish_h_scalar(U256& out) const {
+        uint32_t V1[8], V2[8];
+        finish_with_ct(V1, 1u);
+        finish_with_ct(V2, 2u);
+        uint32_t Ha[10] = {V1[0],V1[1],V1[2],V1[3],V1[4],V1[5],V1[6],V1[7],V2[0],V2[1]};
+        sm9_ha_to_scalar(out, Ha);
+    }
+
+    // Finalize SM9 KDF(Z, klen): writes `klen` big-endian key bytes using ct = 1, 2, ...
+    __device__ __noinline__ void finish_kdf(uint8_t* out_key, int klen) const {
+        int written = 0;
+        uint32_t ct = 1u;
+        while (written < klen) {
+            uint32_t Vc[8];
+            finish_with_ct(Vc, ct++);
+            for (int w = 0; w < 8 && written < klen; ++w) {
+                uint32_t word = Vc[w];
+                if (written < klen) out_key[written++] = (uint8_t)(word >> 24);
+                if (written < klen) out_key[written++] = (uint8_t)(word >> 16);
+                if (written < klen) out_key[written++] = (uint8_t)(word >> 8);
+                if (written < klen) out_key[written++] = (uint8_t)(word);
+            }
+        }
+    }
+};
+
+// Serialize Montgomery Fp12 to canonical 384-byte GB/T 38635.2 / GmSSL byte array
+__device__ __noinline__ void sm9_fp12_mont_to_bytes_be(uint8_t out[384], const Fp12& w) {
+    auto emit_fp = [&](int off, const U256& x_m) {
+        U256 x; fp_from_mont(x, x_m);
+        for (int i = 0; i < 8; ++i) {
+            uint32_t word = x.v[7 - i];
+            out[off + 4*i + 0] = (uint8_t)(word >> 24);
+            out[off + 4*i + 1] = (uint8_t)(word >> 16);
+            out[off + 4*i + 2] = (uint8_t)(word >> 8);
+            out[off + 4*i + 3] = (uint8_t)(word);
+        }
+    };
+    auto emit_fp2 = [&](int off, const Fp2& a) {
+        emit_fp(off,      a.c1);
+        emit_fp(off + 32, a.c0);
+    };
+    emit_fp2(  0, w.c1.c2);
+    emit_fp2( 64, w.c0.c1);
+    emit_fp2(128, w.c0.c2);
+    emit_fp2(192, w.c1.c0);
+    emit_fp2(256, w.c1.c1);
+    emit_fp2(320, w.c0.c0);
+}
+
+// Fast register-only GB/T 38635.2 SM9 H1 for 32-byte ID:
+//   H1(ID || hid, N) hashes [0x01 || ID(32B) || hid(1B) || ct(4B)] = 38 bytes (single 64B SM3 block per ct!)
+__device__ __forceinline__ void sm9_h1_32(U256& out, const uint32_t* id_u32, uint8_t hid) {
     uint32_t b0 = __byte_perm(id_u32[0], 0u, 0x0123u);
     uint32_t b1 = __byte_perm(id_u32[1], 0u, 0x0123u);
     uint32_t b2 = __byte_perm(id_u32[2], 0u, 0x0123u);
@@ -1429,10 +1697,9 @@ __device__ __forceinline__ void sm9_hash_to_scalar_32(U256& out, uint8_t tag, co
     uint32_t b5 = __byte_perm(id_u32[5], 0u, 0x0123u);
     uint32_t b6 = __byte_perm(id_u32[6], 0u, 0x0123u);
     uint32_t b7 = __byte_perm(id_u32[7], 0u, 0x0123u);
-    // Shift right by 1 byte to prepend `tag` at byte 0:
-    // bytes: [tag, b0..b7 (32B), 0, 0, 0, ct, 0x80, 0..0, bitlen=37*8=296]
+    // bytes: [0x01, ID[0..31], hid, 0x00, 0x00, 0x00, ct, 0x80, 0..0, bitlen=38*8=304]
     uint32_t W[16];
-    W[0]  = ((uint32_t)tag << 24) | (b0 >> 8);
+    W[0]  = (0x01u << 24) | (b0 >> 8);
     W[1]  = (b0 << 24) | (b1 >> 8);
     W[2]  = (b1 << 24) | (b2 >> 8);
     W[3]  = (b2 << 24) | (b3 >> 8);
@@ -1440,61 +1707,144 @@ __device__ __forceinline__ void sm9_hash_to_scalar_32(U256& out, uint8_t tag, co
     W[5]  = (b4 << 24) | (b5 >> 8);
     W[6]  = (b5 << 24) | (b6 >> 8);
     W[7]  = (b6 << 24) | (b7 >> 8);
-    W[8]  = (b7 << 24);
-    W[9]  = (1u << 24) | 0x00800000u; // ct=1 at byte 36, 0x80 at byte 37!
+    W[8]  = (b7 << 24) | ((uint32_t)hid << 16);
+    W[9]  = (1u << 16) | 0x00008000u; // byte 36=0x00, byte 37=ct(1), byte 38=0x80
     W[10] = 0u; W[11] = 0u; W[12] = 0u; W[13] = 0u; W[14] = 0u;
-    W[15] = 37u * 8u;
+    W[15] = 38u * 8u;
     uint32_t V1[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
                       0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
-    sm3_compress_dev(V1, W);
-    W[9]  = (2u << 24) | 0x00800000u; // ct=2
+    {
+        uint32_t W1[16];
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) W1[i] = W[i];
+        sm3_compress_reg_sm9(V1, W1);
+    }
+    W[9]  = (2u << 16) | 0x00008000u; // ct=2
     uint32_t V2[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
                       0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
-    sm3_compress_dev(V2, W);
+    sm3_compress_reg_sm9(V2, W);
     uint32_t Ha[10] = {V1[0],V1[1],V1[2],V1[3],V1[4],V1[5],V1[6],V1[7],V2[0],V2[1]};
     sm9_ha_to_scalar(out, Ha);
 }
 
-__device__ __noinline__ void sm3_hash_sm9_block(uint32_t V[8], uint8_t tag, const uint8_t* data, int len, uint32_t ct) {
-    V[0] = 0x7380166fu; V[1] = 0x4914b2b9u; V[2] = 0x172442d7u; V[3] = 0xda8a0600u;
-    V[4] = 0xa96f30bcu; V[5] = 0x163138aau; V[6] = 0xe38dee4du; V[7] = 0xb0fb0e4eu;
-    uint8_t blk[64];
-    int total = 1 + len + 4;
-    int pos = 0;
-    #define SM9_PUSH_BYTE(bv) do { \
-        blk[pos++] = (uint8_t)(bv); \
-        if (pos == 64) { \
-            uint32_t W[16]; \
-            for (int wi = 0; wi < 16; ++wi) \
-                W[wi] = ((uint32_t)blk[4*wi]<<24)|((uint32_t)blk[4*wi+1]<<16)|((uint32_t)blk[4*wi+2]<<8)|blk[4*wi+3]; \
-            sm3_compress_dev(V, W); \
-            pos = 0; \
-        } \
-    } while (0)
-    SM9_PUSH_BYTE(tag);
-    for (int i = 0; i < len; ++i) SM9_PUSH_BYTE(data[i]);
-    SM9_PUSH_BYTE(0); SM9_PUSH_BYTE(0); SM9_PUSH_BYTE(0); SM9_PUSH_BYTE((uint8_t)ct);
-    SM9_PUSH_BYTE(0x80);
-    if (pos > 56) {
-        while (pos != 0) SM9_PUSH_BYTE(0);
-    }
-    #undef SM9_PUSH_BYTE
-    while (pos < 56) blk[pos++] = 0;
-    uint64_t bitlen = (uint64_t)total * 8ULL;
-    for (int i = 7; i >= 0; --i) blk[pos++] = (uint8_t)(bitlen >> (8 * i));
-    uint32_t W[16];
-    for (int i = 0; i < 16; ++i)
-        W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
-    sm3_compress_dev(V, W);
+// Generic GB/T 38635.2 SM9 H1 for arbitrary ID length: 0x01 || ID || hid || ct
+__device__ __noinline__ void sm9_h1_generic(U256& out, const uint8_t* id, int id_len, uint8_t hid) {
+    Sm3StreamDev st;
+    st.init();
+    st.update_byte(0x01u);
+    st.update(id, id_len);
+    st.update_byte(hid);
+    st.finish_h_scalar(out);
 }
 
-// SM9 Hash-to-Scalar H1/H2: H_v(Z, N) = (Ha mod (N-1)) + 1, where Ha is 40 bytes from 2 SM3 calls
-__device__ __noinline__ void sm9_hash_to_scalar(U256& out, uint8_t tag, const uint8_t* data, int len) {
+// Generic GB/T 38635.2 SM9 H2(M || w_384B, N): 0x02 || M || w(384B) || ct
+__device__ __noinline__ void sm9_h2_full(U256& out, const uint8_t* msg, int msg_len, const Fp12& w_mont) {
+    Sm3StreamDev st;
+    st.init();
+    st.update_byte(0x02u);
+    st.update(msg, msg_len);
+    st.update_fp12_mont_be(w_mont);
+    st.finish_h_scalar(out);
+}
+
+// ============================================================================
+// Pure-Register Zero-Local-Memory GB/T 38635.2 SM3 Fast Paths (for 32B msg/ID)
+// ============================================================================
+__device__ __forceinline__ void sm3_compress_u256_pair_reg(uint32_t V[8], const U256& hi_u, const U256& lo_u) {
+    uint32_t W[16] = {
+        hi_u.v[7], hi_u.v[6], hi_u.v[5], hi_u.v[4], hi_u.v[3], hi_u.v[2], hi_u.v[1], hi_u.v[0],
+        lo_u.v[7], lo_u.v[6], lo_u.v[5], lo_u.v[4], lo_u.v[3], lo_u.v[2], lo_u.v[1], lo_u.v[0]
+    };
+    sm3_compress_reg_sm9(V, W);
+}
+
+__device__ __forceinline__ void sm3_compress_u256_pair_shifted1_reg(
+    uint32_t V[8], uint32_t& carry, const U256& a, const U256& b)
+{
+    uint32_t W[16];
+    W[0]  = (carry << 24)  | (a.v[7] >> 8);
+    W[1]  = (a.v[7] << 24) | (a.v[6] >> 8);
+    W[2]  = (a.v[6] << 24) | (a.v[5] >> 8);
+    W[3]  = (a.v[5] << 24) | (a.v[4] >> 8);
+    W[4]  = (a.v[4] << 24) | (a.v[3] >> 8);
+    W[5]  = (a.v[3] << 24) | (a.v[2] >> 8);
+    W[6]  = (a.v[2] << 24) | (a.v[1] >> 8);
+    W[7]  = (a.v[1] << 24) | (a.v[0] >> 8);
+    W[8]  = (a.v[0] << 24) | (b.v[7] >> 8);
+    W[9]  = (b.v[7] << 24) | (b.v[6] >> 8);
+    W[10] = (b.v[6] << 24) | (b.v[5] >> 8);
+    W[11] = (b.v[5] << 24) | (b.v[4] >> 8);
+    W[12] = (b.v[4] << 24) | (b.v[3] >> 8);
+    W[13] = (b.v[3] << 24) | (b.v[2] >> 8);
+    W[14] = (b.v[2] << 24) | (b.v[1] >> 8);
+    W[15] = (b.v[1] << 24) | (b.v[0] >> 8);
+    carry = b.v[0] & 0xFFu;
+    sm3_compress_reg_sm9(V, W);
+}
+
+// Pure-register H2 finalizer for 32B msg after feeding blocks 0..5 (1 + 32 + 351 = 384B):
+// Feeds final carry + c0.c0.c0 (32B) + ct (4B) + 0x80 + bitlen (421*8 = 3368) for ct=1,2!
+__device__ __forceinline__ void sm9_h2_32_finish_reg(U256& out, const uint32_t V_pre[8], uint32_t carry, const U256& c000) {
+    uint32_t W[16];
+    W[0]  = (carry << 24)     | (c000.v[7] >> 8);
+    W[1]  = (c000.v[7] << 24) | (c000.v[6] >> 8);
+    W[2]  = (c000.v[6] << 24) | (c000.v[5] >> 8);
+    W[3]  = (c000.v[5] << 24) | (c000.v[4] >> 8);
+    W[4]  = (c000.v[4] << 24) | (c000.v[3] >> 8);
+    W[5]  = (c000.v[3] << 24) | (c000.v[2] >> 8);
+    W[6]  = (c000.v[2] << 24) | (c000.v[1] >> 8);
+    W[7]  = (c000.v[1] << 24) | (c000.v[0] >> 8);
+    W[8]  = (c000.v[0] << 24);
+    W[9]  = (1u << 24) | 0x00800000u; // byte 36=ct(1), byte 37=0x80
+    W[10] = 0u; W[11] = 0u; W[12] = 0u; W[13] = 0u; W[14] = 0u;
+    W[15] = 421u * 8u;
     uint32_t V1[8], V2[8];
-    sm3_hash_sm9_block(V1, tag, data, len, 1u);
-    sm3_hash_sm9_block(V2, tag, data, len, 2u);
-    uint32_t Ha[10] = {V1[0], V1[1], V1[2], V1[3], V1[4], V1[5], V1[6], V1[7], V2[0], V2[1]};
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { V1[i] = V_pre[i]; V2[i] = V_pre[i]; }
+    {
+        uint32_t W1[16];
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) W1[i] = W[i];
+        sm3_compress_reg_sm9(V1, W1);
+    }
+    W[9] = (2u << 24) | 0x00800000u;
+    sm3_compress_reg_sm9(V2, W);
+    uint32_t Ha[10] = {V1[0],V1[1],V1[2],V1[3],V1[4],V1[5],V1[6],V1[7],V2[0],V2[1]};
     sm9_ha_to_scalar(out, Ha);
+}
+
+// Pure-register H2(0x02 || msg_32B || w_mont_384B, N) — ZERO local memory!
+__device__ __forceinline__ void sm9_h2_32_mont_reg(U256& out, const uint32_t* msg_u32, const Fp12& w) {
+    uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                     0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+    U256 m;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) m.v[7 - i] = __byte_perm(msg_u32[i], 0u, 0x0123u);
+    uint32_t carry = 0x02u;
+    U256 a, b;
+    fp_from_mont(a, w.c1.c2.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, m, a);
+    fp_from_mont(a, w.c1.c2.c0); fp_from_mont(b, w.c0.c1.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, a, b);
+    fp_from_mont(a, w.c0.c1.c0); fp_from_mont(b, w.c0.c2.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, a, b);
+    fp_from_mont(a, w.c0.c2.c0); fp_from_mont(b, w.c1.c0.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, a, b);
+    fp_from_mont(a, w.c1.c0.c0); fp_from_mont(b, w.c1.c1.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, a, b);
+    fp_from_mont(a, w.c1.c1.c0); fp_from_mont(b, w.c0.c0.c1); sm3_compress_u256_pair_shifted1_reg(V, carry, a, b);
+    fp_from_mont(a, w.c0.c0.c0);
+    sm9_h2_32_finish_reg(out, V, carry, a);
+}
+
+// Pure-register KDF tail for 32B ID after feeding 448B (C_64B || w_384B) -> 32B key (ct=1)
+__device__ __forceinline__ void sm9_kem_kdf32_tail_reg(uint8_t* out32, uint32_t V[8], const uint32_t* id_u32) {
+    uint32_t W[16];
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) W[i] = __byte_perm(id_u32[i], 0u, 0x0123u);
+    W[8]  = 1u;          // ct = 1 (bytes 32..35)
+    W[9]  = 0x80000000u; // byte 36 = 0x80
+    W[10] = 0u; W[11] = 0u; W[12] = 0u; W[13] = 0u; W[14] = 0u;
+    W[15] = 484u * 8u;   // (64 + 384 + 32 + 4) * 8 = 3872 bits
+    sm3_compress_reg_sm9(V, W);
+    uint32_t* dst = reinterpret_cast<uint32_t*>(out32);
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) dst[i] = __byte_perm(V[i], 0u, 0x0123u);
 }
 
 
@@ -1531,15 +1881,25 @@ static constexpr uint64_t G2_22_O1    = G2_22_H;
 static constexpr uint64_t G2_22_O2    = 2ULL * G2_22_H;
 static constexpr uint64_t G2_22_TOTAL = G2_22_O2 + G2_22_T; // 6,291,456 entries (768 MiB)
 
-// v8.0 G2 w=26+26+Joint12 (4D-GLS tight 64-bit: 2x26 shared + 2D Joint 12-bit top -> ONLY 10 lookups / 9 adds!)
+// v8.0/v9.0 G2 w=26+26+Joint12 (zero-branch tight Babai -> 10 lookups / 9 adds, 11.52 GiB on >=16 GiB GPUs!)
 static constexpr uint64_t G2_26J_H     = 1ULL << 25;                // 33,554,432 (4.000 GiB)
-static constexpr uint64_t G2_26J_MAXA  = 3841ULL;                   // > max |top_j| = 3840 (provable L1 bound!)
+static constexpr uint64_t G2_26J_MAXA  = 3841ULL;                   // > max |top_j| = 3840 (provable Babai bound, 0 CVP overhead!)
 static constexpr uint64_t G2_26J_COLS  = 2ULL * G2_26J_MAXA + 1ULL; // 7683 (cb in [-3841, +3841])
 static constexpr uint64_t G2_26J_ROWS  = G2_26J_MAXA + 1ULL;        // 3842 (ca in [0, 3841])
 static constexpr uint64_t G2_26J_T2N   = G2_26J_ROWS * G2_26J_COLS; // 29,518,086 (3.519 GiB)
 static constexpr uint64_t G2_26J_O1    = G2_26J_H;
 static constexpr uint64_t G2_26J_O2    = 2ULL * G2_26J_H;
 static constexpr uint64_t G2_26J_TOTAL = 2ULL * G2_26J_H + G2_26J_T2N; // 96,626,950 entries (11.519 GiB)
+
+// v9.0 Voronoi CVP GT w=26+26+Joint11 in T_2(Fp6) (ONLY 10 lookups / 17 fp6_muls -> +23.5% vs GT25! 13.903 GiB fits 16 GiB+ GPUs!)
+static constexpr uint64_t GT26J_H      = 1ULL << 25;                // 33,554,432 (6.000 GiB)
+static constexpr uint64_t GT26J_MAXA   = 2306ULL;                   // > max |top_j| = 2305 (provable CVP 1.5*t bound!)
+static constexpr uint64_t GT26J_COLS   = 2ULL * GT26J_MAXA + 1ULL;  // 4613 (cb in [-2306, +2306])
+static constexpr uint64_t GT26J_ROWS   = GT26J_MAXA + 1ULL;         // 2307 (ca in [0, 2306])
+static constexpr uint64_t GT26J_T2N    = GT26J_ROWS * GT26J_COLS;   // 10,642,191 (1.903 GiB)
+static constexpr uint64_t GT26J_O1     = GT26J_H;
+static constexpr uint64_t GT26J_O2     = 2ULL * GT26J_H;
+static constexpr uint64_t GT26J_TOTAL  = 2ULL * GT26J_H + GT26J_T2N; // 77,751,055 entries (13.903 GiB)
 
 __device__ __forceinline__ void gt_fixed_exp_w22(Fp12& out, const U256& k, const Fp12* __restrict__ tbl) {
     uint64_t k_abs[4], k_top[4];
@@ -2073,18 +2433,19 @@ __device__ __forceinline__ void g1w_from_affw(G1JacW& R, const G1Affine& Pw) {
     R.X = Pw.x; R.W = Pw.y; fp_set_one(R.Z); R.inf = false;
 }
 __device__ __forceinline__ void g1w_dbl_nz(G1JacW& R, const G1JacW& P) {
-    U256 A, B, C, S, E, F, X3, W3, Z3, t;
+    // v9.0 Fused 6-MontRed G1JacW Doubling: S = X*B, W3 = (2*E)*(S-X3) - B^2 in ONE MontRed!
+    // Saves 125 full MontReds + 500 256-bit add/sub/half ops per G1 PM (hits G1 PM, KA MsgExch, IBS Sign, IBE Encap!)
+    U256 A, B, S, E, E2, F, X3, W3, Z3, t;
     fp_sqr(A, P.X);                 // X^2
     fp_sqr(B, P.W);                 // 4*Y^2
-    fp_sqr(C, B);                   // 16*Y^4
-    fp_add(t, P.X, B);
-    fp_sqr(S, t); fp_sub(S, S, A); fp_sub(S, S, C); fp_half(S, S); // S = 4*X*Y^2
+    fp_mul(S, P.X, B);              // 4*X*Y^2 (0 B^2 dependency, 0 add/sub/half!)
     fp_tpl(E, A);                   // 3*X^2
     fp_sqr(F, E);                   // 9*X^4
     fp_dbl(t, S); fp_sub(X3, F, t); // X3 = 9*X^4 - 8*X*Y^2
-    fp_mul(Z3, P.W, P.Z);           // Z3 = 2*Y*Z (0 dbls!)
+    fp_mul(Z3, P.W, P.Z);           // Z3 = 2*Y*Z
     fp_sub(t, S, X3);
-    fp_mul(W3, E, t); fp_dbl(W3, W3); fp_sub(W3, W3, C); // W3 = 2*Y3 = 2*E*(S-X3) - 16*Y^4
+    fp_dbl(E2, E);
+    fp_mul_sub_sqr_lazy(W3, E2, t, B); // W3 = 2*E*(S-X3) - B^2 in ONE MontRed!
     R.X = X3; R.W = W3; R.Z = Z3; R.inf = false;
 }
 __device__ __forceinline__ void g1w_dbl_in(G1JacW& R, const G1JacW& P) {
