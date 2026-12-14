@@ -1826,6 +1826,26 @@ __global__ void k_sm9_h1_plus_k(U256* __restrict__ out, const uint8_t* __restric
     out[i] = s;
 }
 
+// Compute real SM9-KA ephemeral G1 scalar: out[i] = r[i] * (H1(peer_ID[i], hid) + ke) mod N
+// so [out[i]]P1 = [r[i]]Q_peer = R_self (distinct bilateral exchange points RA, RB!)
+__global__ void k_sm9_ka_ephemeral_mul(U256* __restrict__ out, const U256* __restrict__ r_in,
+                                       const uint8_t* __restrict__ peer_ids, int id_len, int id_stride,
+                                       uint8_t hid, U256 ke_norm, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    U256 h1, s, r2n, s_m, res;
+    const uint8_t* ptr = peer_ids + (size_t)i * id_stride;
+    if (id_len == 32 && (((uintptr_t)ptr & 3u) == 0u))
+        sm9_h1_32(h1, reinterpret_cast<const uint32_t*>(ptr), hid);
+    else
+        sm9_h1_generic(h1, ptr, id_len, hid);
+    fn_add(s, h1, ke_norm);
+    u256_load_const(r2n, DC_N_R2);
+    fn_mul(s_m, s, r2n);        // s * R mod N
+    fn_mul(res, r_in[i], s_m);  // r * s mod N (normal domain)
+    out[i] = res;
+}
+
 // GB/T 38635.2 SM9-IBS Sign: Fused full Torus decompression (1 fp_from_mont trick!) + Pure-Register H2(0x02 || M || w_384B, N) + l = r - h mod N!
 template<int K = 16, bool FAST32 = true>
 __global__ __launch_bounds__(64, 8)
@@ -2136,6 +2156,114 @@ void k_sm9_ka_kdf_post_mid(uint8_t* __restrict__ SK_out,
         #pragma unroll
         for (int j = 0; j < 8; ++j) d32[j] = __byte_perm(V[j], 0u, 0x0123u);
     }
+}
+
+// Responder-B post-benchmark bilateral verification kernels (GB/T 38635.2):
+// Responder computes g1' = e(R_A, de_B) [pairing], g2' = g_e^{r_B} [Torus], g3' = (g1')^{r_B} [GT exp],
+// and derives SK_B = KDF(ID_A || ID_B || R_A || R_B || g1' || g2' || g3', 32) to cross-check SK_A == SK_B!
+__global__ void k_sm9_ka_resp_v1_mid(U256* __restrict__ d_Vmid,
+                                     const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB,
+                                     const uint8_t* __restrict__ idA, const uint8_t* __restrict__ idB,
+                                     const Fp12* __restrict__ d_g1_mont, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                     0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+    {
+        const uint32_t* a32 = reinterpret_cast<const uint32_t*>(idA + (size_t)i * 32);
+        const uint32_t* b32 = reinterpret_cast<const uint32_t*>(idB + (size_t)i * 32);
+        uint32_t W[16];
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            W[j]     = __byte_perm(a32[j], 0u, 0x0123u);
+            W[8 + j] = __byte_perm(b32[j], 0u, 0x0123u);
+        }
+        sm3_compress_reg_sm9(V, W);
+    }
+    {
+        G1Affine RA = ldg_g1(&d_RA[i]);
+        U256 rx, ry; fp_from_mont(rx, RA.x); fp_from_mont(ry, RA.y);
+        sm3_compress_u256_pair_reg(V, rx, ry);
+        G1Affine RB = ldg_g1(&d_RB[i]);
+        fp_from_mont(rx, RB.x); fp_from_mont(ry, RB.y);
+        sm3_compress_u256_pair_reg(V, rx, ry);
+    }
+    const Fp12 w = d_g1_mont[i];
+    auto f2 = [&](const Fp2& a_m) {
+        U256 a1, a0; fp_from_mont(a1, a_m.c1); fp_from_mont(a0, a_m.c0);
+        sm3_compress_u256_pair_reg(V, a1, a0);
+    };
+    f2(w.c1.c2); f2(w.c0.c1); f2(w.c0.c2);
+    f2(w.c1.c0); f2(w.c1.c1); f2(w.c0.c0);
+    U256 vo;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) vo.v[j] = V[j];
+    d_Vmid[i] = vo;
+}
+
+template<int K = 16>
+__global__ __launch_bounds__(64, 8)
+void k_sm9_ka_resp_g2_torus_mid(U256* __restrict__ d_Vmid,
+                                const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1,
+                                const Fp2* __restrict__ d_F, int stride) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= stride) return;
+    U256 norms[K], pref[K], prod; fp_set_one(prod);
+    #pragma unroll 1
+    for (int k = 0; k < K; ++k) {
+        Fp2 F = d_F[tid + k * stride];
+        U256 u0, u1, nm; fp_sqr(u0, F.c0); fp_sqr(u1, F.c1); fp_dbl(u1, u1); fp_add(nm, u0, u1);
+        if (u256_is_zero(nm)) fp_set_one(nm);
+        norms[k] = nm; if (k == 0) prod = nm; else fp_mul(prod, prod, nm); pref[k] = prod;
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int k = K - 1; k >= 0; --k) {
+        int i = tid + k * stride;
+        U256 ni;
+        if (k > 0) { fp_mul(ni, inv, pref[k - 1]); fp_mul(inv, inv, norms[k]); } else ni = inv;
+        fp_from_mont(ni, ni);
+        Fp2 F = d_F[i], invF;
+        U256 t1;
+        fp_mul(invF.c0, F.c0, ni);
+        fp_mul(t1, F.c1, ni); fp_neg(invF.c1, t1);
+        U256 vm = d_Vmid[i];
+        uint32_t V[8];
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) V[j] = vm.v[j];
+        auto feed_w = [&](const Fp2& p_val) {
+            Fp2 w; fp2_mul_in(w, p_val, invF);
+            sm3_compress_u256_pair_reg(V, w.c1, w.c0);
+        };
+        feed_w(d_P1[i].c2); feed_w(d_P0[i].c1); feed_w(d_P0[i].c2);
+        feed_w(d_P1[i].c0); feed_w(d_P1[i].c1); feed_w(d_P0[i].c0);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) vm.v[j] = V[j];
+        d_Vmid[i] = vm;
+    }
+}
+
+__global__ void k_sm9_ka_resp_g3_post(uint8_t* __restrict__ SK_out,
+                                      const U256* __restrict__ d_Vmid,
+                                      const Fp12* __restrict__ d_g3_norm, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    U256 vm = d_Vmid[i];
+    uint32_t V[8];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) V[j] = vm.v[j];
+    const Fp12 w = d_g3_norm[i];
+    sm3_compress_u256_pair_reg(V, w.c1.c2.c1, w.c1.c2.c0);
+    sm3_compress_u256_pair_reg(V, w.c0.c1.c1, w.c0.c1.c0);
+    sm3_compress_u256_pair_reg(V, w.c0.c2.c1, w.c0.c2.c0);
+    sm3_compress_u256_pair_reg(V, w.c1.c0.c1, w.c1.c0.c0);
+    sm3_compress_u256_pair_reg(V, w.c1.c1.c1, w.c1.c1.c0);
+    sm3_compress_u256_pair_reg(V, w.c0.c0.c1, w.c0.c0.c0);
+    uint32_t W[16] = {1u, 0x80000000u, 0,0,0,0,0,0, 0,0,0,0,0,0, 0u, 1348u * 8u};
+    sm3_compress_reg_sm9(V, W);
+    uint32_t* d32 = reinterpret_cast<uint32_t*>(SK_out + (size_t)i * 32);
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) d32[j] = __byte_perm(V[j], 0u, 0x0123u);
 }
 
 // 100%-warp-active post-KDF kernel for SM9-KA SKeyGen (0-stack FAST32 + G1_NORM skips 12 fp_from_monts!)
@@ -2581,6 +2709,15 @@ __global__ void k_fill_ids(uint8_t* ids, int n) {
     uint32_t s = (uint32_t)i * 2654435761u + 0x12345678u;
     #pragma unroll
     for (int k = 0; k < 8; ++k) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; p[k] = s; }
+}
+
+__global__ void k_fill_ids_party_b(uint8_t* ids, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint32_t* p = reinterpret_cast<uint32_t*>(ids + (size_t)i * 32);
+    uint32_t s = (uint32_t)i * 2246822519u + 0x9E3779B9u;
+    #pragma unroll
+    for (int k = 0; k < 8; ++k) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; p[k] = s ^ 0xA5A55A5Au; }
 }
 
 __global__ void k_fill_const_p1(G1Affine* dst, G1Affine p1, int n) {
@@ -3033,6 +3170,26 @@ void run_sm9_full_benchmark(int runs) {
     k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_PM);
     run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_QB.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+    // Generate REAL bilateral SM9-KA inputs (Party A vs distinct Party B, hid=0x02):
+    //   ID_A != ID_B, r_A != r_B, R_A = [r_A]Q_B = [r_A*(H1(ID_B,0x02)+ke)]P1, R_B = [r_B]Q_A = [r_B*(H1(ID_A,0x02)+ke)]P1!
+    std::vector<uint8_t>  h_idsB((size_t)N_PAIR * 32);
+    std::vector<U256>     h_rA(N_PAIR), h_rB(N_PAIR);
+    std::vector<G1Affine> h_RA(N_PAIR), h_RB(N_PAIR);
+    {
+        uint8_t* d_idsB_tmp = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PAIR * 32));
+        k_fill_ids_party_b<<<(N_PAIR + 255) / 256, 256>>>(d_idsB_tmp, N_PAIR);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_idsB.data(), d_idsB_tmp, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_rA.data(), d_ks,          (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_rB.data(), d_ks + N_PAIR, (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
+        k_sm9_ka_ephemeral_mul<<<(N_PAIR + 255) / 256, 256>>>(d_t2, d_ks, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PAIR);
+        run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PAIR, use_w22);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_RA.data(), d_Pout_g1, (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        k_sm9_ka_ephemeral_mul<<<(N_PAIR + 255) / 256, 256>>>(d_t2, d_ks + N_PAIR, d_ids, 32, 32, 0x02u, ks_norm, N_PAIR);
+        run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PAIR, use_w22);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_RB.data(), d_Pout_g1, (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        cudaFree(d_idsB_tmp);
+    }
     cudaFree(d_pool_g1);
     cudaFree(T.d_p1_tbl); T.d_p1_tbl = nullptr;
 
@@ -3065,6 +3222,18 @@ void run_sm9_full_benchmark(int runs) {
         k_sm9_keygen_scalars<64><<<((N_G2F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x02u, ks_norm, N_G2F);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
+    // Stash REAL bilateral SM9-KA private keys: de_A (ID_A, hid=0x02) and de_B (ID_B, hid=0x02) in host RAM!
+    std::vector<G2Affine> h_deA_ka(N_PAIR), h_deB_ka(N_PAIR);
+    GUOMI_CUDA_CHECK(cudaMemcpy(h_deA_ka.data(), d_Qout_g2, (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+    {
+        uint8_t* d_idsB_tmp = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PAIR * 32));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_idsB_tmp, h_idsB.data(), (size_t)N_PAIR * 32, cudaMemcpyHostToDevice));
+        k_sm9_keygen_scalars<64><<<((N_PAIR + 63) / 64 + 63) / 64, 64>>>(d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PAIR);
+        run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_PAIR, T.use_g2_26j);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_deB_ka.data(), d_Qout_g2, (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+        cudaFree(d_idsB_tmp);
+    }
     // Compute N_PM REAL IBS verification public points P_ver_i = [H1(ID_i,0x01)+ks]P2 -> d_Q!
     k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_PM);
     run_g2_w22_pipeline(d_Q, d_t2, T.d_p2_tbl, d_sc_g2f, N_PM, T.use_g2_26j);
@@ -3249,12 +3418,20 @@ void run_sm9_full_benchmark(int runs) {
         cudaFree(d_S_tmp); cudaFree(d_ok); cudaFree(d_p2); cudaFree(d_gt_tmp);
         cudaFree(d_h); d_h = nullptr;
 
-        // 4. SM9-KA SKeyGen (100% GB/T 38635.2 KDF — Fused V_mid + Coalesced SMEM + 3-lane TO_NORM!)
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_P,  (size_t)N_PAIR * sizeof(G1Affine)));
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_ks, (size_t)N_PAIR * sizeof(U256)));
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_K,  (size_t)N_PAIR * 32));
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_P, h_dsA_bak.data(), (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
-        k_fill_scalars<<<N_PAIR / 256, 256>>>(d_ks, N_PAIR);
+        // 4. SM9-KA SKeyGen (100% REAL bilateral GB/T 38635.2 Party-A vs Party-B inputs + full-batch SK_A==SK_B check!)
+        G1Affine* d_RA   = nullptr;
+        G1Affine* d_RB   = nullptr;
+        uint8_t*  d_idsB = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_RA,   (size_t)N_PAIR * sizeof(G1Affine)));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_RB,   (size_t)N_PAIR * sizeof(G1Affine)));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB, (size_t)N_PAIR * 32));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_ks,   (size_t)N_PAIR * sizeof(U256)));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_K,    (size_t)N_PAIR * 32));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_RA,   h_RA.data(),     (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_RB,   h_RB.data(),     (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_idsB, h_idsB.data(),   (size_t)N_PAIR * 32,               cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_Q,    h_deA_ka.data(), (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_ks,   h_rA.data(),     (size_t)N_PAIR * sizeof(U256),     cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
         GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_tmp, (size_t)N_PAIR * sizeof(Fp12)));
@@ -3270,6 +3447,8 @@ void run_sm9_full_benchmark(int runs) {
                             + align256((size_t)T_G3_KA * 13 * sizeof(uint32_t));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_p2, std::max({need_tor_ka, need_pair_ka, need_gtl2_ka}) + (4ULL << 20)));
 
+        // Initiator A timed benchmark on distinct (ID_A, ID_B, R_A, R_B, de_A, r_A):
+        //   g1 = g_e^{r_A}, g2 = e(R_B, de_A), g3 = g2^{r_A}, SK_A = KDF(ID_A||ID_B||R_A||R_B||g1||g2||g3, 32)
         BenchResult res_ka_skeygen = run_cuda_benchmark("SM9-KA SKeyGen", N_PAIR, 0, [&]() {
             Fp6* d_N_ka = reinterpret_cast<Fp6*>(d_p2);
             Fp6* d_D_ka = d_N_ka + T_GTF_USE;
@@ -3279,11 +3458,11 @@ void run_sm9_full_benchmark(int runs) {
                 launch_gt_torus_s1(d_N_ka, d_D_ka, d_F_ka, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
                 k_gt_torus_prep_full_inplace_coop3<<<(cur + 9) / 10, 32>>>(d_N_ka, d_D_ka, d_F_ka, cur);
                 k_sm9_ka_g1_mid_fin<16><<<(cur / 16) / 64, 64>>>(
-                    d_Vmid_ka + off, d_P + off, d_P + off,
-                    d_ids + (size_t)off * 32, 32, d_ids + (size_t)off * 32, 32,
+                    d_Vmid_ka + off, d_RA + off, d_RB + off,
+                    d_ids + (size_t)off * 32, 32, d_idsB + (size_t)off * 32, 32,
                     d_N_ka, d_D_ka, d_F_ka, cur / 16);
             }
-            run_pairing_v4_pipeline(d_gt_tmp, d_P, d_Q, d_p2, N_PAIR, T_PAIR_KA);
+            run_pairing_v4_pipeline(d_gt_tmp, d_RB, d_Q, d_p2, N_PAIR, T_PAIR_KA);
             Fp12*    d_g3_ka  = reinterpret_cast<Fp12*>(d_p2);
             uint8_t* d_sc_gt3 = d_p2 + align256((size_t)T_G3_KA * sizeof(Fp12));
             for (int off = 0; off < N_PAIR; off += T_G3_KA) {
@@ -3294,13 +3473,60 @@ void run_sm9_full_benchmark(int runs) {
             }
         }, 3, runs);
 
-        // Reuse d_gt_tmp (already Montgomery e(P,Q)!) as distinct random GT inputs d_g for Stage C2 GT Exp!
+        // STRICT post-benchmark bilateral validation: compute Responder B's SK_B on GPU from (ID_A, ID_B, R_A, R_B, de_B, r_B)
+        //   g1' = e(R_A, de_B), g2' = g_e^{r_B}, g3' = (g1')^{r_B}, SK_B = KDF(ID_A||ID_B||R_A||R_B||g1'||g2'||g3', 32)
+        //   and assert ALL N_PAIR 32-byte session keys match Initiator A byte-for-byte!
+        {
+            std::vector<uint8_t> h_KA((size_t)N_PAIR * 32), h_KB((size_t)N_PAIR * 32);
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_KA.data(), d_K, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_Q,  h_deB_ka.data(), (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyHostToDevice));
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_ks, h_rB.data(),     (size_t)N_PAIR * sizeof(U256),     cudaMemcpyHostToDevice));
+
+            // 1. g1' = e(R_A, de_B) -> d_gt_tmp, then hash (ID_A || ID_B || R_A || R_B || g1') -> d_Vmid_ka
+            run_pairing_v4_pipeline(d_gt_tmp, d_RA, d_Q, d_p2, N_PAIR, T_PAIR_KA);
+            k_sm9_ka_resp_v1_mid<<<(N_PAIR + 255) / 256, 256>>>(d_Vmid_ka, d_RA, d_RB, d_ids, d_idsB, d_gt_tmp, N_PAIR);
+            // 2. g2' = g_e^{r_B} -> stream into d_Vmid_ka
+            Fp6* d_N_ka = reinterpret_cast<Fp6*>(d_p2);
+            Fp6* d_D_ka = d_N_ka + T_GTF_USE;
+            Fp2* d_F_ka = reinterpret_cast<Fp2*>(d_D_ka + T_GTF_USE);
+            for (int off = 0; off < N_PAIR; off += T_GTF_USE) {
+                int cur = std::min(T_GTF_USE, N_PAIR - off);
+                launch_gt_torus_s1(d_N_ka, d_D_ka, d_F_ka, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
+                k_gt_torus_prep_full_inplace_coop3<<<(cur + 9) / 10, 32>>>(d_N_ka, d_D_ka, d_F_ka, cur);
+                k_sm9_ka_resp_g2_torus_mid<16><<<(cur / 16) / 64, 64>>>(
+                    d_Vmid_ka + off, d_N_ka, d_D_ka, d_F_ka, cur / 16);
+            }
+            // 3. g3' = (g1')^{r_B} -> finalize SK_B into d_K
+            Fp12*    d_g3_ka  = reinterpret_cast<Fp12*>(d_p2);
+            uint8_t* d_sc_gt3 = d_p2 + align256((size_t)T_G3_KA * sizeof(Fp12));
+            for (int off = 0; off < N_PAIR; off += T_G3_KA) {
+                int cur = std::min(T_G3_KA, N_PAIR - off);
+                run_gt_exp_l2_pipeline(d_g3_ka, d_gt_tmp + off, d_ks + off, d_sc_gt3, cur, cur, true);
+                k_sm9_ka_resp_g3_post<<<(cur + 255) / 256, 256>>>(d_K + (size_t)off * 32, d_Vmid_ka + off, d_g3_ka, cur);
+            }
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_KB.data(), d_K, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
+            int match_cnt = 0;
+            bool nonzero_distinct = (memcmp(h_KA.data(), h_KA.data() + 32, 32) != 0);
+            for (int i = 0; i < N_PAIR; ++i) {
+                if (memcmp(h_KA.data() + (size_t)i * 32, h_KB.data() + (size_t)i * 32, 32) == 0) ++match_cnt;
+            }
+            printf("[SM9-KA Bilateral Check] %d / %d real GB/T 38635.2 Initiator==Responder 32B session keys matched on GPU!\n",
+                   match_cnt, N_PAIR);
+            if (match_cnt != N_PAIR || !nonzero_distinct) {
+                fprintf(stderr, "FATAL: SM9-KA bilateral session key check FAILED (%d / %d, distinct=%d)!\n",
+                        match_cnt, N_PAIR, nonzero_distinct ? 1 : 0);
+                exit(1);
+            }
+        }
+
+        // Reuse d_gt_tmp (already Montgomery e(R_A, de_B)!) as distinct random GT inputs d_g for Stage C2 GT Exp!
+        cudaFree(d_RA); cudaFree(d_RB); cudaFree(d_idsB);
         cudaFree(d_Vmid_ka); cudaFree(d_p2);
         // Free GT fixed table before Stage C2 (gives 14+ GiB free VRAM!)
         cudaFree(T.d_gt_tbl); T.d_gt_tbl = nullptr;
 
         // Restore full N_PM buffers for Stage C2 (G1 PM, G2 PM, KA MsgExch)
-        cudaFree(d_P); cudaFree(d_Q); cudaFree(d_ks);
+        cudaFree(d_Q); cudaFree(d_ks);
         GUOMI_CUDA_CHECK(cudaMalloc(&d_P,  (size_t)N_PM * sizeof(G1Affine)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_Q,  (size_t)N_PM * sizeof(G2Affine)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_ks, (size_t)N_PM * sizeof(U256)));
@@ -3336,7 +3562,7 @@ void run_sm9_full_benchmark(int runs) {
         Fp12*     d_gout     = reinterpret_cast<Fp12*>(d_pool);
         uint8_t*  d_sc_pair  = d_pool + align256((size_t)N_PAIR * sizeof(Fp12));
 
-        printf("\n=== SM9 Core Operations vs GAPS (Table 1) on %s (v9.0) ===\n", hw.name);
+        printf("\n=== SM9 Core Operations vs GAPS (Table 1) on %s (v9.1) ===\n", hw.name);
         print_row(run_cuda_benchmark("Pairing", N_PAIR, 0, [&]() {
             run_pairing_v4_pipeline(d_gout, d_P, d_Q, d_sc_pair, N_PAIR, T_PAIR);
         }, 3, runs), 159944.03);
@@ -3359,7 +3585,7 @@ void run_sm9_full_benchmark(int runs) {
 
         print_row(res_gt_fixed, 936094.84);
 
-        printf("\n=== SM9 Schemes (IBS / IBE / KA — GB/T 38635.2 Compliant) vs GAPS (Table 2) on %s (v9.0) ===\n", hw.name);
+        printf("\n=== SM9 Schemes (IBS / IBE / KA — GB/T 38635.2 Compliant) vs GAPS (Table 2) on %s (v9.1) ===\n", hw.name);
         print_row(res_ibs_keygen, 2038070.59);
         print_row(res_ibs_sign,   248239.58);
         print_row(res_ibs_verify,  88024.53);
