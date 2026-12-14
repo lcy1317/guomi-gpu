@@ -96,7 +96,7 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
 bool verify_sm9_standard_vectors(bool verbose = true);
 
 // Run full GAPS-comparable SM9 benchmark suite on CUDA (Table 4 curve ops + Table 2 IBS/IBE/KA)
-void run_sm9_full_benchmark(int runs = 15);
+void run_sm9_full_benchmark(int runs = 10);
 
 // Unified peer API aliases
 inline bool verify_sm9_cuda(bool verbose = true) { return verify_sm9_standard_vectors(verbose); }

@@ -89,9 +89,26 @@ __device__ __forceinline__ void fp4_sqr_lo(Fp2& r0, Fp2& r1, const Fp2& a, const
 // ============================================================================
 // 1. Low-Register Inlined G2 Helpers for OCC=12 (+50% warps/SM!)
 // ============================================================================
+__device__ __noinline__ void g2_xyzz_dbl_aff_lo(G2XYZZ& R, const G2Affine& Q) {
+    if (fp2_is_zero(Q.y)) { fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return; }
+    Fp2 U, V, W, S, M, X3, Y3, t;
+    fp2_dbl(U, Q.y);
+    fp2_sqr_lo_in(V, U);
+    fp2_mul_lo_in(W, U, V);
+    fp2_mul_lo_in(S, Q.x, V);
+    fp2_sqr_lo_in(t, Q.x); fp2_tpl(M, t);
+    fp2_sqr_lo_in(X3, M); fp2_dbl(t, S); fp2_sub(X3, X3, t);
+    fp2_sub(t, S, X3); fp2_mul_sub_lazy_lo(Y3, M, t, W, Q.y);
+    R.X = X3; R.Y = Y3; R.ZZ = V; R.ZZZ = W; R.inf = false;
+}
+
 __device__ __forceinline__ void g2_xyzz_add_aff_aff_168(G2XYZZ& R, const G2Affine& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, t;
     fp2_sub(H, Q.x, P.x); fp2_sub(r, Q.y, P.y);
+    if (fp2_is_zero(H)) {
+        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff_lo(R, Q); return; }
+        fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return;
+    }
     fp2_sqr_lo_in(PP, H); fp2_mul_lo_in(PPP, H, PP); fp2_mul_lo_in(Q1, P.x, PP);
     fp2_sqr_lo_in(R.X, r); fp2_sub(R.X, R.X, PPP); fp2_dbl(t, Q1); fp2_sub(R.X, R.X, t);
     fp2_sub(t, Q1, R.X); fp2_mul_sub_lazy_lo(R.Y, r, t, P.y, PPP);
@@ -103,6 +120,10 @@ __device__ __forceinline__ void g2_xyzz_add_168(G2XYZZ& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, t;
     fp2_mul_lo_in(H, Q.x, P.ZZ);   fp2_sub(H, H, P.X);
     fp2_mul_lo_in(r, Q.y, P.ZZZ);  fp2_sub(r, r, P.Y);
+    if (fp2_is_zero(H)) {
+        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff_lo(P, Q); return; }
+        fp2_zero(P.X); fp2_zero(P.Y); fp2_set_one(P.ZZ); fp2_set_one(P.ZZZ); P.inf = true; return;
+    }
     fp2_sqr_lo_in(PP, H);
     fp2_mul_lo_in(PPP, H, PP);
     fp2_mul_lo_in(Q1, P.X, PP);
@@ -249,7 +270,7 @@ __device__ __noinline__ void fp6_mul_lazy6_ni_s64(Fp6& r, const uint32_t* s_f, i
         u544_sub(t.c1, t.c1, v1.c1); u544_sub(t.c1, t.c1, v2.c1);
         U544 u0, u1;
         u544_sub2(u0, v0.c0, t.c1); u544_add(u1, v0.c1, t.c0);
-        fp_mont_red_u544_8q(r.c0.c0, u0); fp_mont_red_u544_8q(r.c0.c1, u1);
+        fp_mont_red_u544_8q_x2(r.c0.c0, u0, r.c0.c1, u1);
     }
     {
         Fp2 x, y, s0, s1; Fp2Dbl544 t;
@@ -259,7 +280,7 @@ __device__ __noinline__ void fp6_mul_lazy6_ni_s64(Fp6& r, const uint32_t* s_f, i
         u544_sub(t.c0, t.c0, v0.c0); u544_sub(t.c0, t.c0, v1.c0);
         u544_sub(t.c1, t.c1, v0.c1); u544_sub(t.c1, t.c1, v1.c1);
         u544_sub2(t.c0, t.c0, v2.c1); u544_add(t.c1, t.c1, v2.c0);
-        fp_mont_red_u544_8q(r.c1.c0, t.c0); fp_mont_red_u544_8q(r.c1.c1, t.c1);
+        fp_mont_red_u544_8q_x2(r.c1.c0, t.c0, r.c1.c1, t.c1);
     }
     {
         Fp2 x, y, s0, s1; Fp2Dbl544 t;
@@ -268,7 +289,7 @@ __device__ __noinline__ void fp6_mul_lazy6_ni_s64(Fp6& r, const uint32_t* s_f, i
         fp2_mul_u544_lo(t, s0, s1);
         u544_sub(t.c0, t.c0, v0.c0); u544_sub(t.c0, t.c0, v2.c0); u544_add(t.c0, t.c0, v1.c0);
         u544_sub(t.c1, t.c1, v0.c1); u544_sub(t.c1, t.c1, v2.c1); u544_add(t.c1, t.c1, v1.c1);
-        fp_mont_red_u544_8q(r.c2.c0, t.c0); fp_mont_red_u544_8q(r.c2.c1, t.c1);
+        fp_mont_red_u544_8q_x2(r.c2.c0, t.c0, r.c2.c1, t.c1);
     }
 }
 
@@ -297,8 +318,7 @@ __device__ __forceinline__ void fp6_mul_01_s64(Fp6& r, const uint32_t* s_a, cons
         fp2_mul_u544_lo(t0, s0, s1);
         u544_sub(t0.c0, t0.c0, a0b0.c0); u544_sub(t0.c0, t0.c0, a1b1.c0);
         u544_sub(t0.c1, t0.c1, a0b0.c1); u544_sub(t0.c1, t0.c1, a1b1.c1);
-        fp_mont_red_u544_8q(r.c1.c0, t0.c0);
-        fp_mont_red_u544_8q(r.c1.c1, t0.c1);
+        fp_mont_red_u544_8q_x2(r.c1.c0, t0.c0, r.c1.c1, t0.c1);
     }
 }
 
@@ -1407,48 +1427,6 @@ void k_gt_exp_w5_pers_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17,
             uint4* d1 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c1)[r]);
             __stcs(d0 + 0, s0[0]); __stcs(d0 + 1, s0[1]); __stcs(d0 + 2, s0[2]); __stcs(d0 + 3, s0[3]);
             __stcs(d1 + 0, s1[0]); __stcs(d1 + 1, s1[1]); __stcs(d1 + 2, s1[2]); __stcs(d1 + 3, s1[3]);
-        }
-    }
-}
-
-// GB/T 38635.2 SM9-KA SKeyGen: g3 = g_base^r, SK = KDF(ID_A || ID_B || R_A || R_B || g1 || g2 || g3, klen)
-__global__ __launch_bounds__(32, 8)
-void k_sm9_ka_skeygen_w5_pers_coop3(uint8_t* __restrict__ SK_out, int klen,
-                                    Fp12* __restrict__ d_tbl16,
-                                    const Fp12* __restrict__ g_base, const uint32_t* __restrict__ d_digits,
-                                    const Fp12* __restrict__ d_g1, const Fp12* __restrict__ d_g2,
-                                    const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB,
-                                    const uint8_t* __restrict__ idA, int idA_len, int idA_stride,
-                                    const uint8_t* __restrict__ idB, int idB_len, int idB_stride,
-                                    int n, int* __restrict__ d_cnt) {
-    int lane = threadIdx.x & 31; if (lane >= 30) return;
-    unsigned mask = 0x3FFFFFFFu;
-    int grp = lane / 3, r = lane - grp * 3, base = grp * 3;
-    Fp12* tbl = d_tbl16 + (size_t)blockIdx.x * 160 + grp;
-    while (true) {
-        int chunk = 0; if (lane == 0) chunk = atomicAdd(d_cnt, 1);
-        chunk = __shfl_sync(mask, chunk, 0);
-        if (chunk * 10 >= n) break;
-        int i = chunk * 10 + grp;
-        int idx = (i < n) ? i : (n - 1);
-        Fp2 x0, x1;
-        gt_exp_w5_pers_core_coop3(x0, x1, tbl, g_base, d_digits, idx, base, r, mask);
-        bool active_r0 = (r == 0 && i < n);
-        Sm3StreamDev st;
-        if (active_r0) {
-            st.init();
-            st.update(idA + (size_t)i * idA_stride, idA_len);
-            st.update(idB + (size_t)i * idB_stride, idB_len);
-            G1Affine RA = ldg_g1(&d_RA[i]);
-            G1Affine RB = ldg_g1(&d_RB[i]);
-            st.update_u256_mont_be(RA.x); st.update_u256_mont_be(RA.y);
-            st.update_u256_mont_be(RB.x); st.update_u256_mont_be(RB.y);
-            st.update_fp12_mont_be(d_g1[i]);
-            st.update_fp12_mont_be(d_g2[i]);
-        }
-        sm3_stream_fp12_mont_coop3(st, x0, x1, active_r0, base, mask);
-        if (active_r0) {
-            st.finish_kdf(SK_out + (size_t)i * klen, klen);
         }
     }
 }

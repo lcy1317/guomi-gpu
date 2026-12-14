@@ -1380,8 +1380,9 @@ __device__ __forceinline__ void by_update_de_30(
     const uint32_t INV32 = USE_N ? SM9_N_INV32 : SM9_Q_INV32;
     uint32_t t0d = (uint32_t)((int64_t)u * (uint64_t)d.v[0] + (int64_t)v * (uint64_t)e.v[0]);
     uint32_t t0e = (uint32_t)((int64_t)q * (uint64_t)d.v[0] + (int64_t)r * (uint64_t)e.v[0]);
-    uint32_t md = (t0d * INV32) & 0x3FFFFFFFu;
-    uint32_t me = (t0e * INV32) & 0x3FFFFFFFu;
+    // Centered signed reduction multipliers in [-2^29, 2^29 - 1] keep |cd|,|ce| < 0.5 * 2^63 (zero overflow).
+    int64_t md_s = (int64_t)((int32_t)((t0d * INV32) << 2) >> 2);
+    int64_t me_s = (int64_t)((int32_t)((t0e * INV32) << 2) >> 2);
 
     int64_t cd = 0, ce = 0;
     uint32_t nd[9], ne[9];
@@ -1389,9 +1390,9 @@ __device__ __forceinline__ void by_update_de_30(
     for (int i = 0; i < 8; ++i) {
         int64_t di = (int64_t)(uint64_t)d.v[i];
         int64_t ei = (int64_t)(uint64_t)e.v[i];
-        uint64_t mi = (uint64_t)M[i];
-        cd += (int64_t)u * di + (int64_t)v * ei + (int64_t)((uint64_t)md * mi);
-        ce += (int64_t)q * di + (int64_t)r * ei + (int64_t)((uint64_t)me * mi);
+        int64_t mi = (int64_t)(uint64_t)M[i];
+        cd += (int64_t)u * di + (int64_t)v * ei + md_s * mi;
+        ce += (int64_t)q * di + (int64_t)r * ei + me_s * mi;
         nd[i] = (uint32_t)cd; cd >>= 32;
         ne[i] = (uint32_t)ce; ce >>= 32;
     }
@@ -1411,25 +1412,32 @@ __device__ __forceinline__ void by_update_de_30(
     d.v[8] = __funnelshift_r(nd[8], (uint32_t)cd, 30);
     e.v[8] = __funnelshift_r(ne[8], (uint32_t)ce, 30);
 
+    // Branchless single-step clamp from (-1.5*M, 1.5*M) into [-M, M):
+    // if x < 0 -> x + M; else -> x - M (implemented as x + (M ^ inv) + (inv != 0)).
     auto clamp = [&](S288& x) {
-        uint32_t nonneg = ~((uint32_t)((int32_t)x.v[8] >> 31));
+        uint32_t inv = ~((uint32_t)((int32_t)x.v[8] >> 31));
+        uint32_t dummy;
         asm volatile(
-            "sub.cc.u32  %0, %0, %9;\n\t"  "subc.cc.u32 %1, %1, %10;\n\t"
-            "subc.cc.u32 %2, %2, %11;\n\t" "subc.cc.u32 %3, %3, %12;\n\t"
-            "subc.cc.u32 %4, %4, %13;\n\t" "subc.cc.u32 %5, %5, %14;\n\t"
-            "subc.cc.u32 %6, %6, %15;\n\t" "subc.cc.u32 %7, %7, %16;\n\t"
-            "subc.u32    %8, %8, 0;\n\t"
+            "add.cc.u32   %9, %18, 1;\n\t"
+            "addc.cc.u32  %0, %0, %10;\n\t" "addc.cc.u32 %1, %1, %11;\n\t"
+            "addc.cc.u32  %2, %2, %12;\n\t" "addc.cc.u32 %3, %3, %13;\n\t"
+            "addc.cc.u32  %4, %4, %14;\n\t" "addc.cc.u32 %5, %5, %15;\n\t"
+            "addc.cc.u32  %6, %6, %16;\n\t" "addc.cc.u32 %7, %7, %17;\n\t"
+            "addc.u32     %8, %8, %18;\n\t"
             : "+r"(x.v[0]),"+r"(x.v[1]),"+r"(x.v[2]),"+r"(x.v[3]),
-              "+r"(x.v[4]),"+r"(x.v[5]),"+r"(x.v[6]),"+r"(x.v[7]),"+r"(x.v[8])
-            : "r"(M[0]&nonneg),"r"(M[1]&nonneg),"r"(M[2]&nonneg),"r"(M[3]&nonneg),
-              "r"(M[4]&nonneg),"r"(M[5]&nonneg),"r"(M[6]&nonneg),"r"(M[7]&nonneg)
+              "+r"(x.v[4]),"+r"(x.v[5]),"+r"(x.v[6]),"+r"(x.v[7]),"+r"(x.v[8]),
+              "=r"(dummy)
+            : "r"(M[0]^inv),"r"(M[1]^inv),"r"(M[2]^inv),"r"(M[3]^inv),
+              "r"(M[4]^inv),"r"(M[5]^inv),"r"(M[6]^inv),"r"(M[7]^inv),
+              "r"(inv)
         );
+        (void)dummy;
     };
     clamp(d);
     clamp(e);
 }
 
-template<bool USE_N>
+template<bool USE_N, bool EARLY_EXIT = true>
 __device__ __noinline__ void mod_inv_divsteps(U256& out, const U256& a) {
     const uint32_t* M  = USE_N ? DC_N    : DC_Q;
     const uint32_t* R2 = USE_N ? DC_N_R2 : DC_Q_R2;
@@ -1443,33 +1451,39 @@ __device__ __noinline__ void mod_inv_divsteps(U256& out, const U256& a) {
     }
     f.v[8] = 0u; g.v[8] = 0u; d.v[8] = 0u; e.v[8] = 0u;
 
-    int32_t delta = 1;
+    // Bernstein-Yang / Wuille-Maxwell divsteps2 (proven <= 590 steps for all 256-bit inputs; 20*30 = 600 steps).
+    int32_t zeta = -1;
     unsigned mask = __activemask();
     #pragma unroll 1
     for (int round = 0; round < 20; ++round) {
-        if (round >= 11) {
-            uint32_t gnz = g.v[0]|g.v[1]|g.v[2]|g.v[3]|g.v[4]|g.v[5]|g.v[6]|g.v[7]|g.v[8];
-            if (__all_sync(mask, gnz == 0u)) break;
+        if constexpr (EARLY_EXIT) {
+            if (round >= 11) {
+                uint32_t gnz = g.v[0]|g.v[1]|g.v[2]|g.v[3]|g.v[4]|g.v[5]|g.v[6]|g.v[7]|g.v[8];
+                if (__all_sync(mask, gnz == 0u)) break;
+            }
         }
         uint32_t f0 = f.v[0], g0 = g.v[0];
-        int32_t u = 1, v = 0, q = 0, r = 1;
+        uint32_t u = 1u, v = 0u, q = 0u, r = 1u;
         #pragma unroll
         for (int step = 0; step < 30; ++step) {
-            int32_t swap = ((-delta) >> 31) & (-(int32_t)(g0 & 1u));
-            int32_t nf0 = (f0 & ~swap) | (g0 & swap);
-            int32_t ng0 = (g0 & ~swap) | ((-f0) & swap);
-            int32_t nu  = (u  & ~swap) | (q  & swap);
-            int32_t nv  = (v  & ~swap) | (r  & swap);
-            int32_t nq  = (q  & ~swap) | ((-u) & swap);
-            int32_t nr  = (r  & ~swap) | ((-v) & swap);
-            delta = ((delta ^ swap) - swap) + 1;
-            int32_t addm = -(int32_t)(ng0 & 1);
-            g0 = (uint32_t)(((uint32_t)ng0 + ((uint32_t)nf0 & (uint32_t)addm)) >> 1);
-            f0 = (uint32_t)nf0;
-            u = nu << 1; v = nv << 1; q = nq + (nu & addm); r = nr + (nv & addm);
+            int32_t swap = (zeta >> 31) & (-(int32_t)(g0 & 1u));
+            uint32_t uswap = (uint32_t)swap;
+            uint32_t nf0 = (f0 & ~uswap) | (g0 & uswap);
+            uint32_t ng0 = (g0 & ~uswap) | ((0u - f0) & uswap);
+            uint32_t nu  = (u  & ~uswap) | (q  & uswap);
+            uint32_t nv  = (v  & ~uswap) | (r  & uswap);
+            uint32_t nq  = (q  & ~uswap) | ((0u - u) & uswap);
+            uint32_t nr  = (r  & ~uswap) | ((0u - v) & uswap);
+            zeta = (zeta ^ swap) - 1;
+            uint32_t addm = 0u - (ng0 & 1u);
+            g0 = (ng0 + (nf0 & addm)) >> 1;
+            f0 = nf0;
+            u = nu << 1; v = nv << 1;
+            q = nq + (nu & addm);
+            r = nr + (nv & addm);
         }
-        by_update_fg_30(f, g, u, v, q, r);
-        by_update_de_30<USE_N>(d, e, u, v, q, r);
+        by_update_fg_30(f, g, (int32_t)u, (int32_t)v, (int32_t)q, (int32_t)r);
+        by_update_de_30<USE_N>(d, e, (int32_t)u, (int32_t)v, (int32_t)q, (int32_t)r);
     }
 
     uint32_t dneg = (uint32_t)((int32_t)d.v[8] >> 31);
@@ -1486,18 +1500,23 @@ __device__ __noinline__ void mod_inv_divsteps(U256& out, const U256& a) {
           "r"(M[0]&dneg),"r"(M[1]&dneg),"r"(M[2]&dneg),"r"(M[3]&dneg),
           "r"(M[4]&dneg),"r"(M[5]&dneg),"r"(M[6]&dneg),"r"(M[7]&dneg)
     );
-    if ((int32_t)f.v[8] < 0) {
-        if (USE_N) fn_neg(res, res);
-        else       fp_neg(res, res);
+    U256 neg_res;
+    if constexpr (USE_N) fn_neg(neg_res, res);
+    else                 fp_neg(neg_res, res);
+    uint32_t fneg = (uint32_t)((int32_t)f.v[8] >> 31);
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        out.v[i] = (res.v[i] & ~fneg) | (neg_res.v[i] & fneg);
     }
-    u256_copy(out, res);
 }
 
-__device__ __forceinline__ void fp_inv(U256& r, const U256& a) { mod_inv_divsteps<false>(r, a); }
-__device__ __forceinline__ void fn_inv(U256& r, const U256& a) { mod_inv_divsteps<true>(r, a); }
+__device__ __forceinline__ void fp_inv(U256& r, const U256& a)    { mod_inv_divsteps<false, true>(r, a); }
+__device__ __forceinline__ void fn_inv(U256& r, const U256& a)    { mod_inv_divsteps<true,  true>(r, a); }
+__device__ __forceinline__ void fp_inv_ct(U256& r, const U256& a) { mod_inv_divsteps<false, false>(r, a); }
+__device__ __forceinline__ void fn_inv_ct(U256& r, const U256& a) { mod_inv_divsteps<true,  false>(r, a); }
 
 // Reference Fermat inversion in Fp (retained for verification cross-checks)
-__device__ __noinline__ void fp_inv_fermat(U256& r, const U256& a) {
+static __device__ __noinline__ void fp_inv_fermat(U256& r, const U256& a) {
     // q - 2 = 0xB640000002A3A6F1D603AB4FF58EC74521F2934B1A7AEEDBE56F9B27E351457B
     const uint32_t exp[8] = {
         0xE351457Bu, 0xE56F9B27u, 0x1A7AEEDBu, 0x21F2934Bu,
@@ -1528,7 +1547,7 @@ __device__ __noinline__ void fp_inv_fermat(U256& r, const U256& a) {
 }
 
 // Reference Fermat inversion mod N (retained for verification cross-checks)
-__device__ __noinline__ void fn_inv_fermat(U256& r, const U256& a) {
+static __device__ __noinline__ void fn_inv_fermat(U256& r, const U256& a) {
     // N - 2 = 0xB640000002A3A6F1D603AB4FF58EC74449F2934B18EA8BEEE56EE19CD69ECF23
     const uint32_t exp[8] = {
         0xD69ECF23u, 0xE56EE19Cu, 0x18EA8BEEu, 0x49F2934Bu,
@@ -1758,12 +1777,12 @@ __device__ __forceinline__ void fp2_sqr_sub3_lazy(Fp2& r, const Fp2& g, const Fp
 }
 
 // Lazy Karatsuba Comba U544 Fp2 multiplication (7.24 G/s on RTX 5060 Ti!)
-__device__ __noinline__ void fp2_mul(Fp2& r, const Fp2& a, const Fp2& b) {
+static __device__ __noinline__ void fp2_mul(Fp2& r, const Fp2& a, const Fp2& b) {
     fp2_mul_in(r, a, b);
 }
 
 // Complex Comba U544 Fp2 squaring (8.90 G/s on RTX 5060 Ti!)
-__device__ __noinline__ void fp2_sqr(Fp2& r, const Fp2& a) {
+static __device__ __noinline__ void fp2_sqr(Fp2& r, const Fp2& a) {
     fp2_sqr_in(r, a);
 }
 
@@ -1803,7 +1822,7 @@ __device__ __forceinline__ void fp6_mul_v(Fp6& r, const Fp6& a) {
 }
 
 // Zero-Spill Karatsuba Comba U544 Fp6 mul (eliminates 884B spill storm in Torus/Pairing/GT!)
-__device__ __noinline__ void fp6_mul(Fp6& r, const Fp6& a, const Fp6& b) {
+static __device__ __noinline__ void fp6_mul(Fp6& r, const Fp6& a, const Fp6& b) {
     Fp2 v0, v1, v2, t0, t1, s0, s1;
     fp2_mul_in(v0, a.c0, b.c0);
     fp2_mul_in(v1, a.c1, b.c1);
@@ -1824,7 +1843,7 @@ __device__ __noinline__ void fp6_mul(Fp6& r, const Fp6& a, const Fp6& b) {
 }
 
 // Lazy Chung-Hasan SQR2 Comba U544 Fp6 squaring: 12 Fp muls + ONLY 6 reductions!
-__device__ __noinline__ void fp6_sqr(Fp6& r, const Fp6& a) {
+static __device__ __noinline__ void fp6_sqr(Fp6& r, const Fp6& a) {
     Fp2Dbl544 s0, s1, s2, s3, s4;
     Fp2 tmp, rc0, rc1, rc2;
     fp2_sqr_u544(s0, a.c0);
@@ -1853,7 +1872,7 @@ __device__ __noinline__ void fp6_sqr(Fp6& r, const Fp6& a) {
 }
 
 // Lazy Sparse Comba U544 Fp6 mul by (b0 + b1*v): 15 Fp muls + ONLY 6 reductions (0 spill w/ __noinline__ line ops!)
-__device__ __noinline__ void fp6_mul_01(Fp6& r, const Fp6& a, const Fp2& b0, const Fp2& b1) {
+static __device__ __noinline__ void fp6_mul_01(Fp6& r, const Fp6& a, const Fp2& b0, const Fp2& b1) {
     Fp2Dbl544 a0b0, a1b1, t0;
     Fp2 s0, s1, rc0, rc1, rc2;
     fp2_mul_u544(a0b0, a.c0, b0);
@@ -1885,7 +1904,7 @@ __device__ __noinline__ void fp6_mul_01(Fp6& r, const Fp6& a, const Fp2& b0, con
 }
 
 // Sparse Comba U544 Fp6 mul by (b1*v): 9 Fp muls + ONLY 6 reductions!
-__device__ __noinline__ void fp6_mul_1(Fp6& r, const Fp6& a, const Fp2& b1) {
+static __device__ __noinline__ void fp6_mul_1(Fp6& r, const Fp6& a, const Fp2& b1) {
     Fp2Dbl544 t0;
     Fp2 rc0, rc1, rc2;
     fp2_mul_u544(t0, a.c2, b1);
@@ -1903,7 +1922,7 @@ __device__ __noinline__ void fp6_mul_1(Fp6& r, const Fp6& a, const Fp2& b1) {
     r.c0 = rc0; r.c1 = rc1; r.c2 = rc2;
 }
 
-__device__ __noinline__ void fp6_inv(Fp6& r, const Fp6& a) {
+static __device__ __noinline__ void fp6_inv(Fp6& r, const Fp6& a) {
     Fp2 A, B, C, t0, t1, F, Finv;
     fp2_sqr(t0, a.c0); fp2_mul(t1, a.c1, a.c2); fp2_mul_u(t1, t1); fp2_sub(A, t0, t1);
     fp2_sqr(t0, a.c2); fp2_mul_u(t0, t0); fp2_mul(t1, a.c0, a.c1); fp2_sub(B, t0, t1);
@@ -1925,7 +1944,7 @@ __device__ __forceinline__ void fp12_set_one(Fp12& r) { fp6_set_one(r.c0); fp6_z
 __device__ __forceinline__ void fp12_copy(Fp12& r, const Fp12& a) { fp6_copy(r.c0, a.c0); fp6_copy(r.c1, a.c1); }
 __device__ __forceinline__ void fp12_conj(Fp12& r, const Fp12& a) { fp6_copy(r.c0, a.c0); fp6_neg(r.c1, a.c1); }
 
-__device__ __noinline__ void fp12_mul(Fp12& r, const Fp12& a, const Fp12& b) {
+static __device__ __noinline__ void fp12_mul(Fp12& r, const Fp12& a, const Fp12& b) {
     Fp6 t0, t1, t2, t3;
     fp6_mul(t0, a.c0, b.c0);
     fp6_mul(t1, a.c1, b.c1);
@@ -1939,7 +1958,7 @@ __device__ __noinline__ void fp12_mul(Fp12& r, const Fp12& a, const Fp12& b) {
 }
 
 // Complex Fp12 squaring: 2 Fp6 muls (36 Fp muls instead of 54!)
-__device__ __noinline__ void fp12_sqr(Fp12& r, const Fp12& a) {
+static __device__ __noinline__ void fp12_sqr(Fp12& r, const Fp12& a) {
     Fp6 ab, t0, t1;
     fp6_mul(ab, a.c0, a.c1);
     fp6_add(t0, a.c0, a.c1);
@@ -1954,7 +1973,7 @@ __device__ __noinline__ void fp12_sqr(Fp12& r, const Fp12& a) {
 
 // Sparse multiplication for M-type twist line: l = (l00 + l01*v) + (l11*v)*w
 // Only 13 Fp2 muls = 39 Fp muls (saves 15 Fp muls per Miller step!)
-__device__ __noinline__ void fp12_mul_sparse(Fp12& r, const Fp12& a, const Fp2& l00, const Fp2& l01, const Fp2& l11) {
+static __device__ __noinline__ void fp12_mul_sparse(Fp12& r, const Fp12& a, const Fp2& l00, const Fp2& l01, const Fp2& l11) {
     Fp6 t0, t1, t2;
     Fp2 b01;
     fp6_mul_01(t0, a.c0, l00, l01);
@@ -1990,11 +2009,11 @@ __device__ __forceinline__ void fp4_sqr_in(Fp2& r0, Fp2& r1, const Fp2& a, const
     fp_mont_red_u544_small<true>(r0.c1, u1);
 }
 
-__device__ __noinline__ void fp4_sqr(Fp2& r0, Fp2& r1, const Fp2& a, const Fp2& b) {
+static __device__ __noinline__ void fp4_sqr(Fp2& r0, Fp2& r1, const Fp2& a, const Fp2& b) {
     fp4_sqr_in(r0, r1, a, b);
 }
 
-__device__ __noinline__ void fp12_sqr_cyc(Fp12& r, const Fp12& a) {
+static __device__ __noinline__ void fp12_sqr_cyc(Fp12& r, const Fp12& a) {
     // Re-index Fp12 as 3 Fp4 elements:
     // z0 = a.c0.c0, z4 = a.c0.c1, z3 = a.c0.c2
     // z2 = a.c1.c0, z1 = a.c1.c1, z5 = a.c1.c2
@@ -2023,7 +2042,7 @@ __device__ __noinline__ void fp12_sqr_cyc(Fp12& r, const Fp12& a) {
     fp2_add(tmp, t21, a.c1.c0); fp2_dbl(tmp, tmp); fp2_add(r.c1.c0, t21, tmp);
 }
 
-__device__ void fp12_inv(Fp12& r, const Fp12& a) {
+static __device__ void fp12_inv(Fp12& r, const Fp12& a) {
     Fp6 t0, t1, t2;
     fp6_sqr(t0, a.c0);
     fp6_sqr(t1, a.c1);
@@ -2036,7 +2055,7 @@ __device__ void fp12_inv(Fp12& r, const Fp12& a) {
 }
 
 // Frobenius maps pi_q, pi_q^2, pi_q^3 (ALL constants are pure Fp scalars!)
-__device__ void fp12_frob1(Fp12& r, const Fp12& a) {
+static __device__ void fp12_frob1(Fp12& r, const Fp12& a) {
     U256 w1, v1, w3, v2, w5;
     u256_load_const(w1, DC_FROB_W1); u256_load_const(v1, DC_FROB_V1);
     u256_load_const(w3, DC_FROB_W3); u256_load_const(v2, DC_FROB_V2);
@@ -2050,7 +2069,7 @@ __device__ void fp12_frob1(Fp12& r, const Fp12& a) {
     fp2_conj(t, a.c1.c2); fp2_mul_fp(r.c1.c2, t, w5);
 }
 
-__device__ void fp12_frob2(Fp12& r, const Fp12& a) {
+static __device__ void fp12_frob2(Fp12& r, const Fp12& a) {
     // pi_q^2(w^k) = frob_w1^(2*k) * w^k:
     // k=0: 1, k=1: v1, k=2: v2, k=3: -1, k=4: -v1, k=5: -v2
     U256 v1, v2;
@@ -2065,7 +2084,7 @@ __device__ void fp12_frob2(Fp12& r, const Fp12& a) {
     fp2_mul_fp(t, a.c1.c2, v2); fp2_neg(r.c1.c2, t);
 }
 
-__device__ void fp12_frob3(Fp12& r, const Fp12& a) {
+static __device__ void fp12_frob3(Fp12& r, const Fp12& a) {
     // pi_q^3 = pi_q(pi_q^2):
     // k=0: 1, k=1: w3, k=2: -1, k=3: -w3, k=4: 1, k=5: w3 (all with fp2_conj)
     U256 w3;
@@ -2496,7 +2515,7 @@ __device__ __forceinline__ void fp29_mont_red_s522(Fp29& r, const S522& t) {
 }
 
 // Fast Fermat inversion in 9x29 Montgomery form mod SM9_Q (23.97 Gops/s sqr + odd-window!)
-__device__ __noinline__ void fp29_inv(Fp29& r, const Fp29& a) {
+static __device__ __noinline__ void fp29_inv(Fp29& r, const Fp29& a) {
     // q - 2 = 0xB640000002A3A6F1D603AB4FF58EC74521F2934B1A7AEEDBE56F9B27E351457B
     const uint32_t exp[8] = {
         0xE351457Bu, 0xE56F9B27u, 0x1A7AEEDBu, 0x21F2934Bu,
@@ -2644,11 +2663,11 @@ __device__ __forceinline__ void fp2_29_red(Fp2_29& r, const Fp2Dbl29& t) {
 }
 
 // Leaf __noinline__ Lazy Fp2 mul (3 half-muls + 2 reds) & sqr (2 half-muls + 2 reds)
-__device__ __noinline__ void fp2_29_mul(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) {
+static __device__ __noinline__ void fp2_29_mul(Fp2_29& r, const Fp2_29& a, const Fp2_29& b) {
     Fp2Dbl29 t; fp2_29_mul_s522(t, a, b); fp2_29_red(r, t);
 }
 
-__device__ __noinline__ void fp2_29_sqr(Fp2_29& r, const Fp2_29& a) {
+static __device__ __noinline__ void fp2_29_sqr(Fp2_29& r, const Fp2_29& a) {
     Fp2Dbl29 t; fp2_29_sqr_s522(t, a); fp2_29_red(r, t);
 }
 

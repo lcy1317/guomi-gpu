@@ -28,6 +28,7 @@ struct Sm4CtrState {
     uint32_t ks_used;          // Number of bytes consumed from ks_buf (16 = empty)
     uint64_t blocks_processed; // Total 16B counter blocks generated under this (key, iv)
     CtrMode  mode;
+    bool     ctr128_wrapped;   // True once CTR128 has consumed counter 0xFF..FF and wrapped past 2^128
 };
 
 void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16],

@@ -6,6 +6,10 @@ int main(int argc, char** argv) {
     int runs = (argc > 1) ? std::atoi(argv[1]) : 20;
     if (runs <= 0) runs = 20;
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    if (!dev.available) {
+        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        return 1;
+    }
     printf("===========================================================================\n");
     printf("guomi-gpu SM3 Benchmark | GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB)\n",
            dev.name.c_str(), dev.compute_major, dev.compute_minor, dev.sm_count,

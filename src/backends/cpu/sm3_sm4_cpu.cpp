@@ -7,7 +7,8 @@ namespace guomi {
 namespace sm3 {
 
 static inline uint32_t rotl32(uint32_t x, int n) {
-    return (x << n) | (x >> (32 - n));
+    uint32_t s = (uint32_t)n & 31u;
+    return s ? ((x << s) | (x >> (32u - s))) : x;
 }
 static inline uint32_t get_be32(const uint8_t* p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -42,6 +43,7 @@ static void sm3_compress_cpu(uint32_t V[8], const uint8_t blk[64]) {
 }
 
 void sm3_cpu(const uint8_t* msg, size_t len, uint8_t out[32]) {
+    if (!out || (len > 0 && !msg)) return;
     uint32_t V[8] = {
         0x7380166fu, 0x4914b2b9u, 0x172442d7u, 0xda8a0600u,
         0xa96f30bcu, 0x163138aau, 0xe38dee4du, 0xb0fb0e4eu
@@ -91,7 +93,10 @@ static const uint32_t CK[32] = {
     0xc0c7ced5u,0xdce3eaf1u,0xf8ff060du,0x141b2229u,0x30373e45u,0x4c535a61u,0x686f767du,0x848b9299u,
     0xa0a7aeb5u,0xbcc3cad1u,0xd8dfe6edu,0xf4fb0209u,0x10171e25u,0x2c333a41u,0x484f565du,0x646b7279u
 };
-static inline uint32_t rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+static inline uint32_t rotl32(uint32_t x, int n) {
+    uint32_t s = (uint32_t)n & 31u;
+    return s ? ((x << s) | (x >> (32u - s))) : x;
+}
 static inline uint32_t tau(uint32_t a) {
     return ((uint32_t)SBOX[(a >> 24) & 0xff] << 24) | ((uint32_t)SBOX[(a >> 16) & 0xff] << 16) |
            ((uint32_t)SBOX[(a >> 8)  & 0xff] << 8)  | ((uint32_t)SBOX[a & 0xff]);
@@ -100,6 +105,7 @@ static inline uint32_t L1(uint32_t b) { return b ^ rotl32(b, 2) ^ rotl32(b, 10) 
 static inline uint32_t L2(uint32_t b) { return b ^ rotl32(b, 13) ^ rotl32(b, 23); }
 
 void sm4_set_key_cpu(const uint8_t key[16], uint32_t rk[32], bool decrypt) {
+    if (!key || !rk) return;
     uint32_t K[4];
     for (int i = 0; i < 4; ++i) {
         K[i] = (((uint32_t)key[4*i] << 24) | ((uint32_t)key[4*i+1] << 16) |
@@ -115,6 +121,7 @@ void sm4_set_key_cpu(const uint8_t key[16], uint32_t rk[32], bool decrypt) {
 }
 
 void sm4_ecb_block_cpu(const uint8_t in[16], uint8_t out[16], const uint32_t rk[32]) {
+    if (!in || !out || !rk) return;
     uint32_t x0 = ((uint32_t)in[0]<<24)|((uint32_t)in[1]<<16)|((uint32_t)in[2]<<8)|in[3];
     uint32_t x1 = ((uint32_t)in[4]<<24)|((uint32_t)in[5]<<16)|((uint32_t)in[6]<<8)|in[7];
     uint32_t x2 = ((uint32_t)in[8]<<24)|((uint32_t)in[9]<<16)|((uint32_t)in[10]<<8)|in[11];

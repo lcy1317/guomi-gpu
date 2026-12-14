@@ -48,6 +48,10 @@ int main(int argc, char** argv) {
     }
 
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    if (!dev.available) {
+        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        return 1;
+    }
     printf("===========================================================================\n");
     printf("guomi-gpu Unified Benchmark Suite (SM2 | SM3 | SM4 | SM9)\n");
     printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB, PersistL2=%.1f MB)\n",

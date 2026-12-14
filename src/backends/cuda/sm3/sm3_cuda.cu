@@ -18,8 +18,6 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
 
 // Blackwell sm_120 1-for-1 FMA-pipe integer addition (non-volatile so ptxas dual-issues freely!):
 // Offloads TT1/TT2 adds onto the FMA pipe while SS1 uses 1x 3-input IADD3 to halve critical-path latency!
-// Blackwell sm_120 1-for-1 FMA-pipe integer addition (non-volatile so ptxas dual-issues freely!):
-// Offloads TT1/TT2 adds onto the FMA pipe while SS1 uses 1x 3-input IADD3 to halve critical-path latency!
 __device__ __forceinline__ uint32_t fma_add(uint32_t a, uint32_t b) {
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
@@ -230,59 +228,115 @@ void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
                           const size_t* __restrict__ lengths,
                           uint8_t* __restrict__ out_digests,
                           size_t n_msgs) {
-    size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= n_msgs) return;
-    const uint8_t* msg = msgs ? (msgs + offsets[idx]) : nullptr;
-    size_t len = lengths[idx];
+    size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+    for (size_t idx = tid; idx < n_msgs; idx += stride) {
+        size_t len = lengths[idx];
+        const uint8_t* msg = (len > 0 && msgs) ? (msgs + offsets[idx]) : nullptr;
 
-    uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
-    uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
-    uint32_t W[16];
-    size_t pos = 0;
-    while (pos + 64 <= len) {
-        const uint8_t* p = msg + pos;
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) {
-            W[i] = ((uint32_t)p[4*i] << 24) | ((uint32_t)p[4*i+1] << 16) |
-                   ((uint32_t)p[4*i+2] << 8) | (uint32_t)p[4*i+3];
+        uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+        uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+        uint32_t W[16];
+        size_t pos = 0;
+        if (msg && (((uintptr_t)msg & 3u) == 0u)) {
+            while (len - pos >= 64) {
+                const uint32_t* wp = reinterpret_cast<const uint32_t*>(msg + pos);
+                #pragma unroll
+                for (int i = 0; i < 16; ++i) W[i] = bswap32(wp[i]);
+                sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+                pos += 64;
+            }
+        } else {
+            while (len - pos >= 64) {
+                const uint8_t* p = msg + pos;
+                #pragma unroll
+                for (int i = 0; i < 16; ++i) {
+                    W[i] = ((uint32_t)p[4*i] << 24) | ((uint32_t)p[4*i+1] << 16) |
+                           ((uint32_t)p[4*i+2] << 8) | (uint32_t)p[4*i+3];
+                }
+                sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+                pos += 64;
+            }
         }
-        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
-        pos += 64;
-    }
-    uint8_t tail[64];
-    #pragma unroll
-    for (int i = 0; i < 64; ++i) tail[i] = 0;
-    size_t rem = len - pos;
-    for (size_t i = 0; i < rem; ++i) tail[i] = msg[pos + i];
-    tail[rem] = 0x80u;
-    if (rem >= 56) {
+        uint8_t tail[64];
+        #pragma unroll
+        for (int i = 0; i < 64; ++i) tail[i] = 0;
+        size_t rem = len - pos;
+        for (size_t i = 0; i < rem; ++i) tail[i] = msg[pos + i];
+        tail[rem] = 0x80u;
+        if (rem >= 56) {
+            #pragma unroll
+            for (int i = 0; i < 16; ++i) {
+                W[i] = ((uint32_t)tail[4*i] << 24) | ((uint32_t)tail[4*i+1] << 16) |
+                       ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
+            }
+            sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+            #pragma unroll
+            for (int i = 0; i < 64; ++i) tail[i] = 0;
+        }
+        uint64_t bitlen = (uint64_t)len * 8ULL;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) tail[56 + i] = (uint8_t)(bitlen >> (56 - 8 * i));
         #pragma unroll
         for (int i = 0; i < 16; ++i) {
             W[i] = ((uint32_t)tail[4*i] << 24) | ((uint32_t)tail[4*i+1] << 16) |
                    ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
         }
         sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
-        #pragma unroll
-        for (int i = 0; i < 64; ++i) tail[i] = 0;
-    }
-    uint64_t bitlen = (uint64_t)len * 8ULL;
-    #pragma unroll
-    for (int i = 0; i < 8; ++i) tail[56 + i] = (uint8_t)(bitlen >> (56 - 8 * i));
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        W[i] = ((uint32_t)tail[4*i] << 24) | ((uint32_t)tail[4*i+1] << 16) |
-               ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
-    }
-    sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
 
-    uint32_t out_w[8] = {V0, V1, V2, V3, V4, V5, V6, V7};
-    uint8_t* dst = out_digests + idx * 32;
-    #pragma unroll
+        uint4* dst4 = reinterpret_cast<uint4*>(out_digests) + idx * 2;
+        __stcs(dst4 + 0, make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3)));
+        __stcs(dst4 + 1, make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7)));
+    }
+}
+
+__global__ void k_sm3_fill_random_u4(uint4* dst, size_t n, uint64_t seed_salt) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+    for (; i < n; i += stride) {
+        uint64_t z = ((uint64_t)i + 1ULL) * 0x9E3779B97F4A7C15ULL ^ seed_salt;
+        auto nxt = [&]() -> uint64_t {
+            z += 0x9E3779B97F4A7C15ULL;
+            uint64_t x = z;
+            x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+            return x ^ (x >> 31);
+        };
+        uint64_t a = nxt(), b = nxt();
+        dst[i] = make_uint4((uint32_t)a, (uint32_t)(a >> 32), (uint32_t)b, (uint32_t)(b >> 32));
+    }
+}
+
+// Host raw-block SM3 compression helper (for verifying Tier-1 raw compression kernels on random data)
+static inline uint32_t sm3_rotl32_host(uint32_t x, int n) {
+    uint32_t s = (uint32_t)n & 31u;
+    return s ? ((x << s) | (x >> (32u - s))) : x;
+}
+static void sm3_compress_block_host(uint32_t V[8], const uint8_t blk[64]) {
+    uint32_t W[68], W1[64];
+    for (int i = 0; i < 16; ++i)
+        W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
+    for (int j = 16; j < 68; ++j) {
+        uint32_t x = W[j-16] ^ W[j-9] ^ sm3_rotl32_host(W[j-3], 15);
+        W[j] = (x ^ sm3_rotl32_host(x, 15) ^ sm3_rotl32_host(x, 23)) ^ sm3_rotl32_host(W[j-13], 7) ^ W[j-6];
+    }
+    for (int j = 0; j < 64; ++j) W1[j] = W[j] ^ W[j+4];
+    uint32_t A=V[0], B=V[1], C=V[2], D=V[3], E=V[4], F=V[5], G=V[6], H=V[7];
+    for (int j = 0; j < 64; ++j) {
+        uint32_t T = (j < 16) ? sm3_rotl32_host(0x79cc4519u, j) : sm3_rotl32_host(0x7a879d8au, j & 31);
+        uint32_t SS1 = sm3_rotl32_host(sm3_rotl32_host(A, 12) + E + T, 7);
+        uint32_t SS2 = SS1 ^ sm3_rotl32_host(A, 12);
+        uint32_t TT1 = ((j < 16) ? (A ^ B ^ C) : ((A & B) | (A & C) | (B & C))) + D + SS2 + W1[j];
+        uint32_t TT2 = ((j < 16) ? (E ^ F ^ G) : ((E & F) | (~E & G))) + H + SS1 + W[j];
+        D = C; C = sm3_rotl32_host(B, 9); B = A; A = TT1;
+        H = G; G = sm3_rotl32_host(F, 19); F = E; E = TT2 ^ sm3_rotl32_host(TT2, 9) ^ sm3_rotl32_host(TT2, 17);
+    }
+    V[0]^=A; V[1]^=B; V[2]^=C; V[3]^=D; V[4]^=E; V[5]^=F; V[6]^=G; V[7]^=H;
+}
+static void sm3_v_to_be32(uint8_t out[32], const uint32_t V[8]) {
     for (int i = 0; i < 8; ++i) {
-        dst[4*i+0] = (uint8_t)(out_w[i] >> 24);
-        dst[4*i+1] = (uint8_t)(out_w[i] >> 16);
-        dst[4*i+2] = (uint8_t)(out_w[i] >> 8);
-        dst[4*i+3] = (uint8_t)(out_w[i]);
+        out[4*i+0] = (uint8_t)(V[i] >> 24); out[4*i+1] = (uint8_t)(V[i] >> 16);
+        out[4*i+2] = (uint8_t)(V[i] >> 8);  out[4*i+3] = (uint8_t)(V[i]);
     }
 }
 
@@ -290,31 +344,34 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
                               const size_t* lengths, uint8_t* digests32_out, size_t n_msgs) {
     if (n_msgs == 0) return true;
     if (!offsets || !lengths || !digests32_out) return false;
+    if (n_msgs > SIZE_MAX / 32 || n_msgs > SIZE_MAX / sizeof(size_t)) return false;
     size_t max_end = 0;
     for (size_t i = 0; i < n_msgs; ++i) {
+        if (lengths[i] >= (1ULL << 61)) return false; // GB/T 32905 max bit-length < 2^64
         if (lengths[i] > 0) {
             if (!msgs) return false;
+            if (offsets[i] > SIZE_MAX - lengths[i]) return false;
             size_t end = offsets[i] + lengths[i];
             if (end > max_end) max_end = end;
         }
     }
-    uint8_t *d_msgs = nullptr, *d_out = nullptr;
-    size_t *d_off = nullptr, *d_len = nullptr;
+    CudaBuffer<uint8_t> d_msgs, d_out;
+    CudaBuffer<size_t> d_off, d_len;
     if (max_end > 0) {
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_msgs, max_end));
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_msgs, msgs, max_end, cudaMemcpyHostToDevice));
+        GUOMI_CUDA_TRY(d_msgs.alloc(max_end));
+        GUOMI_CUDA_TRY(cudaMemcpy(d_msgs.get(), msgs, max_end, cudaMemcpyHostToDevice));
     }
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_off, n_msgs * sizeof(size_t)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_len, n_msgs * sizeof(size_t)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_out, n_msgs * 32));
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_off, offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_CHECK(cudaMemcpy(d_len, lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
-    size_t grid = (n_msgs + 255) / 256;
-    k_sm3_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs, d_off, d_len, d_out, n_msgs);
-    GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
-    GUOMI_CUDA_CHECK(cudaMemcpy(digests32_out, d_out, n_msgs * 32, cudaMemcpyDeviceToHost));
-    if (d_msgs) cudaFree(d_msgs);
-    cudaFree(d_off); cudaFree(d_len); cudaFree(d_out);
+    GUOMI_CUDA_TRY(d_off.alloc(n_msgs));
+    GUOMI_CUDA_TRY(d_len.alloc(n_msgs));
+    GUOMI_CUDA_TRY(d_out.alloc(n_msgs * 32));
+    GUOMI_CUDA_TRY(cudaMemcpy(d_off.get(), offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpy(d_len.get(), lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
+    int sms = query_gpu_hw_info().num_sms;
+    size_t grid = std::min<size_t>((n_msgs + 255) / 256, (size_t)sms * 32);
+    k_sm3_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
+    GUOMI_CUDA_TRY(cudaGetLastError());
+    GUOMI_CUDA_TRY(cudaDeviceSynchronize());
+    GUOMI_CUDA_TRY(cudaMemcpy(digests32_out, d_out.get(), n_msgs * 32, cudaMemcpyDeviceToHost));
     return true;
 }
 
@@ -351,6 +408,7 @@ bool verify_sm3_cuda(bool verbose) {
     bool ok2 = (memcmp(h_o2, exp2, 32) == 0 && memcmp(cpu_o2, exp2, 32) == 0);
 
     // Boundary & mixed-length batched full-message test (0, 1, 55, 56, 63, 64, 65, 1024, 8192 bytes)
+    // plus n_msgs==0, nullptr+zero-len, and offset overflow rejection!
     const size_t lens[] = {0, 1, 55, 56, 63, 64, 65, 1024, 8192};
     const size_t n_cases = sizeof(lens) / sizeof(lens[0]);
     std::vector<uint8_t> buf;
@@ -366,26 +424,101 @@ bool verify_sm3_cuda(bool verbose) {
         sm3_cpu(lens[i] ? (buf.data() + offs[i]) : nullptr, lens[i], ref);
         if (memcmp(gpu_dig.data() + i * 32, ref, 32) != 0) ok_batch = false;
     }
+    // Edge API tests: n=0, msgs=nullptr with len=0, and offset+len wraparound rejection
+    {
+        size_t zoff[2] = {123, 456}, zlen[2] = {0, 0};
+        uint8_t zdig[64] = {0}, ref0[32];
+        sm3_cpu(nullptr, 0, ref0);
+        ok_batch &= hash_messages_batch_cuda(nullptr, nullptr, nullptr, nullptr, 0);
+        ok_batch &= hash_messages_batch_cuda(nullptr, zoff, zlen, zdig, 2);
+        ok_batch &= (memcmp(zdig, ref0, 32) == 0 && memcmp(zdig + 32, ref0, 32) == 0);
+        size_t ovf_off = SIZE_MAX - 10, ovf_len = 100;
+        ok_batch &= !hash_messages_batch_cuda(buf.data(), &ovf_off, &ovf_len, zdig, 1);
+    }
+
+    // Verify Tier-1 k_sm3_compress_batch_64b (N=77 exercises BOTH full-warp SMEM transpose AND non-32 tail!)
+    bool ok_t1_64b = true;
+    {
+        const int N64 = 77;
+        std::vector<uint8_t> h_in(N64 * 64), h_out(N64 * 32, 0);
+        for (int i = 0; i < N64 * 64; ++i) h_in[i] = (uint8_t)((i * 73 + 19) ^ (i >> 3));
+        uint4 *d_i64 = nullptr, *d_o64 = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_i64, N64 * 64));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_o64, N64 * 32));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_i64, h_in.data(), N64 * 64, cudaMemcpyHostToDevice));
+        k_sm3_compress_batch_64b<<<1, 256>>>(d_i64, d_o64, N64);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_out.data(), d_o64, N64 * 32, cudaMemcpyDeviceToHost));
+        cudaFree(d_i64); cudaFree(d_o64);
+        for (int i = 0; i < N64; ++i) {
+            uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                             0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+            sm3_compress_block_host(V, h_in.data() + i * 64);
+            uint8_t ref[32]; sm3_v_to_be32(ref, V);
+            if (memcmp(ref, h_out.data() + i * 32, 32) != 0) ok_t1_64b = false;
+        }
+    }
+
+    // Verify Tier-1 k_sm3_multiblock_batch (SoA-uint4 layout, N=96 streams x 4 blocks) against CPU!
+    bool ok_t1_mb = true;
+    {
+        const int NS = 96, BPM = 4;
+        std::vector<uint8_t> h_msgs(NS * BPM * 64);
+        for (size_t i = 0; i < h_msgs.size(); ++i) h_msgs[i] = (uint8_t)((i * 41 + 29) ^ (i >> 5));
+        // Pack into SoA-uint4 layout expected by k_sm3_multiblock_batch
+        std::vector<uint4> h_soa((size_t)BPM * 4 * NS);
+        for (int s = 0; s < NS; ++s) {
+            for (int b = 0; b < BPM; ++b) {
+                const uint4* src = reinterpret_cast<const uint4*>(h_msgs.data() + ((size_t)s * BPM + b) * 64);
+                size_t base = (size_t)b * 4 * NS + s;
+                for (int k = 0; k < 4; ++k) h_soa[base + (size_t)k * NS] = src[k];
+            }
+        }
+        uint4 *d_mi = nullptr, *d_mo = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_mi, h_soa.size() * sizeof(uint4)));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_mo, (size_t)NS * 2 * sizeof(uint4)));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_mi, h_soa.data(), h_soa.size() * sizeof(uint4), cudaMemcpyHostToDevice));
+        k_sm3_multiblock_batch<<<1, 256>>>(d_mi, d_mo, NS, BPM);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        std::vector<uint4> h_mo((size_t)NS * 2);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_mo.data(), d_mo, h_mo.size() * sizeof(uint4), cudaMemcpyDeviceToHost));
+        cudaFree(d_mi); cudaFree(d_mo);
+        for (int s = 0; s < NS; ++s) {
+            uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                             0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+            for (int b = 0; b < BPM; ++b)
+                sm3_compress_block_host(V, h_msgs.data() + ((size_t)s * BPM + b) * 64);
+            uint8_t ref[32], got[32];
+            sm3_v_to_be32(ref, V);
+            memcpy(got,      &h_mo[s],      16);
+            memcpy(got + 16, &h_mo[s + NS], 16);
+            if (memcmp(ref, got, 32) != 0) ok_t1_mb = false;
+        }
+    }
 
     if (verbose) {
         printf("[SM3 Verify] GM/T 0004 Vector 1 (\"abc\")       : %s\n", ok1 ? "PASS" : "FAIL");
         printf("[SM3 Verify] GM/T 0004 Vector 2 (16x\"abcd\")   : %s\n", ok2 ? "PASS" : "FAIL");
-        printf("[SM3 Verify] Full-Msg Batch (0..8192B mixed)   : %s\n", ok_batch ? "PASS" : "FAIL");
+        printf("[SM3 Verify] Full-Msg Batch (0..8192B + edge)  : %s\n", ok_batch ? "PASS" : "FAIL");
+        printf("[SM3 Verify] Tier-1 64B Batch == CPU (77 blks) : %s\n", ok_t1_64b ? "PASS" : "FAIL");
+        printf("[SM3 Verify] Tier-1 Multi-Blk SoA == CPU (96x4): %s\n", ok_t1_mb ? "PASS" : "FAIL");
     }
-    return ok1 && ok2 && ok_batch;
+    return ok1 && ok2 && ok_batch && ok_t1_64b && ok_t1_mb;
 }
 
 void run_sm3_benchmark(int runs) {
-    GpuHwInfo hw = query_gpu_hw_info(0);
+    GpuHwInfo hw = query_gpu_hw_info();
     const int sms = hw.num_sms;
 
-    // Test 1: Same 64 MiB (1,048,576 x 64B blocks) as firefrogliu/sm3_gpu_cpu baseline!
+    // Test 1: Same 64 MiB (1,048,576 x 64B raw compression blocks) as firefrogliu/sm3_gpu_cpu baseline!
+    // Filled with non-uniform GPU PRNG data (no constant-byte DRAM/L2 compression!) + post-bench CPU verify.
     const int n_msgs = 1 << 20;
     const size_t bytes64 = (size_t)n_msgs * 64;
     uint4 *d_in, *d_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_in, bytes64));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, (size_t)n_msgs * 32));
-    GUOMI_CUDA_CHECK(cudaMemset(d_in, 0x61, bytes64));
+    k_sm3_fill_random_u4<<<sms * 16, 256>>>(d_in, bytes64 / 16, 0x534D3331ULL);
+    GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     // Align grid to exact multiple of sms * 5 blocks/SM (zero tail -> >99% SM active on any SM count!)
     int waves64 = std::max(8, (36 * 32 + sms - 1) / sms);
@@ -400,8 +533,30 @@ void run_sm3_benchmark(int runs) {
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
            r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
            r1.throughput_ops / 1e6, r1.cv_pct);
+    {
+        const int chk[] = {0, 1, 31, 32, 1023, n_msgs / 2, n_msgs - 1};
+        uint8_t blk[64], got[32], first[32];
+        for (int idx_i = 0; idx_i < 7; ++idx_i) {
+            int idx = chk[idx_i];
+            GUOMI_CUDA_CHECK(cudaMemcpy(blk, reinterpret_cast<uint8_t*>(d_in) + (size_t)idx * 64, 64, cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(got, reinterpret_cast<uint8_t*>(d_out) + (size_t)idx * 32, 32, cudaMemcpyDeviceToHost));
+            uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                             0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+            sm3_compress_block_host(V, blk);
+            uint8_t ref[32]; sm3_v_to_be32(ref, V);
+            if (memcmp(ref, got, 32) != 0) {
+                fprintf(stderr, "FATAL: SM3 64B batch verification FAILED at idx=%d!\n", idx);
+                exit(1);
+            }
+            if (idx_i == 0) memcpy(first, got, 32);
+            else if (idx_i == 1 && memcmp(first, got, 32) == 0) {
+                fprintf(stderr, "FATAL: SM3 64B batch outputs not distinct!\n");
+                exit(1);
+            }
+        }
+    }
 
-    // Test 2: High-throughput coalesced multi-block SM3 (exact full waves on any GPU, >= 360 MiB & >= 4x L2!)
+    // Test 2: High-throughput coalesced multi-block SM3 (raw compression SoA-uint4, >= 360 MiB & >= 4x L2!)
     const int b_per_msg = 16; // 1 KB per message
     int waves_mb = (sms == 36) ? 8 : std::max(4, (int)((std::max((size_t)360 << 20, hw.l2_bytes * 4) + ((size_t)sms * 1280 * b_per_msg * 64 - 1)) / ((size_t)sms * 1280 * b_per_msg * 64)));
     const int n_streams = sms * 1280 * waves_mb;
@@ -409,7 +564,8 @@ void run_sm3_benchmark(int runs) {
     uint4 *d_mb_in, *d_mb_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_in, bytes_mb));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_out, (size_t)n_streams * 32));
-    GUOMI_CUDA_CHECK(cudaMemset(d_mb_in, 0x61, bytes_mb));
+    k_sm3_fill_random_u4<<<sms * 16, 256>>>(d_mb_in, bytes_mb / 16, 0x534D3332ULL);
+    GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     char mb_label[64];
     snprintf(mb_label, sizeof(mb_label), "SM3 Multi-Block Coalesced (%zuMiB)", bytes_mb >> 20);
@@ -419,8 +575,39 @@ void run_sm3_benchmark(int runs) {
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",
            r2.name.c_str(), r2.mean_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
            r2.throughput_ops / 1e6, r2.cv_pct);
+    {
+        const int chk[] = {0, 1, 255, n_streams / 2, n_streams - 1};
+        uint8_t first[32];
+        for (int ci = 0; ci < 5; ++ci) {
+            int s = chk[ci];
+            uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                             0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+            for (int b = 0; b < b_per_msg; ++b) {
+                uint4 w4[4];
+                size_t base = (size_t)b * 4 * (size_t)n_streams + (size_t)s;
+                for (int k = 0; k < 4; ++k)
+                    GUOMI_CUDA_CHECK(cudaMemcpy(&w4[k], d_mb_in + base + (size_t)k * n_streams, 16, cudaMemcpyDeviceToHost));
+                sm3_compress_block_host(V, reinterpret_cast<const uint8_t*>(w4));
+            }
+            uint4 o0, o1;
+            GUOMI_CUDA_CHECK(cudaMemcpy(&o0, d_mb_out + (size_t)s, 16, cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(&o1, d_mb_out + (size_t)s + (size_t)n_streams, 16, cudaMemcpyDeviceToHost));
+            uint8_t ref[32], got[32];
+            sm3_v_to_be32(ref, V);
+            memcpy(got, &o0, 16); memcpy(got + 16, &o1, 16);
+            if (memcmp(ref, got, 32) != 0) {
+                fprintf(stderr, "FATAL: SM3 Multi-Block verification FAILED at stream=%d!\n", s);
+                exit(1);
+            }
+            if (ci == 0) memcpy(first, got, 32);
+            else if (ci == 1 && memcmp(first, got, 32) == 0) {
+                fprintf(stderr, "FATAL: SM3 Multi-Block outputs not distinct!\n");
+                exit(1);
+            }
+        }
+    }
 
-    // Test 3: Full-Message Padded SM3 (GB/T 32905: includes 0x80 + 64-bit bit-length padding, 64B & 1024B msgs)
+    // Test 3: Full-Message Padded SM3 (GB/T 32905: includes 0x80 + 64-bit bit-length padding, 1024B x 256K)
     {
         const size_t n_fm = 262144;
         const size_t len_fm = 1024;
@@ -432,7 +619,7 @@ void run_sm3_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_out, n_fm * 32));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_off, n_fm * sizeof(size_t)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_len, n_fm * sizeof(size_t)));
-        GUOMI_CUDA_CHECK(cudaMemset(d_fm_in, 0x61, n_fm * len_fm));
+        k_sm3_fill_random_u4<<<sms * 16, 256>>>(reinterpret_cast<uint4*>(d_fm_in), (n_fm * len_fm) / 16, 0x534D3333ULL);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_off, h_off.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_len, h_len.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         auto r3 = run_cuda_benchmark("SM3 Full-Msg Padded (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
@@ -441,6 +628,25 @@ void run_sm3_benchmark(int runs) {
         printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
                r3.throughput_ops / 1e6, r3.cv_pct);
+        const size_t chk[] = {0, 1, 137, n_fm / 2, n_fm - 1};
+        std::vector<uint8_t> msg_buf(len_fm);
+        uint8_t got[32], ref[32], first[32];
+        for (int ci = 0; ci < 5; ++ci) {
+            size_t idx = chk[ci];
+            GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(got, d_fm_out + idx * 32, 32, cudaMemcpyDeviceToHost));
+            sm3_cpu(msg_buf.data(), len_fm, ref);
+            if (memcmp(ref, got, 32) != 0) {
+                fprintf(stderr, "FATAL: SM3 Full-Msg Padded verification FAILED at idx=%zu!\n", idx);
+                exit(1);
+            }
+            if (ci == 0) memcpy(first, got, 32);
+            else if (ci == 1 && memcmp(first, got, 32) == 0) {
+                fprintf(stderr, "FATAL: SM3 Full-Msg Padded outputs not distinct!\n");
+                exit(1);
+            }
+        }
+        printf("[SM3 Batch Check] 64B (7/7) + Multi-Block (5/5) + Full-Msg (5/5) random GPU outputs == CPU: PASS\n");
         cudaFree(d_fm_in); cudaFree(d_fm_out); cudaFree(d_fm_off); cudaFree(d_fm_len);
     }
 

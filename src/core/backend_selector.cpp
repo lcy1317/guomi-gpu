@@ -1,6 +1,7 @@
 #include "guomi_gpu/backend.h"
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <algorithm>
 #ifdef GUOMI_ENABLE_CUDA
 #include <cuda_runtime.h>
@@ -27,7 +28,8 @@ BackendType BackendSelector::parse_env_or_default(BackendType requested) {
     const char* env = std::getenv("GUOMI_GPU_BACKEND");
     if (!env || !env[0]) return BackendType::Auto;
     std::string s(env);
-    std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
     if (s == "cuda")   return BackendType::Cuda;
     if (s == "opencl") return BackendType::OpenCL;
     if (s == "kuda")   return BackendType::Kuda;
@@ -78,17 +80,20 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
 #ifdef GUOMI_ENABLE_CUDA
         int count = 0;
         if (cudaGetDeviceCount(&count) == cudaSuccess && count > 0) {
+            int dev = 0;
+            if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= count) dev = 0;
             cudaDeviceProp p{};
-            cudaGetDeviceProperties(&p, 0);
-            info.available = true;
-            info.name = p.name;
-            info.compute_major = p.major;
-            info.compute_minor = p.minor;
-            info.sm_count = p.multiProcessorCount;
-            info.max_threads_per_sm = p.maxThreadsPerMultiProcessor;
-            info.l2_cache_bytes = p.l2CacheSize;
-            info.persisting_l2_max_bytes = p.persistingL2CacheMaxSize;
-            info.global_mem_bytes = p.totalGlobalMem;
+            if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+                info.available = true;
+                info.name = p.name;
+                info.compute_major = p.major;
+                info.compute_minor = p.minor;
+                info.sm_count = p.multiProcessorCount;
+                info.max_threads_per_sm = p.maxThreadsPerMultiProcessor;
+                info.l2_cache_bytes = p.l2CacheSize;
+                info.persisting_l2_max_bytes = p.persistingL2CacheMaxSize;
+                info.global_mem_bytes = p.totalGlobalMem;
+            }
         }
 #endif
     } else if (type == BackendType::OpenCL) {

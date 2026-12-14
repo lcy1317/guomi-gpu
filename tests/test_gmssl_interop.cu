@@ -45,13 +45,13 @@ static void test_sm9_interop() {
     sm9_z256_point_mul_generator(&gm_enc_msk.Ppube, gm_enc_msk.ke);
 
     uint8_t gpu_ppubs[129], gm_ppubs[129], gpu_ppube[65], gm_ppube[65];
-    guomi::sm9::sm9_ibs_master_pubkey_cuda(ks_bytes, gpu_ppubs);
+    bool ok_mpk_s = guomi::sm9::sm9_ibs_master_pubkey_cuda(ks_bytes, gpu_ppubs);
     sm9_z256_twist_point_to_uncompressed_octets(&gm_sign_msk.Ppubs, gm_ppubs);
-    check(memcmp(gpu_ppubs, gm_ppubs, 129) == 0, "SM9 Master PubKey P_pub_s (129B G2) == GmSSL");
+    check(ok_mpk_s && memcmp(gpu_ppubs, gm_ppubs, 129) == 0, "SM9 Master PubKey P_pub_s (129B G2) == GmSSL");
 
-    guomi::sm9::sm9_ibe_master_pubkey_cuda(ke_bytes, gpu_ppube);
+    bool ok_mpk_e = guomi::sm9::sm9_ibe_master_pubkey_cuda(ke_bytes, gpu_ppube);
     sm9_z256_point_to_uncompressed_octets(&gm_enc_msk.Ppube, gm_ppube);
-    check(memcmp(gpu_ppube, gm_ppube, 65) == 0, "SM9 Master PubKey P_pub_e (65B G1) == GmSSL");
+    check(ok_mpk_e && memcmp(gpu_ppube, gm_ppube, 65) == 0, "SM9 Master PubKey P_pub_e (65B G1) == GmSSL");
 
     // 1.1 H1 + User Private Key Extraction across short, 32B, and 100B IDs for hid = 0x01, 0x02, 0x03
     const std::string id_short = "Alice";
@@ -154,26 +154,31 @@ static void test_sm9_interop() {
     for (int i = 0; i < 4; ++i) if (!valid4[i]) ok_c2g = false;
     check(ok_c2g, "§1.2 SM9-IBS GmSSL Sign -> guomi-gpu Verify (31, 32, 33, 1024B)");
 
-    // Tamper checks (msg flipped, ID changed, sig h flipped) -> MUST all fail (0)
+    // Tamper checks (msg flipped, ID changed, sig h flipped, sig S flipped) -> MUST reject & keep untampered valid!
     bool ok_tamper = true;
     {
         std::vector<uint8_t> bad_msg = msg_cat; bad_msg[m_offs[3] + 500] ^= 0x01;
-        uint8_t v_bad[4] = {1,1,1,1};
-        guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(id_short.data()),
+        uint8_t v_bad[4] = {0,0,0,1};
+        ok_tamper &= guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(id_short.data()),
             alice_offs, alice_lens, bad_msg.data(), m_offs.data(), m_lens.data(), gm_h, gm_s, v_bad, 4);
-        if (v_bad[3] != 0) ok_tamper = false;
+        if (v_bad[0] != 1 || v_bad[1] != 1 || v_bad[2] != 1 || v_bad[3] != 0) ok_tamper = false;
 
         const char* wrong_id = "Malice"; size_t wo = 0, wl = 6; uint8_t v1 = 1;
-        guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(wrong_id),
+        ok_tamper &= guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(wrong_id),
             &wo, &wl, msg_cat.data(), &m_offs[0], &m_lens[0], gm_h, gm_s, &v1, 1);
         if (v1 != 0) ok_tamper = false;
 
         uint8_t bad_h[32]; memcpy(bad_h, gm_h, 32); bad_h[15] ^= 0x80; v1 = 1;
-        guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(id_short.data()),
+        ok_tamper &= guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(id_short.data()),
             &alice_offs[0], &alice_lens[0], msg_cat.data(), &m_offs[0], &m_lens[0], bad_h, gm_s, &v1, 1);
         if (v1 != 0) ok_tamper = false;
+
+        uint8_t bad_s[65]; memcpy(bad_s, gm_s, 65); bad_s[64] ^= 0x01; v1 = 1;
+        ok_tamper &= guomi::sm9::sm9_ibs_verify_batch_cuda(gpu_ppubs, reinterpret_cast<const uint8_t*>(id_short.data()),
+            &alice_offs[0], &alice_lens[0], msg_cat.data(), &m_offs[0], &m_lens[0], gm_h, bad_s, &v1, 1);
+        if (v1 != 0) ok_tamper = false;
     }
-    check(ok_tamper, "§1.2 SM9-IBS Tamper Rejection (modified msg / ID / signature)");
+    check(ok_tamper, "§1.2 SM9-IBS Tamper Rejection (modified msg / ID / sig h / sig S + untampered valid)");
 
     // 1.3 SM9-IBE KEM Bidirectional Cross-Encap & Cross-Decap for klen = 16, 32, 48 bytes
     bool ok_kem_g2c = true, ok_kem_c2g = true;
@@ -181,7 +186,7 @@ static void test_sm9_interop() {
     const std::string bob_id = "Bob@example.com";
     sm9_enc_master_key_extract_key(&gm_enc_msk, bob_id.c_str(), bob_id.size(), &gm_bob_ek);
     uint8_t gpu_bob_de[129]; size_t bob_off = 0, bob_len = bob_id.size();
-    guomi::sm9::sm9_ibe_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(bob_id.data()), &bob_off, &bob_len, gpu_bob_de, 1);
+    ok_kem_c2g &= guomi::sm9::sm9_ibe_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(bob_id.data()), &bob_off, &bob_len, gpu_bob_de, 1);
 
     for (size_t klen : {16ULL, 32ULL, 48ULL}) {
         // guomi-gpu Encap -> GmSSL Decap
@@ -209,8 +214,8 @@ static void test_sm9_interop() {
     const std::string ka_idA = "AliceKA", ka_idB = "BobKA_responder_id";
     size_t off0 = 0, lenA = ka_idA.size(), lenB = ka_idB.size();
     uint8_t gpu_deA[129], gpu_deB[129];
-    guomi::sm9::sm9_ka_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(ka_idA.data()), &off0, &lenA, gpu_deA, 1);
-    guomi::sm9::sm9_ka_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(ka_idB.data()), &off0, &lenB, gpu_deB, 1);
+    bool ok_ka_setup = guomi::sm9::sm9_ka_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(ka_idA.data()), &off0, &lenA, gpu_deA, 1)
+                    && guomi::sm9::sm9_ka_keygen_batch_cuda(ke_bytes, reinterpret_cast<const uint8_t*>(ka_idB.data()), &off0, &lenB, gpu_deB, 1);
 
     SM9_EXCH_KEY gm_exch_A{}, gm_exch_B{};
     sm9_exch_master_key_extract_key(&gm_enc_msk, ka_idA.c_str(), ka_idA.size(), &gm_exch_A);
@@ -221,8 +226,10 @@ static void test_sm9_interop() {
     const uint8_t rB_b[32] = {0x00,0x01,0x8B,0x98,0xC4,0x4B,0xEF,0x9F,0x85,0x37,0xFB,0x7D,0x07,0x1B,0x2C,0x92,
                               0x8B,0x3B,0xC6,0x5B,0xD3,0xD6,0x9E,0x1E,0xEE,0x21,0x35,0x64,0x90,0x56,0x34,0xFE};
     uint8_t RA65[65], RB65[65];
-    guomi::sm9::sm9_ka_msg_exchange_batch_cuda(gpu_ppube, reinterpret_cast<const uint8_t*>(ka_idB.data()), &off0, &lenB, rA_b, RA65, 1);
-    guomi::sm9::sm9_ka_msg_exchange_batch_cuda(gpu_ppube, reinterpret_cast<const uint8_t*>(ka_idA.data()), &off0, &lenA, rB_b, RB65, 1);
+    ok_ka_setup &= guomi::sm9::sm9_ka_msg_exchange_batch_cuda(gpu_ppube, reinterpret_cast<const uint8_t*>(ka_idB.data()), &off0, &lenB, rA_b, RA65, 1)
+                && guomi::sm9::sm9_ka_msg_exchange_batch_cuda(gpu_ppube, reinterpret_cast<const uint8_t*>(ka_idA.data()), &off0, &lenA, rB_b, RB65, 1);
+    ok_ka_a &= ok_ka_setup;
+    ok_ka_b &= ok_ka_setup;
     SM9_Z256_POINT gm_RA{}, gm_RB{};
     sm9_z256_point_from_uncompressed_octets(&gm_RA, RA65);
     sm9_z256_point_from_uncompressed_octets(&gm_RB, RB65);
@@ -291,8 +298,20 @@ static void test_sm2_interop() {
     std::vector<size_t> ioff(N), ilen(N), moff(N), mlen(N);
     std::vector<SM2_KEY> gm_keys(N);
 
+    uint64_t s64 = 0x534D32494E544552ULL;
+    auto next64 = [&]() -> uint64_t {
+        uint64_t z = (s64 += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    };
     for (size_t i = 0; i < N; ++i) {
-        for (int j = 0; j < 32; ++j) priv[i * 32 + j] = (uint8_t)((i * 11 + j * 23 + 9) & 0x7F);
+        // Full-range SplitMix64 private keys in [1, n - 2] (top byte < 0xFE guarantees < n - 1)
+        for (int w = 0; w < 4; ++w) {
+            uint64_t v = next64();
+            memcpy(priv.data() + i * 32 + w * 8, &v, 8);
+        }
+        priv[i * 32] %= 0xFDu;
         priv[i * 32 + 31] |= 1u;
         sm2_z256_t d; sm2_z256_from_bytes(d, priv.data() + i * 32);
         sm2_key_set_private_key(&gm_keys[i], d);
@@ -344,12 +363,41 @@ static void test_sm2_interop() {
     for (size_t i = 0; i < N; ++i) if (!valid[i]) ok_c2g = false;
     check(ok_c2g, "§3 SM2 GmSSL Msg-Sign -> guomi-gpu Verify (N=37 multi-key/ID)");
 
-    // Tamper check
-    sig_gm[13 * 64 + 10] ^= 0x01;
-    guomi::sm2::verify_messages_batch_cuda(
-        pub.data(), id_cat.data(), ioff.data(), ilen.data(),
-        msg_cat.data(), moff.data(), mlen.data(), sig_gm.data(), valid.data(), N);
-    check(valid[13] == 0 && valid[0] == 1, "§3 SM2 Tamper Rejection (corrupted signature rejected)");
+    // Tamper checks (corrupted sig / msg / ID / pubkey) + verify all untampered entries remain valid
+    bool ok_sm2_tamper = true;
+    {
+        std::vector<uint8_t> sig_t = sig_gm;
+        sig_t[13 * 64 + 10] ^= 0x01;
+        ok_sm2_tamper &= guomi::sm2::verify_messages_batch_cuda(
+            pub.data(), id_cat.data(), ioff.data(), ilen.data(),
+            msg_cat.data(), moff.data(), mlen.data(), sig_t.data(), valid.data(), N);
+        for (size_t i = 0; i < N; ++i) {
+            if (i == 13 && valid[i] != 0) ok_sm2_tamper = false;
+            if (i != 13 && valid[i] != 1) ok_sm2_tamper = false;
+        }
+        // Corrupted message
+        std::vector<uint8_t> msg_t = msg_cat; msg_t[moff[5]] ^= 0x80;
+        uint8_t v1 = 1;
+        ok_sm2_tamper &= guomi::sm2::verify_messages_batch_cuda(
+            pub.data() + 5 * 64, id_cat.data(), &ioff[5], &ilen[5],
+            msg_t.data(), &moff[5], &mlen[5], sig_gm.data() + 5 * 64, &v1, 1);
+        if (v1 != 0) ok_sm2_tamper = false;
+        // Corrupted ID
+        std::vector<uint8_t> id_t = id_cat; id_t[ioff[7]] ^= 0x01;
+        v1 = 1;
+        ok_sm2_tamper &= guomi::sm2::verify_messages_batch_cuda(
+            pub.data() + 7 * 64, id_t.data(), &ioff[7], &ilen[7],
+            msg_cat.data(), &moff[7], &mlen[7], sig_gm.data() + 7 * 64, &v1, 1);
+        if (v1 != 0) ok_sm2_tamper = false;
+        // Corrupted pubkey (off-curve)
+        uint8_t bad_pub[64]; memcpy(bad_pub, pub.data(), 64); bad_pub[63] ^= 0x01;
+        v1 = 1;
+        ok_sm2_tamper &= guomi::sm2::verify_messages_batch_cuda(
+            bad_pub, id_cat.data(), &ioff[0], &ilen[0],
+            msg_cat.data(), &moff[0], &mlen[0], sig_gm.data(), &v1, 1);
+        if (v1 != 0) ok_sm2_tamper = false;
+    }
+    check(ok_sm2_tamper, "§3 SM2 Tamper Rejection (sig / msg / ID / pubkey + all 36 untampered valid)");
 }
 
 // ============================================================================

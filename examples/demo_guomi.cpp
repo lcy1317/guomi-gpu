@@ -23,9 +23,16 @@ int main() {
                 reinterpret_cast<const uint8_t*>(msgs_concat), offs, lens, digests, 2)) {
             fprintf(stderr, "SM3 failed\n"); return 1;
         }
+        uint8_t ref0[32], ref1[32];
+        guomi::sm3::sm3_cpu(reinterpret_cast<const uint8_t*>(msgs_concat), 3, ref0);
+        guomi::sm3::sm3_cpu(reinterpret_cast<const uint8_t*>(msgs_concat) + 3, 17, ref1);
+        if (memcmp(ref0, digests, 32) != 0 || memcmp(ref1, digests + 32, 32) != 0) {
+            fprintf(stderr, "SM3 CPU cross-check failed\n"); return 1;
+        }
         printf("[1] SM3 Full-Message Padded Batch:\n");
         print_hex("SM3(\"abc\")", digests, 32);
         print_hex("SM3(\"Hello, guomi-gpu!\")", digests + 32, 32);
+        printf("  CPU ref cross-check     : PASS\n");
     }
 
     // 2. SM4: Streaming CTR128 with arbitrary byte length (GB/T 32907 / GB/T 17964)
@@ -53,7 +60,7 @@ int main() {
     {
         uint8_t priv[32] = {0x39,0x45,0x20,0x8f,0x7b,0x21,0x44,0xb1,0x3f,0x36,0xe3,0x8a,0xc6,0xd3,0x9f,0x95,
                             0x88,0x93,0x93,0x69,0x28,0x60,0xb5,0x1a,0x42,0xfb,0x81,0xef,0x4d,0xf7,0xc5,0xb8};
-        uint8_t pub[64] = {0}, sig[64] = {0}, der[80] = {0}, valid = 0;
+        uint8_t pub[64] = {0}, sig[64] = {0}, sig_rt[64] = {0}, der[80] = {0}, valid = 0;
         size_t der_len = sizeof(der);
         const char* id = guomi::sm2::DEFAULT_ID;
         const char* msg = "message digest";
@@ -62,12 +69,14 @@ int main() {
             !guomi::sm2::sign_messages_batch_cuda(priv, pub, reinterpret_cast<const uint8_t*>(id), &id_off, &id_len,
                                                   reinterpret_cast<const uint8_t*>(msg), &msg_off, &msg_len, sig, 1) ||
             !guomi::sm2::sig_raw_to_der_cpu(sig, der, &der_len) ||
+            !guomi::sm2::sig_der_to_raw_cpu(der, der_len, sig_rt) ||
+            memcmp(sig, sig_rt, 64) != 0 ||
             !guomi::sm2::verify_messages_batch_cuda(pub, reinterpret_cast<const uint8_t*>(id), &id_off, &id_len,
-                                                    reinterpret_cast<const uint8_t*>(msg), &msg_off, &msg_len, sig, &valid, 1) ||
+                                                    reinterpret_cast<const uint8_t*>(msg), &msg_off, &msg_len, sig_rt, &valid, 1) ||
             !valid) {
             fprintf(stderr, "SM2 failed\n"); return 1;
         }
-        printf("\n[3] SM2 Message-Level Sign & Verify (ZA + SM3 + DER):\n");
+        printf("\n[3] SM2 Message-Level Sign & Verify (ZA + SM3 + DER roundtrip):\n");
         print_hex("Raw sig (r||s)", sig, 64);
         print_hex("DER sig", der, der_len);
         printf("  Verify status           : VALID\n");
@@ -99,11 +108,32 @@ int main() {
             memcmp(K_enc, K_dec, 48) != 0) {
             fprintf(stderr, "SM9-IBE KEM failed\n"); return 1;
         }
-        printf("\n[4] SM9-IBS & SM9-IBE KEM (GB/T 38635.2):\n");
+        // SM9-KA Bilateral Key Exchange (Alice <-> Bob)
+        uint8_t deA_ka[129], deB_ka[129], RA[65], RB[65], skA[32], skB[32];
+        const uint8_t rA[32] = {0x00,0x00,0x58,0x79,0xDD,0x1D,0x51,0xE1,0x75,0x94,0x6F,0x23,0xB1,0xB4,0x1E,0x93,
+                                0xBA,0x31,0xC5,0x84,0xAE,0x59,0xA4,0x26,0xEC,0x10,0x46,0xA4,0xD0,0x3B,0x06,0xC8};
+        const uint8_t rB[32] = {0x00,0x01,0x8B,0x98,0xC4,0x4B,0xEF,0x9F,0x85,0x37,0xFB,0x7D,0x07,0x1B,0x2C,0x92,
+                                0x8B,0x3B,0xC6,0x5B,0xD3,0xD6,0x9E,0x1E,0xEE,0x21,0x35,0x64,0x90,0x56,0x34,0xFE};
+        if (!guomi::sm9::sm9_ka_keygen_batch_cuda(ke, reinterpret_cast<const uint8_t*>(idA), &off0, &lenA, deA_ka, 1) ||
+            !guomi::sm9::sm9_ka_keygen_batch_cuda(ke, reinterpret_cast<const uint8_t*>(idB), &off0, &lenB, deB_ka, 1) ||
+            !guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, reinterpret_cast<const uint8_t*>(idB), &off0, &lenB, rA, RA, 1) ||
+            !guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, reinterpret_cast<const uint8_t*>(idA), &off0, &lenA, rB, RB, 1) ||
+            !guomi::sm9::sm9_ka_session_key_batch_cuda(true, ppube, deA_ka, rA, RA, RB,
+                reinterpret_cast<const uint8_t*>(idA), &off0, &lenA,
+                reinterpret_cast<const uint8_t*>(idB), &off0, &lenB, 32, skA, 1) ||
+            !guomi::sm9::sm9_ka_session_key_batch_cuda(false, ppube, deB_ka, rB, RB, RA,
+                reinterpret_cast<const uint8_t*>(idB), &off0, &lenB,
+                reinterpret_cast<const uint8_t*>(idA), &off0, &lenA, 32, skB, 1) ||
+            memcmp(skA, skB, 32) != 0) {
+            fprintf(stderr, "SM9-KA failed\n"); return 1;
+        }
+        printf("\n[4] SM9-IBS, SM9-IBE KEM & SM9-KA (GB/T 38635.2):\n");
         print_hex("IBS signature h", h32, 32);
         printf("  IBS Verify              : VALID\n");
         print_hex("IBE KEM 48B key", K_enc, 48);
         printf("  IBE KEM Encap == Decap  : PASS\n");
+        print_hex("KA 32B session key", skA, 32);
+        printf("  KA Initiator == Resp    : PASS\n");
     }
 
     printf("\nALL INTEGRATION DEMOS PASSED!\n");

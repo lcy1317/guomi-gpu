@@ -67,7 +67,7 @@ __device__ __forceinline__ void g1_from_affine(G1Jac& R, const G1Affine& P) {
 }
 
 // Fast doubling for a = 0: 2M + 5S (or 3M + 4S)
-__device__ __noinline__ void g1_dbl(G1Jac& R, const G1Jac& P) {
+static __device__ __noinline__ void g1_dbl(G1Jac& R, const G1Jac& P) {
     if (P.inf || u256_is_zero(P.Y)) { g1_set_inf(R); return; }
     U256 A, B, C, D, E, F, X3, Y3, Z3, t;
     fp_sqr(A, P.X);                 // X1^2
@@ -88,7 +88,7 @@ __device__ __noinline__ void g1_dbl(G1Jac& R, const G1Jac& P) {
 }
 
 // Mixed addition: R = P (Jacobian) + Q (Affine)  [7M + 4S]
-__device__ __noinline__ void g1_add_mixed(G1Jac& R, const G1Jac& P, const G1Affine& Q) {
+static __device__ __noinline__ void g1_add_mixed(G1Jac& R, const G1Jac& P, const G1Affine& Q) {
     if (P.inf) { g1_from_affine(R, Q); return; }
     U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, Y3, Z3, t;
     fp_sqr(Z1Z1, P.Z);
@@ -162,21 +162,30 @@ __device__ void batch_fp_inv_local(U256 out[K], const U256 in[K]) {
     u256_copy(out[0], inv);
 }
 
-// Thread-local K-item Montgomery batch inversion in F_N (100% SIMD warp efficiency!)
+// Thread-local K-item Montgomery batch inversion in F_N (100% SIMD warp efficiency, zero-safe!)
 template<int K>
 __device__ void batch_fn_inv_local(U256 out[K], const U256 in[K]) {
+    U256 one; u256_load_const(one, DC_N_R);
     U256 pref[K];
-    u256_copy(pref[0], in[0]);
+    U256 v0 = u256_is_zero(in[0]) ? one : in[0];
+    u256_copy(pref[0], v0);
     #pragma unroll 1
-    for (int k = 1; k < K; ++k) fn_mul(pref[k], pref[k - 1], in[k]);
+    for (int k = 1; k < K; ++k) {
+        U256 vk = u256_is_zero(in[k]) ? one : in[k];
+        fn_mul(pref[k], pref[k - 1], vk);
+    }
     U256 inv;
     fn_inv(inv, pref[K - 1]);
     #pragma unroll 1
     for (int k = K - 1; k > 0; --k) {
-        fn_mul(out[k], inv, pref[k - 1]);
-        fn_mul(inv, inv, in[k]);
+        bool z = u256_is_zero(in[k]);
+        U256 vk = z ? one : in[k];
+        if (z) u256_zero(out[k]);
+        else   fn_mul(out[k], inv, pref[k - 1]);
+        fn_mul(inv, inv, vk);
     }
-    u256_copy(out[0], inv);
+    if (u256_is_zero(in[0])) u256_zero(out[0]);
+    else                     u256_copy(out[0], inv);
 }
 
 template<int K>
@@ -318,7 +327,7 @@ __device__ __forceinline__ bool fp2_is_zero(const Fp2& a) {
     return u256_is_zero(a.c0) && u256_is_zero(a.c1);
 }
 
-__device__ __noinline__ void g2_dbl(G2Jac& R, const G2Jac& P) {
+static __device__ __noinline__ void g2_dbl(G2Jac& R, const G2Jac& P) {
     if (P.inf || fp2_is_zero(P.Y)) { g2_set_inf(R); return; }
     Fp2 A, B, C, D, E, F, X3, Y3, Z3, t;
     fp2_sqr(A, P.X);
@@ -335,7 +344,7 @@ __device__ __noinline__ void g2_dbl(G2Jac& R, const G2Jac& P) {
     fp2_copy(R.X, X3); fp2_copy(R.Y, Y3); fp2_copy(R.Z, Z3); R.inf = false;
 }
 
-__device__ __noinline__ void g2_add_mixed(G2Jac& R, const G2Jac& P, const G2Affine& Q) {
+static __device__ __noinline__ void g2_add_mixed(G2Jac& R, const G2Jac& P, const G2Affine& Q) {
     if (P.inf) { g2_from_affine(R, Q); return; }
     Fp2 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, Y3, Z3, t;
     fp2_sqr(Z1Z1, P.Z);
@@ -360,7 +369,7 @@ __device__ __noinline__ void g2_add_mixed(G2Jac& R, const G2Jac& P, const G2Affi
     fp2_copy(R.X, X3); fp2_copy(R.Y, Y3); fp2_copy(R.Z, Z3); R.inf = false;
 }
 
-__device__ __noinline__ void g2_add(G2Jac& R, const G2Jac& P, const G2Jac& Q) {
+static __device__ __noinline__ void g2_add(G2Jac& R, const G2Jac& P, const G2Jac& Q) {
     if (P.inf) { R = Q; return; }
     if (Q.inf) { R = P; return; }
     Fp2 Z1Z1, Z2Z2, U1, U2, S1, S2, H, I, J, r, V, X3, Y3, Z3, t;
@@ -385,7 +394,7 @@ __device__ __noinline__ void g2_add(G2Jac& R, const G2Jac& P, const G2Jac& Q) {
     fp2_copy(R.X, X3); fp2_copy(R.Y, Y3); fp2_copy(R.Z, Z3); R.inf = false;
 }
 
-__device__ void g2_to_affine(G2Affine& out, const G2Jac& P) {
+static __device__ void g2_to_affine(G2Affine& out, const G2Jac& P) {
     if (P.inf) { fp2_zero(out.x); fp2_zero(out.y); return; }
     Fp2 zinv, zinv2, zinv3;
     fp2_inv(zinv, P.Z);
@@ -450,7 +459,7 @@ __device__ __forceinline__ void fp2_mul_3bprime(Fp2& r, const Fp2& a) {
 // Input: T = (X1, Y1, Z1) on Y^2*Z = X^3 + b'*Z^3; precomputed x3P = 3*xP, neg_yP = -yP
 // Output: T = 2T; sparse line l = (l00 + l01*v) + (l11*v)*w
 // Uses inlined fp2_mul_in/fp2_sqr_in inside __noinline__ -> 0 caller spill + 0 inner ABI overhead!
-__device__ __noinline__ void sm9_line_dbl(G2Hom& T, Fp2& l00, Fp2& l01, Fp2& l11,
+static __device__ __noinline__ void sm9_line_dbl(G2Hom& T, Fp2& l00, Fp2& l01, Fp2& l11,
                              const U256& x3P, const U256& neg_yP) {
     Fp2 A, B, C, E, F, G, H, t0, t1;
     fp2_mul_in(t0, T.X, T.Y); fp2_half(A, t0);
@@ -474,7 +483,7 @@ __device__ __noinline__ void sm9_line_dbl(G2Hom& T, Fp2& l00, Fp2& l01, Fp2& l11
 // Costello Homogeneous Projective Mixed Addition + M-type Twist Line Evaluation
 // Input: T = (X1, Y1, Z1), Q = (x2, y2) affine, precomputed neg_xP = -xP, yP = +yP
 // Output: T = T + Q; sparse line l = (l00 + l01*v) + (l11*v)*w
-__device__ __noinline__ void sm9_line_add(G2Hom& T, const G2Affine& Q,
+static __device__ __noinline__ void sm9_line_add(G2Hom& T, const G2Affine& Q,
                              Fp2& l00, Fp2& l01, Fp2& l11,
                              const U256& neg_xP, const U256& yP) {
     Fp2 theta, lambda, C, D, E, F, G, H, t0;
@@ -542,7 +551,7 @@ __device__ __forceinline__ bool karabina_decompress(Fp12& r, const Fp2& g1, cons
 
 // Cyclotomic exponentiation by SM9 parameter t = 0x600000000058F98A using NAF(t) (weight 11!)
 // Uses Karabina Compressed Squaring across the 38-bit zero run (bits 60..23 -> saves 33.3% of 114 squarings!)
-__device__ void fp12_exp_t_cyc(Fp12& r, const Fp12& a) {
+static __device__ void fp12_exp_t_cyc(Fp12& r, const Fp12& a) {
     Fp12 ainv;
     fp12_conj(ainv, a); // In cyclotomic subgroup, a^{-1} = conj(a)!
     fp12_copy(r, a);    // bit 63 = +1
@@ -575,7 +584,7 @@ __device__ void fp12_exp_t_cyc(Fp12& r, const Fp12& a) {
 
 // Complete Optimal R-ate Pairing e(P, Q) for SM9_P256 (100% GM/T 0044-2016 compliant)
 // Minimal-Stack 6-Fp12 Final Exponentiation (cuts stack 9.2 KB -> ~4.0 KB -> eliminates L1 thrashing!)
-__device__ __noinline__ void sm9_pairing_dev(Fp12& out, const G1Affine& P, const G2Affine& Q) {
+static __device__ __noinline__ void sm9_pairing_dev(Fp12& out, const G1Affine& P, const G2Affine& Q) {
     // Precompute scaled P coordinates
     U256 neg_xP, neg_yP, x3P;
     fp_neg(neg_xP, P.x);
@@ -781,16 +790,16 @@ __device__ __forceinline__ void glv_decompose_g1(
 // High-Speed Unknown-Scalar Multiplications (GLV for G1, GLS 4-dim for G2 & GT)
 // ============================================================================
 
-__device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Affine& P, const U256& k);
+static __device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Affine& P, const U256& k);
 
-__device__ void g1_scalar_mul_glv(G1Affine& out, const G1Affine& P, const U256& k) {
+static __device__ void g1_scalar_mul_glv(G1Affine& out, const G1Affine& P, const U256& k) {
     G1Jac acc;
     g1_scalar_mul_glv_jac(acc, P, k);
     g1_to_affine(out, acc);
 }
 
 // Fast batched version returning Jacobian (caller runs batch_fp_inv_local!)
-__device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Affine& P, const U256& k) {
+static __device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Affine& P, const U256& k) {
     const U256 g1 = {{0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u, 0u, 0u, 0u, 0u}};
     const U256 g2 = {{0x8B6E04A9u, 0x7600F27Cu, 0x10C41C30u, 0x2F684BDAu, 0x00000001u, 0u, 0u, 0u}};
     U256 u1_u, u2_u;
@@ -1150,7 +1159,7 @@ __device__ __forceinline__ void gls_decompose_4d_tight_w5(uint32_t digits[13], c
 
 // Unknown-scalar G2 PM using 4-dim GLS 15-entry Affine Subset-Sum Table (ONE batch fp_inv<11>!)
 // Cuts 128 full Jacobian g2_adds (16 Fp2 muls) -> ONLY 64 mixed adds (11 Fp2 muls)!! (>2x faster!)
-__device__ __noinline__ void g2_scalar_mul_gls_jac(G2Jac& acc, const G2Affine& Q, const U256& k) {
+static __device__ __noinline__ void g2_scalar_mul_gls_jac(G2Jac& acc, const G2Affine& Q, const U256& k) {
     uint64_t k_abs[4], k_top[4];
     bool k_neg[4];
     gls_decompose_4d(k_abs, k_top, k_neg, k);
@@ -1227,7 +1236,7 @@ __device__ __noinline__ void g2_scalar_mul_gls_jac(G2Jac& acc, const G2Affine& Q
     }
 }
 
-__device__ void g2_scalar_mul_gls(G2Affine& out, const G2Affine& Q, const U256& k) {
+static __device__ void g2_scalar_mul_gls(G2Affine& out, const G2Affine& Q, const U256& k) {
     G2Jac acc;
     g2_scalar_mul_gls_jac(acc, Q, k);
     g2_to_affine(out, acc);
@@ -1235,7 +1244,7 @@ __device__ void g2_scalar_mul_gls(G2Affine& out, const G2Affine& Q, const U256& 
 
 // Unknown-scalar GT Exponentiation using 4-dim GLS + Lazy Granger-Scott + Minimal-Stack 6-Fp12 Table!
 // Halves stack local memory (4.6 KB -> 2.3 KB) -> doubles SM_Thru & >2x speedup!
-__device__ __noinline__ void gt_exp_gls(Fp12& out, const Fp12& g, const U256& k) {
+static __device__ __noinline__ void gt_exp_gls(Fp12& out, const Fp12& g, const U256& k) {
     uint64_t k_abs[4], k_top[4];
     bool k_neg[4];
     gls_decompose_4d(k_abs, k_top, k_neg, k);
@@ -1301,7 +1310,7 @@ static constexpr int GT_FIX_W = 11;
 static constexpr int GT_FIX_HALF = 1 << (GT_FIX_W - 1); // 1024 (9.00 MB <= 20 MB PersistL2!)
 static constexpr int GT_FIX_WINDOWS = (256 + GT_FIX_W - 1) / GT_FIX_W; // 24
 
-__device__ __noinline__ void g1_fixed_mul_signed_jac(G1Jac& acc, const U256& k, const G1Affine* __restrict__ tbl) {
+static __device__ __noinline__ void g1_fixed_mul_signed_jac(G1Jac& acc, const U256& k, const G1Affine* __restrict__ tbl) {
     g1_set_inf(acc);
     int carry = 0;
     #pragma unroll 1
@@ -1327,13 +1336,13 @@ __device__ __noinline__ void g1_fixed_mul_signed_jac(G1Jac& acc, const U256& k, 
     }
 }
 
-__device__ void g1_fixed_mul_signed(G1Affine& out, const U256& k, const G1Affine* __restrict__ tbl) {
+static __device__ void g1_fixed_mul_signed(G1Affine& out, const U256& k, const G1Affine* __restrict__ tbl) {
     G1Jac acc;
     g1_fixed_mul_signed_jac(acc, k, tbl);
     g1_to_affine(out, acc);
 }
 
-__device__ __noinline__ void g2_fixed_mul_signed_jac(G2Jac& acc, const U256& k, const G2Affine* __restrict__ tbl) {
+static __device__ __noinline__ void g2_fixed_mul_signed_jac(G2Jac& acc, const U256& k, const G2Affine* __restrict__ tbl) {
     g2_set_inf(acc);
     int carry = 0;
     #pragma unroll 1
@@ -1358,13 +1367,13 @@ __device__ __noinline__ void g2_fixed_mul_signed_jac(G2Jac& acc, const U256& k, 
     }
 }
 
-__device__ void g2_fixed_mul_signed(G2Affine& out, const U256& k, const G2Affine* __restrict__ tbl) {
+static __device__ void g2_fixed_mul_signed(G2Affine& out, const U256& k, const G2Affine* __restrict__ tbl) {
     G2Jac acc;
     g2_fixed_mul_signed_jac(acc, k, tbl);
     g2_to_affine(out, acc);
 }
 
-__device__ __noinline__ void gt_fixed_exp_signed(Fp12& out, const U256& k, const Fp12* __restrict__ tbl) {
+static __device__ __noinline__ void gt_fixed_exp_signed(Fp12& out, const U256& k, const Fp12* __restrict__ tbl) {
     fp12_set_one(out);
     bool first = true;
     int carry = 0;
@@ -1455,7 +1464,7 @@ __device__ __forceinline__ void sm3_compress_reg_sm9(uint32_t V[8], uint32_t W[1
     V[4] ^= E; V[5] ^= F;  V[6] ^= G; V[7] ^= H;
 }
 
-__device__ __noinline__ void sm3_compress_dev(uint32_t V[8], const uint32_t B[16]) {
+static __device__ __noinline__ void sm3_compress_dev(uint32_t V[8], const uint32_t B[16]) {
     uint32_t W[16];
     #pragma unroll
     for (int i = 0; i < 16; ++i) W[i] = B[i];
@@ -1663,7 +1672,7 @@ struct Sm3StreamDev {
 };
 
 // Serialize Montgomery Fp12 to canonical 384-byte GB/T 38635.2 / GmSSL byte array
-__device__ __noinline__ void sm9_fp12_mont_to_bytes_be(uint8_t out[384], const Fp12& w) {
+static __device__ __noinline__ void sm9_fp12_mont_to_bytes_be(uint8_t out[384], const Fp12& w) {
     auto emit_fp = [&](int off, const U256& x_m) {
         U256 x; fp_from_mont(x, x_m);
         for (int i = 0; i < 8; ++i) {
@@ -1728,7 +1737,7 @@ __device__ __forceinline__ void sm9_h1_32(U256& out, const uint32_t* id_u32, uin
 }
 
 // Generic GB/T 38635.2 SM9 H1 for arbitrary ID length: 0x01 || ID || hid || ct
-__device__ __noinline__ void sm9_h1_generic(U256& out, const uint8_t* id, int id_len, uint8_t hid) {
+static __device__ __noinline__ void sm9_h1_generic(U256& out, const uint8_t* id, int id_len, uint8_t hid) {
     Sm3StreamDev st;
     st.init();
     st.update_byte(0x01u);
@@ -1738,7 +1747,7 @@ __device__ __noinline__ void sm9_h1_generic(U256& out, const uint8_t* id, int id
 }
 
 // Generic GB/T 38635.2 SM9 H2(M || w_384B, N): 0x02 || M || w(384B) || ct
-__device__ __noinline__ void sm9_h2_full(U256& out, const uint8_t* msg, int msg_len, const Fp12& w_mont) {
+static __device__ __noinline__ void sm9_h2_full(U256& out, const uint8_t* msg, int msg_len, const Fp12& w_mont) {
     Sm3StreamDev st;
     st.init();
     st.update_byte(0x02u);
@@ -2033,8 +2042,8 @@ __device__ __forceinline__ void g1_add_mixed_29(G1Jac29& R, const G1Jac29& P, co
     fp29_copy(R.X, X3); fp29_copy(R.Y, Y3); fp29_copy(R.Z, Z3); R.inf = false;
 }
 
-__device__ __noinline__ void g1_dbl_29_ni(G1Jac29& R, const G1Jac29& P) { g1_dbl_29(R, P); }
-__device__ __noinline__ void g1_add_mixed_29_ni(G1Jac29& R, const G1Jac29& P, const G1Aff29& Q) { g1_add_mixed_29(R, P, Q); }
+static __device__ __noinline__ void g1_dbl_29_ni(G1Jac29& R, const G1Jac29& P) { g1_dbl_29(R, P); }
+static __device__ __noinline__ void g1_add_mixed_29_ni(G1Jac29& R, const G1Jac29& P, const G1Aff29& Q) { g1_add_mixed_29(R, P, Q); }
 
 __device__ __forceinline__ void g1_to_affine_29(G1Affine& out, const G1Jac29& P) {
     if (P.inf) { u256_zero(out.x); u256_zero(out.y); return; }
@@ -2048,7 +2057,7 @@ __device__ __forceinline__ void g1_to_affine_29(G1Affine& out, const G1Jac29& P)
 __device__ __forceinline__ void g2_set_inf_29(G2Jac29& R) { fp2_29_zero(R.X); fp2_29_set_one(R.Y); fp2_29_zero(R.Z); R.inf = true; }
 __device__ __forceinline__ void g2_from_affine_29(G2Jac29& R, const G2Aff29& Q) { fp2_29_copy(R.X, Q.x); fp2_29_copy(R.Y, Q.y); fp2_29_set_one(R.Z); R.inf = false; }
 
-__device__ __noinline__ void g2_dbl_29(G2Jac29& R, const G2Jac29& P) {
+static __device__ __noinline__ void g2_dbl_29(G2Jac29& R, const G2Jac29& P) {
     if (P.inf || fp2_29_is_zero_fast(P.Y)) { g2_set_inf_29(R); return; }
     Fp2_29 A, B, C, D, E, F, X3, Y3, Z3, t;
     fp2_29_sqr(A, P.X); fp2_29_sqr(B, P.Y); fp2_29_sqr(C, B);
@@ -2062,7 +2071,7 @@ __device__ __noinline__ void g2_dbl_29(G2Jac29& R, const G2Jac29& P) {
     fp2_29_copy(R.X, X3); fp2_29_copy(R.Y, Y3); fp2_29_copy(R.Z, Z3); R.inf = false;
 }
 
-__device__ __noinline__ void g2_add_mixed_29(G2Jac29& R, const G2Jac29& P, const G2Aff29& Q) {
+static __device__ __noinline__ void g2_add_mixed_29(G2Jac29& R, const G2Jac29& P, const G2Aff29& Q) {
     if (P.inf) { g2_from_affine_29(R, Q); return; }
     Fp2_29 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, Y3, Z3, t;
     fp2_29_sqr(Z1Z1, P.Z);
@@ -2116,7 +2125,7 @@ __device__ __forceinline__ void g2_frob3_29(G2Aff29& R, const G2Aff29& Q) {
 }
 
 // Exact rare-case affine fallback (handles P==inf, Q==inf, P==Q, P==-Q!)
-__device__ __noinline__ void g1_aff_add_exact_29(G1Affine& out_261, const G1Affine& P_261, const G1Aff29& Q) {
+static __device__ __noinline__ void g1_aff_add_exact_29(G1Affine& out_261, const G1Affine& P_261, const G1Aff29& Q) {
     bool pinf = u256_is_zero(P_261.x) && u256_is_zero(P_261.y);
     if (pinf) { g1_pack(out_261, Q); return; }
     G1Aff29 P; g1_unpack(P, P_261);
@@ -2140,7 +2149,7 @@ __device__ __noinline__ void g1_aff_add_exact_29(G1Affine& out_261, const G1Affi
     fp29_to_u256_canon(out_261.x, x3); fp29_to_u256_canon(out_261.y, y3);
 }
 
-__device__ __noinline__ void g2_aff_add_exact_29(G2Affine& out_261, const G2Affine& P_261, const G2Aff29& Q) {
+static __device__ __noinline__ void g2_aff_add_exact_29(G2Affine& out_261, const G2Affine& P_261, const G2Aff29& Q) {
     bool pinf = u256_is_zero(P_261.x.c0) && u256_is_zero(P_261.x.c1) && u256_is_zero(P_261.y.c0) && u256_is_zero(P_261.y.c1);
     if (pinf) { g2_pack(out_261, Q); return; }
     G2Aff29 P; g2_unpack(P, P_261);
@@ -2251,7 +2260,7 @@ __device__ __forceinline__ void glv_decompose_g1_tight(
 }
 
 // Comba 9x29 Unknown-Base G1 GLV Scalar Mul (7.55M op/s = +43.9% vs v2.0!)
-__device__ __noinline__ void g1_scalar_mul_glv_29(G1Jac29& acc, const G1Aff29& P, const U256& k) {
+static __device__ __noinline__ void g1_scalar_mul_glv_29(G1Jac29& acc, const G1Aff29& P, const U256& k) {
     uint64_t d1[3], d2[3];
     bool neg1, neg2;
     glv_decompose_g1_full(d1, neg1, d2, neg2, k);
@@ -2495,9 +2504,26 @@ __device__ __forceinline__ void g1w_add_aff_aff_in(G1JacW& R, const G1Affine& Pw
     R.X = X3; R.W = W3; R.Z = Z3; R.inf = false;
 }
 
+__device__ __forceinline__ void g1_xyzz_dbl_aff(G1XYZZ& R, const G1Affine& Q) {
+    if (u256_is_zero(Q.y)) { u256_zero(R.X); u256_zero(R.Y); fp_set_one(R.ZZ); fp_set_one(R.ZZZ); R.inf = true; return; }
+    U256 U, V, W, S, M, X3, Y3, t;
+    fp_dbl(U, Q.y);
+    fp_sqr(V, U);
+    fp_mul(W, U, V);
+    fp_mul(S, Q.x, V);
+    fp_sqr(t, Q.x); fp_tpl(M, t);
+    fp_sqr(X3, M); fp_dbl(t, S); fp_sub(X3, X3, t);
+    fp_sub(t, S, X3); fp_mul_sub_lazy(Y3, M, t, W, Q.y);
+    R.X = X3; R.Y = Y3; R.ZZ = V; R.ZZZ = W; R.inf = false;
+}
+
 __device__ __forceinline__ void g1_xyzz_add_aff_aff(G1XYZZ& R, const G1Affine& P, const G1Affine& Q) {
     U256 H, r, PP, PPP, Q1, X3, Y3, t;
     fp_sub(H, Q.x, P.x); fp_sub(r, Q.y, P.y);
+    if (u256_is_zero(H)) {
+        if (u256_is_zero(r)) { g1_xyzz_dbl_aff(R, Q); return; }
+        u256_zero(R.X); u256_zero(R.Y); fp_set_one(R.ZZ); fp_set_one(R.ZZZ); R.inf = true; return;
+    }
     fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.x, PP);
     fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
     fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.y, PPP);
@@ -2509,6 +2535,10 @@ __device__ __forceinline__ void g1_xyzz_add_in(G1XYZZ& R, const G1XYZZ& P, const
     U256 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
     fp_mul(U2, Q.x, P.ZZ); fp_mul(S2, Q.y, P.ZZZ);
     fp_sub(H, U2, P.X); fp_sub(r, S2, P.Y);
+    if (u256_is_zero(H)) {
+        if (u256_is_zero(r)) { g1_xyzz_dbl_aff(R, Q); return; }
+        u256_zero(R.X); u256_zero(R.Y); fp_set_one(R.ZZ); fp_set_one(R.ZZZ); R.inf = true; return;
+    }
     fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.X, PP);
     fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
     fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.Y, PPP);
@@ -2548,9 +2578,26 @@ __device__ __forceinline__ void g2_add_mixed_in(G2Jac& R, const G2Jac& P, const 
     R.X = X3; R.Y = Y3; R.Z = Z3; R.inf = false;
 }
 
+__device__ __forceinline__ void g2_xyzz_dbl_aff(G2XYZZ& R, const G2Affine& Q) {
+    if (fp2_is_zero(Q.y)) { fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return; }
+    Fp2 U, V, W, S, M, X3, Y3, t;
+    fp2_dbl(U, Q.y);
+    fp2_sqr_in(V, U);
+    fp2_mul_in(W, U, V);
+    fp2_mul_in(S, Q.x, V);
+    fp2_sqr_in(t, Q.x); fp2_tpl(M, t);
+    fp2_sqr_in(X3, M); fp2_dbl(t, S); fp2_sub(X3, X3, t);
+    fp2_sub(t, S, X3); fp2_mul_sub_lazy(Y3, M, t, W, Q.y);
+    R.X = X3; R.Y = Y3; R.ZZ = V; R.ZZZ = W; R.inf = false;
+}
+
 __device__ __forceinline__ void g2_xyzz_add_aff_aff(G2XYZZ& R, const G2Affine& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, X3, Y3, t;
     fp2_sub(H, Q.x, P.x); fp2_sub(r, Q.y, P.y);
+    if (fp2_is_zero(H)) {
+        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff(R, Q); return; }
+        fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return;
+    }
     fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.x, PP);
     fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
     fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.y, PPP);
@@ -2562,6 +2609,10 @@ __device__ __forceinline__ void g2_xyzz_add_in(G2XYZZ& R, const G2XYZZ& P, const
     Fp2 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
     fp2_mul_in(U2, Q.x, P.ZZ); fp2_mul_in(S2, Q.y, P.ZZZ);
     fp2_sub(H, U2, P.X); fp2_sub(r, S2, P.Y);
+    if (fp2_is_zero(H)) {
+        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff(R, Q); return; }
+        fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return;
+    }
     fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.X, PP);
     fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
     fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.Y, PPP);
