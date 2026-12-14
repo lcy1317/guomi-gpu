@@ -3171,17 +3171,25 @@ void run_sm9_full_benchmark(int runs) {
     run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_QB.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
     // Generate REAL bilateral SM9-KA inputs (Party A vs distinct Party B, hid=0x02):
-    //   ID_A != ID_B, r_A != r_B, R_A = [r_A]Q_B = [r_A*(H1(ID_B,0x02)+ke)]P1, R_B = [r_B]Q_A = [r_B*(H1(ID_A,0x02)+ke)]P1!
+    //   ID_A != ID_B, r_A != r_B,
+    //   Q_B_ka[0..N_PM-1] = [H1(ID_B, 0x02) + ke]P1 (dedicated SM9-KA peer points for MsgExch!),
+    //   R_A = [r_A]Q_B_ka = [r_A*(H1(ID_B,0x02)+ke)]P1, R_B = [r_B]Q_A_ka = [r_B*(H1(ID_A,0x02)+ke)]P1!
     std::vector<uint8_t>  h_idsB((size_t)N_PAIR * 32);
-    std::vector<U256>     h_rA(N_PAIR), h_rB(N_PAIR);
-    std::vector<G1Affine> h_RA(N_PAIR), h_RB(N_PAIR);
+    std::vector<U256>     h_rA(N_PAIR), h_rB(N_PAIR), h_rA_ka(N_PM);
+    std::vector<G1Affine> h_QB_ka(N_PM), h_RA(N_PAIR), h_RB(N_PAIR);
     {
         uint8_t* d_idsB_tmp = nullptr;
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PAIR * 32));
-        k_fill_ids_party_b<<<(N_PAIR + 255) / 256, 256>>>(d_idsB_tmp, N_PAIR);
-        GUOMI_CUDA_CHECK(cudaMemcpy(h_idsB.data(), d_idsB_tmp, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
-        GUOMI_CUDA_CHECK(cudaMemcpy(h_rA.data(), d_ks,          (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
-        GUOMI_CUDA_CHECK(cudaMemcpy(h_rB.data(), d_ks + N_PAIR, (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PM * 32));
+        k_fill_ids_party_b<<<(N_PM + 255) / 256, 256>>>(d_idsB_tmp, N_PM);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_idsB.data(),  d_idsB_tmp,    (size_t)N_PAIR * 32,       cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_rA.data(),    d_ks,          (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_rB.data(),    d_ks + N_PAIR, (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_rA_ka.data(), d_ks,          (size_t)N_PM   * sizeof(U256), cudaMemcpyDeviceToHost));
+        // Dedicated N_PM real SM9-KA peer public points Q_B_ka = [H1(ID_B, 0x02) + ke]P1
+        k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PM);
+        run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_QB_ka.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        // Reference bilateral ephemeral points R_A and R_B (verified against SM9-KA MsgExch & SKeyGen!)
         k_sm9_ka_ephemeral_mul<<<(N_PAIR + 255) / 256, 256>>>(d_t2, d_ks, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PAIR);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PAIR, use_w22);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_RA.data(), d_Pout_g1, (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyDeviceToHost));
@@ -3562,7 +3570,7 @@ void run_sm9_full_benchmark(int runs) {
         Fp12*     d_gout     = reinterpret_cast<Fp12*>(d_pool);
         uint8_t*  d_sc_pair  = d_pool + align256((size_t)N_PAIR * sizeof(Fp12));
 
-        printf("\n=== SM9 Core Operations vs GAPS (Table 1) on %s (v9.1) ===\n", hw.name);
+        printf("\n=== SM9 Core Operations vs GAPS (Table 1) on %s (v9.2) ===\n", hw.name);
         print_row(run_cuda_benchmark("Pairing", N_PAIR, 0, [&]() {
             run_pairing_v4_pipeline(d_gout, d_P, d_Q, d_sc_pair, N_PAIR, T_PAIR);
         }, 3, runs), 159944.03);
@@ -3585,7 +3593,7 @@ void run_sm9_full_benchmark(int runs) {
 
         print_row(res_gt_fixed, 936094.84);
 
-        printf("\n=== SM9 Schemes (IBS / IBE / KA — GB/T 38635.2 Compliant) vs GAPS (Table 2) on %s (v9.1) ===\n", hw.name);
+        printf("\n=== SM9 Schemes (IBS / IBE / KA — GB/T 38635.2 Compliant) vs GAPS (Table 2) on %s (v9.2) ===\n", hw.name);
         print_row(res_ibs_keygen, 2038070.59);
         print_row(res_ibs_sign,   248239.58);
         print_row(res_ibs_verify,  88024.53);
@@ -3621,9 +3629,30 @@ void run_sm9_full_benchmark(int runs) {
 
         print_row(res_ka_keygen, 550348.25);
 
+        // Upload dedicated REAL SM9-KA peer points Q_B_ka = [H1(ID_B, 0x02) + ke]P1 and scalars r_A -> GPU
+        // (zero buffer reuse from IBE ciphertexts or IBS keys!) + STRICT post-benchmark R_A validation!
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_P,  h_QB_ka.data(), (size_t)N_PM * sizeof(G1Affine), cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaMemcpy(d_ks, h_rA_ka.data(), (size_t)N_PM * sizeof(U256),     cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
         print_row(run_cuda_benchmark("SM9-KA MsgExch", N_PM, 0, [&]() {
             run_g1_pm_v5_pipeline(d_Pout, d_P, d_ks, d_sc_g1pm, N_PM);
         }, 3, runs), 1137014.70);
+        {
+            std::vector<G1Affine> h_RA_got(N_PAIR);
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_RA_got.data(), d_Pout, (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+            int match_cnt = 0;
+            bool distinct = (memcmp(&h_RA_got[0], &h_RA_got[1], sizeof(G1Affine)) != 0);
+            for (int i = 0; i < N_PAIR; ++i) {
+                if (memcmp(&h_RA_got[i], &h_RA[i], sizeof(G1Affine)) == 0) ++match_cnt;
+            }
+            printf("[SM9-KA MsgExch Check] %d / %d real GB/T 38635.2 R_A=[r_A]Q_B points verified on GPU (distinct=%d)!\n",
+                   match_cnt, N_PAIR, distinct ? 1 : 0);
+            if (match_cnt != N_PAIR || !distinct) {
+                fprintf(stderr, "FATAL: SM9-KA MsgExch R_A validation FAILED (%d / %d, distinct=%d)!\n",
+                        match_cnt, N_PAIR, distinct ? 1 : 0);
+                exit(1);
+            }
+        }
 
         print_row(res_ka_skeygen, 77996.80);
 
