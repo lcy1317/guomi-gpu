@@ -35,44 +35,42 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; overflow-x: clip; }
 body {
   font-family: var(--sans);
   background: var(--bg);
   color: var(--text);
   line-height: 1.55;
   min-height: 100vh;
-  overflow-x: hidden;
+  overflow-x: clip;
   font-variant-numeric: tabular-nums;
 }
 a { color: var(--cyan); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code { font-family: var(--mono); font-size: 0.92em; background: rgba(34,211,238,0.09); padding: 1px 5px; border-radius: 5px; color: #bae6fd; }
 
-/* Ambient Canvas & Aurora Mesh */
+/* Ambient Canvas & Static Aurora Mesh (zero full-viewport repaint flicker) */
 #bgCanvas {
   position: fixed; inset: 0; width: 100vw; height: 100vh;
-  z-index: 0; pointer-events: none; opacity: 0.65;
+  z-index: 0; pointer-events: none; opacity: 0.52;
 }
 .aurora {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background:
-    radial-gradient(900px 520px at 14% -5%, rgba(34,211,238,0.14), transparent 62%),
-    radial-gradient(820px 520px at 88% 2%, rgba(16,185,129,0.12), transparent 58%),
-    radial-gradient(760px 520px at 52% 95%, rgba(129,140,248,0.08), transparent 60%);
-  animation: auroraDrift 18s ease-in-out infinite alternate;
-}
-@keyframes auroraDrift {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(0, -14px, 0) scale(1.03); }
+    radial-gradient(900px 520px at 14% -5%, rgba(34,211,238,0.13), transparent 62%),
+    radial-gradient(820px 520px at 88% 2%, rgba(16,185,129,0.11), transparent 58%),
+    radial-gradient(760px 520px at 52% 95%, rgba(129,140,248,0.07), transparent 60%);
 }
 
-/* Scroll Progress Bar */
+/* Scroll Progress Bar (GPU-composited scaleX, zero layout thrash / flicker) */
 #scrollProgress {
-  position: fixed; top: 0; left: 0; height: 2.5px; width: 0%;
+  position: fixed; top: 0; left: 0; height: 2.5px; width: 100%;
   background: linear-gradient(90deg, #22d3ee, #10b981, #818cf8);
-  box-shadow: 0 0 12px rgba(34,211,238,0.75);
-  z-index: 999; transition: width 0.06s linear;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  pointer-events: none;
+  z-index: 999;
 }
 
 .wrap { max-width: 1440px; margin: 0 auto; padding: 16px 20px 72px; position: relative; z-index: 1; }
@@ -88,67 +86,68 @@ code { font-family: var(--mono); font-size: 0.92em; background: rgba(34,211,238,
   transform: translateY(0);
 }
 
-/* Top Portal Nav */
+/* Top Portal Nav (opaque compositor-isolated layer: zero backdrop-filter / canvas flicker) */
 .top-nav {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 10px; margin-bottom: 16px; padding: 10px 16px;
-  background: rgba(9, 15, 29, 0.80);
-  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border); border-radius: 15px;
-  position: sticky; top: 10px; z-index: 80;
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 16px; padding: 9px 14px;
+  background: linear-gradient(180deg, rgba(11, 18, 34, 0.98), rgba(8, 13, 25, 0.98));
+  border: 1px solid var(--border); border-radius: 14px;
+  position: sticky; top: 8px; z-index: 80;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: layout style paint;
+  isolation: isolate;
 }
-.top-nav-left, .top-nav-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 1140px) { .top-nav { flex-wrap: wrap; } }
+.top-nav-left, .top-nav-right { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; }
+@media (max-width: 1140px) { .top-nav-left, .top-nav-right { flex-wrap: wrap; } }
 .nav-home {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12.5px; font-weight: 700; color: var(--text);
-  padding: 6px 12px; border-radius: 9px;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
+  font-size: 12px; font-weight: 700; color: var(--text);
+  padding: 5px 11px; border-radius: 9px;
   background: rgba(34,211,238,0.11); border: 1px solid rgba(34,211,238,0.38);
-  transition: all .2s var(--ease);
+  transition: background-color .18s ease, box-shadow .18s ease;
 }
-.nav-home:hover { background: rgba(34,211,238,0.22); text-decoration: none; transform: translateY(-1px); box-shadow: 0 6px 18px rgba(34,211,238,0.18); }
-.nav-crumb { font-family: var(--mono); font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.nav-home:hover { background: rgba(34,211,238,0.22); text-decoration: none; box-shadow: 0 4px 14px rgba(34,211,238,0.18); }
+.nav-crumb { font-family: var(--mono); font-size: 11.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+@media (max-width: 1320px) { .nav-crumb-host { display: none; } }
 .live-dot {
-  width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
-  box-shadow: 0 0 10px var(--emerald);
-  animation: pulseDot 2.2s ease-in-out infinite;
-}
-@keyframes pulseDot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.8); }
+  width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); flex-shrink: 0;
+  box-shadow: 0 0 8px rgba(16,185,129,0.75);
 }
 .nav-link {
-  font-size: 12px; font-weight: 600; color: var(--muted);
-  padding: 5px 10px; border-radius: 8px; transition: all .18s var(--ease);
+  font-size: 11.8px; font-weight: 600; color: var(--muted); white-space: nowrap; flex-shrink: 0;
+  padding: 5px 8px; border-radius: 8px;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease;
   border: 1px solid transparent;
 }
 .nav-link:hover { color: var(--cyan); background: rgba(34,211,238,0.08); text-decoration: none; }
 .nav-link.active { color: #fff; background: rgba(34,211,238,0.16); border-color: rgba(34,211,238,0.42); }
 .lang-switch {
-  display: inline-flex; align-items: center;
-  background: rgba(17,26,46,0.9); border: 1px solid var(--border-hi);
-  border-radius: 9px; padding: 2px; font-family: var(--mono); font-size: 11.5px;
+  display: inline-flex; align-items: center; flex-shrink: 0;
+  background: rgba(17,26,46,0.95); border: 1px solid var(--border-hi);
+  border-radius: 9px; padding: 2px; font-family: var(--mono); font-size: 11px;
 }
 .lang-btn {
   border: none; background: transparent; color: var(--muted);
-  padding: 4px 9px; border-radius: 7px; cursor: pointer; font-weight: 700; transition: all .18s;
+  padding: 4px 8px; border-radius: 7px; cursor: pointer; font-weight: 700; transition: color .15s, background-color .15s;
 }
 .lang-btn.active { background: linear-gradient(135deg, #0891b2, #059669); color: #fff; }
 .nav-gh {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; font-weight: 700; color: #fff;
-  padding: 6px 12px; border-radius: 9px;
-  background: #17233f; border: 1px solid var(--border-hi); transition: all .2s var(--ease);
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
+  font-size: 11.8px; font-weight: 700; color: #fff;
+  padding: 5px 10px; border-radius: 9px;
+  background: #17233f; border: 1px solid var(--border-hi); transition: border-color .15s, background-color .15s;
 }
-.nav-gh:hover { border-color: var(--cyan); background: #1e2f54; text-decoration: none; transform: translateY(-1px); }
+.nav-gh:hover { border-color: var(--cyan); background: #1e2f54; text-decoration: none; }
 
 /* Hero */
 .hero {
-  background: linear-gradient(140deg, rgba(16,26,48,0.92), rgba(10,16,31,0.90));
-  backdrop-filter: blur(14px);
+  background: linear-gradient(140deg, rgba(16,26,48,0.96), rgba(10,16,31,0.96));
   border: 1px solid var(--border);
   border-radius: 22px;
-  padding: 30px 32px 26px;
+  padding: 28px 30px 24px;
   margin-bottom: 18px;
   position: relative;
   overflow: hidden;
@@ -156,13 +155,8 @@ code { font-family: var(--mono); font-size: 0.92em; background: rgba(34,211,238,
 }
 .hero::before {
   content: "";
-  position: absolute; top: 0; left: -30%; right: -30%; height: 2px;
-  background: linear-gradient(90deg, transparent, #22d3ee, #10b981, #818cf8, transparent);
-  animation: topSheen 6s linear infinite;
-}
-@keyframes topSheen {
-  0% { transform: translateX(-25%); }
-  100% { transform: translateX(25%); }
+  position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, rgba(34,211,238,0.12), #22d3ee 24%, #10b981 54%, #818cf8 82%, rgba(129,140,248,0.12));
 }
 .hero::after {
   content: "";
@@ -182,14 +176,8 @@ code { font-family: var(--mono); font-size: 0.92em; background: rgba(34,211,238,
 .badge.indigo { background: rgba(129,140,248,0.14); border-color: rgba(129,140,248,0.45); color: #a5b4fc; }
 h1 { font-size: clamp(24px, 3.2vw, 38px); font-weight: 850; letter-spacing: -0.025em; margin-bottom: 10px; line-height: 1.2; }
 h1 span {
-  background: linear-gradient(95deg, #22d3ee 0%, #34d399 48%, #818cf8 100%);
-  background-size: 200% auto;
+  background: linear-gradient(95deg, #22d3ee 0%, #34d399 52%, #818cf8 100%);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-  animation: gradFlow 8s ease-in-out infinite alternate;
-}
-@keyframes gradFlow {
-  0% { background-position: 0% center; }
-  100% { background-position: 100% center; }
 }
 .subtitle { color: var(--muted); font-size: 14px; max-width: 880px; line-height: 1.65; }
 .subtitle strong { color: #e2ecff; }
@@ -228,12 +216,19 @@ h1 span {
 .kpi-label { font-size: 11.5px; color: var(--muted); letter-spacing: 0.03em; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .kpi-val { font-family: var(--mono); font-size: 26px; font-weight: 800; margin: 5px 0 3px; color: #fff; letter-spacing: -0.02em; }
 .kpi-sub { font-size: 11.5px; color: #34d399; font-family: var(--mono); display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.kpi-x {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; font-weight: 800;
+  background: rgba(16,185,129,0.18); border: 1px solid rgba(16,185,129,0.45); color: #6ee7b7;
+}
+.kpi-x.cyan {
+  background: rgba(34,211,238,0.16); border-color: rgba(34,211,238,0.45); color: #67e8f9;
+}
 .kpi-hint { font-size: 10px; color: var(--dim); opacity: 0; transition: opacity .2s; }
 .kpi:hover .kpi-hint { opacity: 1; color: var(--cyan); }
 
 /* Notice Callout */
 .vast-notice {
-  background: linear-gradient(95deg, rgba(245,158,11,0.13), rgba(245,158,11,0.04) 60%, rgba(16,185,129,0.04));
+  background: linear-gradient(95deg, rgba(245,158,11,0.13), rgba(14,21,39,0.95) 55%, rgba(16,185,129,0.06));
   border: 1px solid rgba(245,158,11,0.44);
   border-left: 4px solid var(--amber);
   border-radius: 15px;
@@ -241,7 +236,6 @@ h1 span {
   margin-bottom: 24px;
   display: flex; align-items: flex-start; gap: 12px;
   font-size: 13px; color: #fde68a;
-  backdrop-filter: blur(8px);
 }
 .vast-notice .vn-icon { font-size: 18px; line-height: 1.3; flex-shrink: 0; }
 .vast-notice strong { color: #fef3c7; }
@@ -291,10 +285,112 @@ select:focus, input[type="text"]:focus { border-color: var(--cyan); box-shadow: 
 
 /* Panels */
 .panel {
-  background: var(--card); backdrop-filter: blur(12px);
+  background: rgba(14, 23, 43, 0.93);
   border: 1px solid var(--border); border-radius: 18px;
   padding: 20px 22px; margin-bottom: 20px;
   box-shadow: 0 16px 40px rgba(0,0,0,0.34);
+}
+
+/* Baseline Showdown Focus Section */
+.base-ribbon {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+  margin-bottom: 18px;
+}
+@media (max-width: 1080px) { .base-ribbon { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 600px)  { .base-ribbon { grid-template-columns: 1fr; } }
+.base-stat {
+  background: linear-gradient(160deg, rgba(8, 14, 28, 0.95), rgba(13, 22, 42, 0.92));
+  border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
+  position: relative; overflow: hidden; cursor: pointer;
+  transition: transform .2s var(--ease), border-color .2s ease, box-shadow .2s ease;
+}
+.base-stat::after {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--accent, var(--cyan));
+}
+.base-stat:hover { transform: translateY(-2px); border-color: var(--border-hi); box-shadow: 0 10px 26px rgba(0,0,0,0.38); }
+.base-stat-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.base-stat-x {
+  font-family: var(--mono); font-size: 28px; font-weight: 900; letter-spacing: -0.03em; line-height: 1.15;
+  margin: 6px 0 4px;
+  background: linear-gradient(95deg, #22d3ee, #34d399);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+}
+.base-stat-sub { font-family: var(--mono); font-size: 11.2px; color: #cbd5e1; }
+.base-stat-meta { font-family: var(--mono); font-size: 10.6px; color: var(--muted); margin-top: 3px; }
+
+.base-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px;
+  margin-bottom: 14px;
+}
+@media (max-width: 980px) { .base-grid { grid-template-columns: 1fr; } }
+.base-card {
+  background: rgba(7, 12, 24, 0.88); border: 1px solid var(--border);
+  border-radius: 16px; padding: 15px 17px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.base-card.full { grid-column: 1 / -1; }
+.base-duel-list.cols-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px 14px; }
+.base-duel-list.cols-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+@media (max-width: 980px) { .base-duel-list.cols-2, .base-duel-list.cols-3 { grid-template-columns: 1fr; } }
+.base-scope-note {
+  background: rgba(148, 163, 184, 0.06); border: 1px dashed rgba(148, 163, 184, 0.36);
+  border-radius: 11px; padding: 10px 12px; display: flex; flex-direction: column; justify-content: center; gap: 4px;
+  font-size: 11.4px; color: var(--muted); line-height: 1.5;
+}
+.base-card-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+  padding-bottom: 10px; border-bottom: 1px solid rgba(34,53,92,0.7);
+}
+.base-card-title { font-size: 14.5px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.base-card-src { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 3px; }
+.base-card-src a { color: #7dd3fc; }
+.base-peak-pill {
+  font-family: var(--mono); font-size: 12px; font-weight: 800; white-space: nowrap;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.45);
+}
+.base-peak-pill.cyan { background: rgba(34,211,238,0.16); color: #67e8f9; border-color: rgba(34,211,238,0.45); }
+.base-duel-list { display: flex; flex-direction: column; gap: 9px; }
+.base-duel-row {
+  background: rgba(13, 21, 39, 0.78); border: 1px solid rgba(34,53,92,0.58);
+  border-radius: 11px; padding: 9px 11px; cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease;
+}
+.base-duel-row:hover { border-color: rgba(34,211,238,0.65); background: rgba(18, 30, 56, 0.92); }
+.base-duel-top {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  margin-bottom: 6px; font-size: 12px;
+}
+.base-duel-op { font-weight: 700; color: #f1f5f9; }
+.base-duel-badges { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); flex-wrap: wrap; justify-content: flex-end; }
+.base-bar-line {
+  display: grid; grid-template-columns: 56px 1fr 110px; align-items: center; gap: 8px;
+  font-family: var(--mono); font-size: 10.8px; margin-top: 3px;
+}
+.base-bar-lbl { color: var(--muted); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.base-bar-lbl.ours { color: #67e8f9; }
+.base-bar-track { height: 9px; background: rgba(25, 38, 66, 0.85); border-radius: 999px; overflow: hidden; }
+.base-bar-fill { height: 100%; border-radius: 999px; transition: width 0.55s var(--ease); }
+.base-bar-fill.ours { background: linear-gradient(90deg, #06b6d4, #10b981); }
+.base-bar-fill.ours-sm2 { background: linear-gradient(90deg, #10b981, #34d399); }
+.base-bar-fill.ours-sm9 { background: linear-gradient(90deg, #0891b2, #22d3ee, #818cf8); }
+.base-bar-fill.ours-sm3 { background: linear-gradient(90deg, #6366f1, #22d3ee); }
+.base-bar-fill.ours-sm4 { background: linear-gradient(90deg, #d97706, #10b981); }
+.base-bar-fill.ref { background: #64748b; min-width: 5px; }
+.base-bar-val { text-align: right; color: #f8fafc; font-weight: 700; white-space: nowrap; }
+.base-bar-val.ref { color: #94a3b8; font-weight: 500; }
+.base-card-foot {
+  margin-top: auto; padding-top: 8px; border-top: 1px dashed rgba(45,68,112,0.55);
+  font-size: 11.4px; color: var(--muted); line-height: 1.5;
+}
+.base-spectrum-card {
+  background: rgba(7, 12, 24, 0.88); border: 1px solid var(--border);
+  border-radius: 16px; padding: 16px 18px;
+}
+.base-spectrum-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 10px; margin-bottom: 10px;
 }
 
 /* Algorithm Architecture Explorer (4-tab interactive card) */
@@ -510,7 +606,7 @@ table.e2e tbody tr:hover td { background: rgba(34,211,238,0.06); }
 /* Tooltip & Floating Back-to-Top */
 #tooltip {
   position: fixed; pointer-events: none; z-index: 9999; display: none;
-  background: rgba(6, 10, 20, 0.96); backdrop-filter: blur(10px);
+  background: rgba(6, 10, 20, 0.97);
   border: 1px solid var(--cyan); border-radius: 11px;
   padding: 10px 14px; font-size: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.70);
   max-width: 390px; line-height: 1.55;
@@ -553,11 +649,12 @@ footer {
   <nav class="top-nav">
     <div class="top-nav-left">
       <a class="nav-home" href="https://lcy1317.github.io/" id="navHomeTxt">← 返回主页</a>
-      <span class="nav-crumb"><span class="live-dot"></span>lcy1317.github.io / <strong style="color:var(--cyan)">guomi-gpu</strong> · v10.0</span>
+      <span class="nav-crumb"><span class="live-dot"></span><span class="nav-crumb-host">lcy1317.github.io / </span><strong style="color:var(--cyan)">guomi-gpu</strong> · v10.0</span>
     </div>
     <div class="top-nav-right">
+      <a class="nav-link" href="#sec-baseline" data-spy="sec-baseline" data-i18n="navBase">基线对比</a>
       <a class="nav-link" href="#sec-algo" data-spy="sec-algo" data-i18n="navAlgo">内核架构</a>
-      <a class="nav-link" href="#sec-fleet" data-spy="sec-fleet" data-i18n="navFleet">11-GPU 总览</a>
+      <a class="nav-link" href="#sec-fleet" data-spy="sec-fleet" data-i18n="navFleet">11-GPU</a>
       <a class="nav-link" href="#sec-compare" data-spy="sec-compare" data-i18n="navPK">双卡 PK</a>
       <a class="nav-link" href="#sec-charts" data-spy="sec-charts" data-i18n="navCharts">图表对比</a>
       <a class="nav-link" href="#sec-heatmap" data-spy="sec-heatmap" data-i18n="navHeat">热力矩阵</a>
@@ -598,6 +695,44 @@ footer {
   <div class="vast-notice reveal in">
     <div class="vn-icon">⚠️</div>
     <div id="noticeBody"></div>
+  </div>
+
+  <!-- BASELINE SHOWDOWN FOCUS SECTION -->
+  <div class="sec-head reveal in" id="sec-baseline">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 14px var(--emerald)"></span><span data-i18n="baseTitle">vs 开源与论文 SOTA 基线深度对决（同卡实测 &amp; 单 SM 公平折算）</span></div>
+      <div class="sec-desc" data-i18n="baseDesc">聚焦 guomi-gpu v10.0 相对 5 大主流开源/论文基线的实测领先幅度：SM2/SM3/SM4 为同卡同环境实测，SM9 Core 对照 GAPS 论文 Table 4（支持切换单 SM 公平折算）。</div>
+    </div>
+    <div class="controls">
+      <div class="controls" id="baseGpuPresets">
+        <button class="pill active" data-base-gpu="RTX 5060 Ti">RTX 5060 Ti</button>
+        <button class="pill" data-base-gpu="RTX 4090">RTX 4090</button>
+        <button class="pill" data-base-gpu="RTX 5080">RTX 5080</button>
+        <button class="pill" data-base-gpu="RTX 5090">RTX 5090 *</button>
+        <button class="pill" data-base-gpu="B200">B200 *</button>
+      </div>
+      <select id="baseGpuSelect" aria-label="Baseline Comparison GPU"></select>
+      <button class="pill" id="btnBasePerSm" data-i18n="btnBasePerSm">单 SM 公平折算 (GAPS/68SM)</button>
+    </div>
+  </div>
+  <div class="panel reveal in" id="baselinePanel">
+    <div id="baseContextBar" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;padding:10px 14px;border-radius:12px;background:rgba(6,11,22,0.82);border:1px solid var(--border);font-family:var(--mono);font-size:11.8px;"></div>
+    <div class="base-ribbon" id="baseSummaryRibbon"></div>
+    <div class="base-grid" id="baseCardsGrid"></div>
+    <div class="base-spectrum-card">
+      <div class="base-spectrum-head">
+        <div>
+          <strong style="font-size:14.5px;color:#fff;" data-i18n="baseSpecTitle">11 款 GPU 全域同口径加速比分布谱（对数刻度 · 1.0× 基线参考线）</strong>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" data-i18n="baseSpecDesc">展示全部 11 款 GPU 在核心算子上的加速比区间与当前选中 GPU 位置；点击任意算子直达下方 11 卡对比柱图。</div>
+        </div>
+        <div class="controls">
+          <button class="pill active" id="btnSpecCore" data-i18n="btnSpecCore">核心 10 项对比</button>
+          <button class="pill" id="btnSpecAll" data-i18n="btnSpecAll">全部 19 项同口径</button>
+        </div>
+      </div>
+      <div class="legend" id="baseSpecLegend"></div>
+      <div class="chart-box" id="baseSpectrumBox"></div>
+    </div>
   </div>
 
   <!-- INTERACTIVE 4-ALGORITHM ARCHITECTURE EXPLORER -->
@@ -810,6 +945,9 @@ const state = {
   src: "ALL",
   arch: "ALL",
   selectedGpu: null,
+  baseGpu: "RTX 5060 Ti",
+  basePerSm: false,
+  baseSpecMode: "core",
   algoTab: "SM9",
   pkA: "RTX 4090",
   pkB: "RTX 5090",
@@ -828,7 +966,14 @@ const state = {
 const I18N = {
   zh: {
     navHome: "← 返回主页",
-    navAlgo: "内核架构", navFleet: "11-GPU 总览", navPK: "双卡 PK", navCharts: "图表对比", navHeat: "热力矩阵", navTable: "330 行明细", navUB: "UB & Tier-3",
+    navBase: "基线对比", navAlgo: "内核架构", navFleet: "11-GPU", navPK: "双卡 PK", navCharts: "图表对比", navHeat: "热力矩阵", navTable: "330 行明细", navUB: "UB & Tier-3",
+    baseTitle: "vs 开源与论文 SOTA 基线深度对决（同卡实测 &amp; 单 SM 公平折算）",
+    baseDesc: "聚焦 guomi-gpu v10.0 相对 5 大主流开源/论文基线的实测领先幅度：SM2/SM3/SM4 为同卡同环境实测，SM9 Core 对照 GAPS 论文 Table 4（支持切换单 SM 公平折算）。",
+    btnBasePerSm: "单 SM 公平折算 (GAPS/68SM)",
+    baseSpecTitle: "11 款 GPU 全域同口径加速比分布谱（对数刻度 · 1.0× 基线参考线）",
+    baseSpecDesc: "展示全部 11 款 GPU 在核心算子上的加速比区间与当前选中 GPU 位置；悬停查看明细，点击任意行直达下方 11 卡柱图。",
+    btnSpecCore: "核心 10 项对比",
+    btnSpecAll: "全部 19 项同口径",
     heroBadgeFleet: "7 自有裸机 + 4 Vast.ai 云端参考 · 330/330 Verified",
     heroBadgeTests: "35/35 GM/T 标准合规 + 20/20 GmSSL 3.x 互操作",
     heroTitle: `<span>guomi-gpu v10.0</span> 全域 11-GPU 国密 CUDA 性能交互看板`,
@@ -874,7 +1019,14 @@ const I18N = {
   },
   en: {
     navHome: "← Home",
-    navAlgo: "Architecture", navFleet: "11-GPU Fleet", navPK: "GPU PK", navCharts: "Charts", navHeat: "Heatmap", navTable: "330-Row Matrix", navUB: "UB & Tier-3",
+    navBase: "vs Baselines", navAlgo: "Arch", navFleet: "11-GPU", navPK: "GPU PK", navCharts: "Charts", navHeat: "Heatmap", navTable: "Matrix", navUB: "UB & E2E",
+    baseTitle: "Head-to-Head vs Open-Source &amp; Paper SOTA Baselines (Same-GPU &amp; Per-SM Fair)",
+    baseDesc: "Focused comparison of guomi-gpu v10.0 against 5 leading baselines: same-GPU measurements for SM2/SM3/SM4 and GAPS Table 4 for SM9 Core (toggle Per-SM Fair to normalize by RTX 3080's 68 SMs).",
+    btnBasePerSm: "Per-SM Fair (GAPS/68SM)",
+    baseSpecTitle: "11-GPU Same-Scope Speedup Spectrum (Log Scale · 1.0× Baseline Reference)",
+    baseSpecDesc: "Shows full 11-GPU speedup ranges and highlights the selected GPU; hover any row for details or click to jump to the 11-GPU bar chart.",
+    btnSpecCore: "Core 10 Ops",
+    btnSpecAll: "All 19 Same-Scope",
     heroBadgeFleet: "7 Bare-Metal + 4 Vast.ai Reference · 330/330 Verified",
     heroBadgeTests: "35/35 GM/T Compliance + 20/20 GmSSL 3.x Interop",
     heroTitle: `<span>guomi-gpu v10.0</span> 11-GPU SM Cryptography CUDA Dashboard`,
@@ -1209,11 +1361,11 @@ function renderKPIs() {
   const labels = T("kpiLabels");
   const en = state.lang === "en";
   const kpis = [];
-  if (pSm3)  kpis.push({ fam: "SM3", op: "SM3 Multi-Block", label: labels[0], tag: tagOf(pSm3), num: pSm3.v9 / 1000, fmt: v => v.toFixed(2) + " Tbps", sub: `${pSm3.gpu} · ${pSm3.x.toFixed(1)}× vs firefrogliu` });
-  if (pSm4)  kpis.push({ fam: "SM4", op: pSm4.op, label: labels[1], tag: tagOf(pSm4), num: pSm4.v9 / 1000, fmt: v => v.toFixed(2) + " Tbps", sub: `${pSm4.gpu} · ${pSm4.x.toFixed(2)}× vs caixianzhang` });
-  if (pSm2)  kpis.push({ fam: "SM2", op: "SM2 Sign", label: labels[2], tag: tagOf(pSm2), num: pSm2.v9 / 1e6, fmt: v => v.toFixed(1) + "M op/s", sub: `${pSm2.gpu} · ${pSm2.x.toFixed(1)}× vs gECC` });
-  if (pPair) kpis.push({ fam: "SM9 Core", op: "Pairing", label: labels[3], tag: tagOf(pPair), num: pPair.v9 / 1e6, fmt: v => v.toFixed(2) + "M op/s", sub: `${pPair.gpu} · ${pPair.x.toFixed(1)}× vs GAPS T4` });
-  if (pIbsV) kpis.push({ fam: "SM9 Schemes", op: "SM9-IBS Verify (cached P_ver)", label: labels[4], tag: tagOf(pIbsV), num: pIbsV.v9 / 1e6, fmt: v => v.toFixed(2) + "M op/s", sub: `${pIbsV.gpu} · ${en ? "Full GB/T 38635.2" : "GB/T 38635.2 全量校验"}` });
+  if (pSm3)  kpis.push({ fam: "SM3", op: "SM3 Multi-Block", label: labels[0], tag: tagOf(pSm3), num: pSm3.v9 / 1000, fmt: v => v.toFixed(2) + " Tbps", sub: `${pSm3.gpu} · <span class="kpi-x">${pSm3.x.toFixed(1)}×</span> firefrogliu` });
+  if (pSm4)  kpis.push({ fam: "SM4", op: pSm4.op, label: labels[1], tag: tagOf(pSm4), num: pSm4.v9 / 1000, fmt: v => v.toFixed(2) + " Tbps", sub: `${pSm4.gpu} · <span class="kpi-x">${pSm4.x.toFixed(2)}×</span> / <span class="kpi-x cyan">${(pSm4.v9 / GPU_MAP[pSm4.gpu].besticsp).toFixed(1)}×</span>` });
+  if (pSm2)  kpis.push({ fam: "SM2", op: "SM2 Sign", label: labels[2], tag: tagOf(pSm2), num: pSm2.v9 / 1e6, fmt: v => v.toFixed(1) + "M op/s", sub: `${pSm2.gpu} · <span class="kpi-x">${pSm2.x.toFixed(1)}×</span> gECC` });
+  if (pPair) kpis.push({ fam: "SM9 Core", op: "Pairing", label: labels[3], tag: tagOf(pPair), num: pPair.v9 / 1e6, fmt: v => v.toFixed(2) + "M op/s", sub: `${pPair.gpu} · <span class="kpi-x cyan">${pPair.x.toFixed(1)}×</span> GAPS T4` });
+  if (pIbsV) kpis.push({ fam: "SM9 Schemes", op: "SM9-IBS Verify (cached P_ver)", label: labels[4], tag: tagOf(pIbsV), num: pIbsV.v9 / 1e6, fmt: v => v.toFixed(2) + "M op/s", sub: `${pIbsV.gpu} · ${en ? "GB/T 38635.2" : "GB/T 38635.2 全量"}` });
 
   kpiEl.innerHTML = kpis.map((k, idx) => `
     <div class="kpi" data-idx="${idx}">
@@ -1232,6 +1384,353 @@ function renderKPIs() {
       populateOps(); renderCharts();
       document.getElementById("sec-charts").scrollIntoView({ behavior: "smooth", block: "start" });
     };
+  });
+}
+
+// 1.5 Baseline Showdown Focus Section
+function jumpToOpChart(fam, op) {
+  state.fam = fam; state.op = op;
+  document.querySelectorAll("#famPills .pill").forEach(p => p.classList.toggle("active", p.dataset.fam === fam));
+  populateOps(); renderCharts();
+  document.getElementById("sec-charts").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderBaselineFocus() {
+  const g = GPU_MAP[state.baseGpu] || DATA.gpus[0];
+  const ops = GPU_OPS[g.short];
+  const en = state.lang === "en";
+  const perSm = state.basePerSm;
+
+  document.querySelectorAll("#baseGpuPresets .pill").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.baseGpu === g.short);
+  });
+  const selEl = document.getElementById("baseGpuSelect");
+  if (selEl && selEl.value !== g.short) selEl.value = g.short;
+  document.getElementById("btnBasePerSm").classList.toggle("active", perSm);
+  document.getElementById("btnSpecCore").classList.toggle("active", state.baseSpecMode === "core");
+  document.getElementById("btnSpecAll").classList.toggle("active", state.baseSpecMode === "all");
+
+  // Context bar
+  const envBadge = g.isVast
+    ? `<span class="src-tag vast">⚠ ${T("tagVast")}</span>`
+    : `<span class="src-tag dedicated">✓ ${T("tagDed")}</span>`;
+  const modeDesc = perSm
+    ? (en
+        ? `Mode: <strong style="color:var(--cyan)">Per-SM Fair</strong> (guomi-gpu ÷ ${g.sms} SMs · GAPS ÷ 68 SMs RTX 3080 · Same-GPU ratio unchanged)`
+        : `当前口径：<strong style="color:var(--cyan)">单 SM 公平折算</strong>（本卡 ÷ ${g.sms} SM · GAPS ÷ 68 SM RTX 3080 · 同卡算法倍率不变）`)
+    : (en
+        ? `Mode: <strong style="color:#34d399">Total Throughput</strong> (SM2/SM3/SM4 strictly same-GPU · SM9 Core vs GAPS Table 4)`
+        : `当前口径：<strong style="color:#34d399">整卡总吞吐直比</strong>（SM2/SM3/SM4 为严格同卡同环境实测 · SM9 Core 对照 GAPS Table 4）`);
+  document.getElementById("baseContextBar").innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong style="color:#fff;font-size:13px;">${g.name}</strong> ${envBadge} ${verBadge(g.ver)}
+      <span style="color:var(--muted)">${g.sm} · ${g.sms} SMs · ${g.vram}GB · ${g.clk}MHz</span>
+    </div>
+    <div style="color:var(--muted);font-size:11.3px;">${modeDesc}</div>`;
+
+  // Helper to compute normalized values & ratio
+  const evalRow = (r, customBase = null, customBaseLbl = null) => {
+    const isGaps = customBase == null && r.baseSrc.includes("GAPS");
+    const rawV = r.v9;
+    const rawB = customBase != null ? customBase : r.base;
+    const dispV = perSm ? rawV / g.sms : rawV;
+    const dispB = perSm ? rawB / (isGaps ? GAPS_RTX3080_SMS : g.sms) : rawB;
+    const ratio = dispB > 0 ? dispV / dispB : 0;
+    const fairRatio = isGaps ? (rawV / g.sms) / (rawB / GAPS_RTX3080_SMS) : ratio;
+    return {
+      op: r.op, fam: r.fam, unit: r.unit,
+      v: dispV, b: dispB, ratio, fairRatio, isGaps,
+      baseLbl: customBaseLbl || (isGaps ? "GAPS T4" : r.baseSrc.split("/")[0].replace("CGCL-codes", "gECC").replace("firefrogliu", "firef.").replace("caixianzhang", "caix.")),
+      uSuf: perSm ? "/SM" : "",
+    };
+  };
+
+  // Pick key headline stats for 4-card summary ribbon
+  const sm2Sign = evalRow(ops["SM2 Sign"]);
+  const sm2Fix  = evalRow(ops["SM2 Fixed PMul"]);
+  const sm9Pair = evalRow(ops["Pairing"]);
+  const sm9GtF  = evalRow(ops["GT fixed Exp"]);
+  const sm3Mul  = evalRow(ops["SM3 Multi-Block"]);
+  const sm4Best = bestSm4(g.short);
+  const sm4CtrBest = ["SM4-CTR (Bitsliced-32)", "SM4-CTR (0-BC 32KB)"].map(k => ops[k]).reduce((a, b) => b.v9 > a.v9 ? b : a);
+  const sm4Caix = evalRow(sm4Best);
+  const sm4Besticsp = evalRow(sm4CtrBest, g.besticsp, "BESTICSP");
+
+  const ribbonCards = [
+    {
+      accent: "#10b981", fam: "SM2", op: "SM2 Sign",
+      tag: "SM2 vs gECC (TACO'25)",
+      scope: en ? "Same GPU" : "同卡实测",
+      xTxt: `${sm2Sign.ratio.toFixed(1)}×`,
+      sub: `Sign: ${fmtNum(sm2Sign.v, "op/s")}${sm2Sign.uSuf} vs ${fmtNum(sm2Sign.b, "op/s")}${sm2Sign.uSuf}`,
+      meta: `${en ? "Fixed PMul up to" : "固定基点乘最高"} <strong style="color:#6ee7b7">${sm2Fix.ratio.toFixed(1)}×</strong> · Verify ${ops["SM2 Verify"].x.toFixed(2)}×`,
+    },
+    {
+      accent: "#22d3ee", fam: "SM9 Core", op: "Pairing",
+      tag: "SM9 Core vs GAPS T4",
+      scope: perSm ? (en ? "Per-SM Fair" : "单SM公平") : "RTX 3080 (68SM)",
+      xTxt: `${sm9Pair.ratio.toFixed(2)}×${perSm ? "/SM" : ""}`,
+      sub: `Pairing: ${fmtNum(sm9Pair.v, "op/s")}${sm9Pair.uSuf} vs ${fmtNum(sm9Pair.b, "op/s")}${sm9Pair.uSuf}`,
+      meta: `${perSm ? (en ? "Total Pairing" : "整卡 Pairing") + ` <strong>${ops["Pairing"].x.toFixed(2)}×</strong>` : (en ? "Per-SM Fair" : "单 SM 公平") + ` <strong style="color:#67e8f9">${sm9Pair.fairRatio.toFixed(2)}×/SM</strong>`} · GT fixed <strong style="color:#67e8f9">${sm9GtF.ratio.toFixed(1)}×</strong>`,
+    },
+    {
+      accent: "#818cf8", fam: "SM3", op: "SM3 Multi-Block",
+      tag: "SM3 vs firefrogliu",
+      scope: en ? "Same GPU" : "同卡实测",
+      xTxt: `${sm3Mul.ratio.toFixed(2)}×`,
+      sub: `Multi: ${fmtNum(sm3Mul.v, "Gbps")}${sm3Mul.uSuf} vs ${fmtNum(sm3Mul.b, "Gbps")}${sm3Mul.uSuf}`,
+      meta: `64B <strong style="color:#a5b4fc">${ops["SM3 64B"].x.toFixed(2)}×</strong> · Padded 1KB <strong style="color:#a5b4fc">${ops["SM3 Full-Msg Padded (1024B)"].x.toFixed(2)}×</strong>`,
+    },
+    {
+      accent: "#f59e0b", fam: "SM4", op: sm4Best.op,
+      tag: "SM4 vs caix. & BESTICSP",
+      scope: en ? "Dual Same-GPU" : "双同卡基线",
+      xTxt: `${sm4Caix.ratio.toFixed(2)}× / ${sm4Besticsp.ratio.toFixed(1)}×`,
+      sub: `${fmtNum(sm4Caix.v, "Gbps")}${sm4Caix.uSuf} vs ${fmtNum(sm4Caix.b, "Gbps")} / ${fmtNum(sm4Besticsp.b, "Gbps")}`,
+      meta: `${en ? "vs SOTA caixianzhang & BESTICSP" : "对照强基线 caixianzhang & BESTICSP"} (${sm4Best.op.replace("SM4-", "")})`,
+    },
+  ];
+  document.getElementById("baseSummaryRibbon").innerHTML = ribbonCards.map((c, idx) => `
+    <div class="base-stat" data-idx="${idx}" style="--accent:${c.accent}">
+      <div class="base-stat-top"><span>${c.tag}</span><span style="color:${c.accent};font-weight:700">${c.scope}</span></div>
+      <div class="base-stat-x">${c.xTxt}</div>
+      <div class="base-stat-sub">${c.sub}</div>
+      <div class="base-stat-meta">${c.meta}</div>
+    </div>`).join("");
+  document.querySelectorAll("#baseSummaryRibbon .base-stat").forEach(el => {
+    const c = ribbonCards[+el.dataset.idx];
+    el.onclick = () => jumpToOpChart(c.fam, c.op);
+  });
+
+  // 2x2 Detailed Duel Cards
+  const duelRowHtml = (item, barCls, labelOverride = null) => {
+    const mx = Math.max(item.v, item.b) || 1;
+    const wOurs = Math.max(2, (item.v / mx) * 100).toFixed(1);
+    const wRef  = Math.max(1.8, (item.b / mx) * 100).toFixed(1);
+    const spCls = item.ratio >= 15 ? "mega" : (item.ratio < 1 ? "warn" : "");
+    const fairExtra = (item.isGaps && !perSm)
+      ? `<span style="font-size:10.5px;color:#67e8f9;opacity:0.9;">(${item.fairRatio.toFixed(1)}×/SM)</span>`
+      : "";
+    return `
+      <div class="base-duel-row" data-fam="${item.fam}" data-op="${item.op}">
+        <div class="base-duel-top">
+          <span class="base-duel-op">${labelOverride || item.op}</span>
+          <span class="base-duel-badges">
+            ${fairExtra}
+            <span class="spd-pill ${spCls}">${item.ratio.toFixed(2)}×</span>
+          </span>
+        </div>
+        <div class="base-bar-line">
+          <span class="base-bar-lbl ours">v10.0</span>
+          <div class="base-bar-track"><div class="base-bar-fill ${barCls}" style="width:${wOurs}%"></div></div>
+          <span class="base-bar-val">${fmtNum(item.v, item.unit)}${item.uSuf}</span>
+        </div>
+        <div class="base-bar-line">
+          <span class="base-bar-lbl">${item.baseLbl}</span>
+          <div class="base-bar-track"><div class="base-bar-fill ref" style="width:${wRef}%"></div></div>
+          <span class="base-bar-val ref">${fmtNum(item.b, item.unit)}${item.uSuf}</span>
+        </div>
+      </div>`;
+  };
+
+  const sm2Items = ["SM2 Fixed PMul", "SM2 Sign", "SM2 Verify", "SM2 Unknown PMul"].map(k => evalRow(ops[k], null, "gECC"));
+  const sm9Items = ["GT fixed Exp", "G2 fixed PM", "GT Exp (GLS)", "G2 PM (GLS)", "Pairing", "G1 fixed PM", "G1 PM (GLV)"].map(k => evalRow(ops[k], null, "GAPS T4"));
+  const sm3Items = ["SM3 Multi-Block", "SM3 64B", "SM3 Full-Msg Padded (1024B)"].map(k => evalRow(ops[k], null, "firef."));
+  const sm4Items = [
+    { item: evalRow(sm4CtrBest, g.besticsp, "BEST."), lbl: `${sm4CtrBest.op} vs BESTICSP` },
+    { item: evalRow(ops["SM4-CTR (Bitsliced-32)"], null, "caix."), lbl: "SM4-CTR (Bitsliced-32) vs caix." },
+    { item: evalRow(ops["SM4-CTR (0-BC 32KB)"], null, "caix."), lbl: "SM4-CTR (0-BC 32KB) vs caix." },
+    { item: evalRow(ops["SM4-ECB (0-BC 32KB)"], null, "caix."), lbl: "SM4-ECB (0-BC 32KB) vs caix." },
+  ];
+
+  const cardsHtml = `
+    <div class="base-card">
+      <div class="base-card-head">
+        <div>
+          <div class="base-card-title"><span class="badge green">SM2</span> ${en ? "vs CGCL-codes/gECC" : "对照 CGCL-codes/gECC（同卡实测）"}</div>
+          <div class="base-card-src"><a href="https://github.com/CGCL-codes/gECC" target="_blank" rel="noopener">github.com/CGCL-codes/gECC</a> · ACM TACO 2025 · ${en ? "Same GPU & Env" : "同卡同环境实测"}</div>
+        </div>
+        <span class="base-peak-pill">${en ? "Up to" : "最高"} ${Math.max(...sm2Items.map(i => i.ratio)).toFixed(1)}×</span>
+      </div>
+      <div class="base-duel-list">${sm2Items.map(i => duelRowHtml(i, "ours-sm2")).join("")}</div>
+      <div class="base-card-foot">${en
+        ? "Powered by <code>divsteps2</code> constant-time inversion, <code>w=24</code> fixed-base tables, and zero-inv projective verify (with <code>p-n</code> forgery guard) — crushing gECC on both fixed-base and unknown-base ECC."
+        : "凭借 <code>divsteps2</code> 常量时间模逆、<code>w=24</code> 固定基表与零模逆射影验签（含 <code>p-n</code> 伪造拦截），固定基签验领先 27–46×，未知基验签与点乘同样稳定领先 2.7–4.8×。"}</div>
+    </div>
+
+    <div class="base-card">
+      <div class="base-card-head">
+        <div>
+          <div class="base-card-title"><span class="badge amber">SM4</span> ${en ? "vs caixianzhang & BESTICSP" : "对照 caixianzhang & BESTICSP（双同卡基线）"}</div>
+          <div class="base-card-src"><a href="https://github.com/caixianzhang/SM4-GCM" target="_blank" rel="noopener">caixianzhang/SM4-GCM</a> &amp; <a href="https://github.com/BESTICSP/SM4-CTR" target="_blank" rel="noopener">BESTICSP/SM4-CTR</a> · ${en ? "Same GPU" : "同卡实测"}</div>
+        </div>
+        <span class="base-peak-pill">${sm4Caix.ratio.toFixed(2)}× / ${sm4Besticsp.ratio.toFixed(1)}×</span>
+      </div>
+      <div class="base-duel-list">${sm4Items.map(x => duelRowHtml(x.item, "ours-sm4", x.lbl)).join("")}</div>
+      <div class="base-card-foot">${en
+        ? "Dual-engine CUDA design beats <code>BESTICSP</code> by <strong>18.3–27.3×</strong> and outperforms already-optimized shared T-table <code>caixianzhang</code> by up to <strong>1.63×</strong> (99.09% UB on RTX 5060 Ti via BS32; Ada/B200 select 0-BC 32KB)."
+        : "双引擎自适配：相对 <code>BESTICSP</code> 领先 <strong>18.3–27.3×</strong>，相对强基线 <code>caixianzhang</code> 仍领先最高 <strong>1.63×</strong>（Blackwell 选 91-LOP3 BS32 达 99.09% UB；Ada/B200 选 0-BC 32KB 无冲突表）。"}</div>
+    </div>
+
+    <div class="base-card full">
+      <div class="base-card-head">
+        <div>
+          <div class="base-card-title"><span class="badge indigo">SM3</span> ${en ? "vs firefrogliu/sm3_gpu_cpu" : "对照 firefrogliu/sm3_gpu_cpu（同卡实测）"}</div>
+          <div class="base-card-src"><a href="https://github.com/firefrogliu/sm3_gpu_cpu" target="_blank" rel="noopener">github.com/firefrogliu/sm3_gpu_cpu</a> · ${en ? "Same GPU & Env — register-resident rolling expansion + funnel-shift + coalesced 128-bit loads" : "同卡同环境实测 · 全寄存器滚动扩展 + 旋转融合指令 + 128-bit 合并访存"}</div>
+        </div>
+        <span class="base-peak-pill">${en ? "Up to" : "最高"} ${Math.max(...sm3Items.map(i => i.ratio)).toFixed(2)}×</span>
+      </div>
+      <div class="base-duel-list cols-3">${sm3Items.map(i => duelRowHtml(i, "ours-sm3")).join("")}</div>
+    </div>
+
+    <div class="base-card full">
+      <div class="base-card-head">
+        <div>
+          <div class="base-card-title"><span class="badge">SM9 Core</span> ${en ? "vs GAPS Table 4 (All 7 Primitives)" : "对照 GAPS 论文 Table 4（全部 7 项核心原语）"}</div>
+          <div class="base-card-src"><a href="https://doi.org/10.1186/s42400-024-00217-9" target="_blank" rel="noopener">GAPS (Cybersecurity 2024)</a> · RTX 3080 (68 SMs) · ${perSm ? (en ? "Per-SM Normalized" : "已按 SM 数公平折算") : (en ? "Brackets show Per-SM Fair ratio vs RTX 3080 (68 SMs)" : "括号标注相对 RTX 3080 (68 SM) 的单 SM 公平倍率")}</div>
+        </div>
+        <span class="base-peak-pill cyan">${en ? "Up to" : "最高"} ${Math.max(...sm9Items.map(i => i.ratio)).toFixed(1)}×${perSm ? "/SM" : ""}</span>
+      </div>
+      <div class="base-duel-list cols-2">
+        ${sm9Items.map(i => duelRowHtml(i, "ours-sm9")).join("")}
+        <div class="base-scope-note">
+          <strong style="color:#e2e8f0;">${en ? "Scope Discipline · SM9 Schemes (GAPS Table 2)" : "严谨口径隔离 · SM9 Schemes（GAPS Table 2）"}</strong>
+          <span>${en
+            ? "8×32 MAD96 PTX + Coop3 + <code>w26+J12</code> &amp; <code>GT26J</code> deliver <strong>8.8–64× per-SM</strong> gains over GAPS Table 4. All 12 <code>SM9 Schemes</code> rows vs GAPS Table 2 (E2E incl. PCIe &amp; host alloc) are strictly labeled <code>Cross-scope</code> without mixing ratios."
+            : "依托 8×32 MAD96 汇编、Coop3 协作配对及 <code>w26+J12</code> / <code>GT26J</code>，折算单 SM 全面领先 Table 4 达 <strong>8.8–64×/SM</strong>；12 项 <code>SM9 Schemes</code> 因 Table 2 含 PCIe 与主机分配时延，严格标为 <code>跨口径</code> 不混算加速比。"}</span>
+        </div>
+      </div>
+    </div>`;
+
+  const gridEl = document.getElementById("baseCardsGrid");
+  gridEl.innerHTML = cardsHtml;
+  gridEl.querySelectorAll(".base-duel-row").forEach(el => {
+    el.onclick = () => jumpToOpChart(el.dataset.fam, el.dataset.op);
+  });
+
+  // 11-GPU Log-Scale Speedup Spectrum SVG
+  document.getElementById("baseSpecLegend").innerHTML = `
+    <span class="leg-item"><span class="leg-sw" style="background:transparent;border:2px dashed #f59e0b"></span>${en ? "Baseline = 1.0×" : "基线参考线 = 1.0×"}</span>
+    <span class="leg-item"><span class="leg-sw" style="background:#22d3ee;transform:rotate(45deg);width:9px;height:9px"></span>${en ? `Selected: ${g.short}` : `当前选中：${g.short}`}</span>
+    <span class="leg-item"><span class="leg-sw" style="background:var(--ada);border-radius:50%"></span>RTX 40 (sm_89)</span>
+    <span class="leg-item"><span class="leg-sw" style="background:var(--bw);border-radius:50%"></span>RTX 50 (sm_120)</span>
+    <span class="leg-item"><span class="leg-sw" style="background:var(--dc);border-radius:50%"></span>B200 (sm_100)</span>`;
+
+  const ratioForGpuOp = (gpuShort, opName, customMode = null) => {
+    const gpuObj = GPU_MAP[gpuShort];
+    if (customMode === "BESTICSP") {
+      const r = ["SM4-CTR (Bitsliced-32)", "SM4-CTR (0-BC 32KB)"].map(k => GPU_OPS[gpuShort][k]).reduce((a, b) => b.v9 > a.v9 ? b : a);
+      return { r, x: r.v9 / gpuObj.besticsp, baseVal: gpuObj.besticsp, baseName: "BESTICSP/SM4-CTR (same GPU)" };
+    }
+    if (customMode === "SM4_BEST") {
+      const r = bestSm4(gpuShort);
+      return { r, x: r.x, baseVal: r.base, baseName: r.baseSrc };
+    }
+    const r = GPU_OPS[gpuShort][opName];
+    const isGaps = r.baseSrc.includes("GAPS");
+    const x = (perSm && isGaps) ? (r.v9 / gpuObj.sms) / (r.base / GAPS_RTX3080_SMS) : r.x;
+    return { r, x, baseVal: r.base, baseName: r.baseSrc };
+  };
+
+  const specItems = state.baseSpecMode === "core" ? [
+    { fam: "SM9 Core", op: "GT fixed Exp",            lbl: "SM9 GT fixed Exp",      base: "GAPS T4" },
+    { fam: "SM9 Core", op: "G2 fixed PM",             lbl: "SM9 G2 fixed PM",       base: "GAPS T4" },
+    { fam: "SM2",      op: "SM2 Fixed PMul",          lbl: "SM2 Fixed PMul",        base: "gECC" },
+    { fam: "SM2",      op: "SM2 Sign",                lbl: "SM2 Sign",              base: "gECC" },
+    { fam: "SM9 Core", op: "GT Exp (GLS)",            lbl: "SM9 GT Exp (GLS)",      base: "GAPS T4" },
+    { fam: "SM9 Core", op: "Pairing",                 lbl: "SM9 Pairing e(P1,P2)",  base: "GAPS T4" },
+    { fam: "SM4",      op: "SM4-CTR (Bitsliced-32)",  lbl: "SM4-CTR Best",          base: "BESTICSP", mode: "BESTICSP" },
+    { fam: "SM3",      op: "SM3 Multi-Block",         lbl: "SM3 Multi-Block",       base: "firefrogliu" },
+    { fam: "SM2",      op: "SM2 Verify",              lbl: "SM2 Verify",            base: "gECC" },
+    { fam: "SM4",      op: "SM4-CTR (0-BC 32KB)",     lbl: "SM4 Best Engine",       base: "caixianzhang", mode: "SM4_BEST" },
+  ] : [
+    ...["GT fixed Exp","G2 fixed PM","GT Exp (GLS)","G2 PM (GLS)","Pairing","G1 fixed PM","G1 PM (GLV)"].map(op => ({ fam: "SM9 Core", op, lbl: `SM9 ${op}`, base: "GAPS T4" })),
+    ...["SM2 Fixed PMul","SM2 Sign","SM2 Verify","SM2 Unknown PMul"].map(op => ({ fam: "SM2", op, lbl: op, base: "gECC" })),
+    ...["SM3 Multi-Block","SM3 64B","SM3 Full-Msg Padded (1024B)"].map(op => ({ fam: "SM3", op, lbl: op, base: "firefrogliu" })),
+    { fam: "SM4", op: "SM4-CTR (Bitsliced-32)", lbl: "SM4-CTR Best (vs BESTICSP)", base: "BESTICSP", mode: "BESTICSP" },
+    ...["SM4-CTR (0-BC 32KB)","SM4-ECB (0-BC 32KB)","SM4-CTR (Bitsliced-32)","SM4-ECB (Bitsliced-32)"].map(op => ({ fam: "SM4", op, lbl: op, base: "caixianzhang" })),
+  ];
+
+  const allSpecPoints = specItems.map(item => {
+    const pts = DATA.gpus.map(gpu => {
+      const res = ratioForGpuOp(gpu.short, item.op, item.mode || null);
+      return { gpu, ...res };
+    });
+    const xs = pts.map(p => p.x);
+    const cur = pts.find(p => p.gpu.short === g.short);
+    return { ...item, pts, minX: Math.min(...xs), maxX: Math.max(...xs), cur };
+  });
+
+  const SW = 1220, rowH = 34, padL = 290, padR = 195, padT = 26, padB = 26;
+  const SH = padT + allSpecPoints.length * rowH + padB;
+  const plotW = SW - padL - padR;
+  const minDomain = state.baseSpecMode === "core" ? 0.85 : 0.28;
+  const maxDomain = Math.max(160, Math.max(...allSpecPoints.map(d => d.maxX)) * 1.18);
+  const lx = v => padL + (Math.log10(Math.max(minDomain, v)) - Math.log10(minDomain)) / (Math.log10(maxDomain) - Math.log10(minDomain)) * plotW;
+
+  const ticks = state.baseSpecMode === "core" ? [1, 2, 5, 10, 25, 50, 150] : [0.5, 1, 2, 5, 10, 25, 50, 150];
+  let svg = `<svg viewBox="0 0 ${SW} ${SH}" style="width:100%;height:auto;display:block;font-family:var(--mono);">
+    <defs>
+      <linearGradient id="specBand" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#10b981" stop-opacity="0.30"/>
+        <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.62"/>
+      </linearGradient>
+    </defs>`;
+
+  ticks.forEach(tk => {
+    if (tk > maxDomain) return;
+    const gx = lx(tk);
+    const isBase = tk === 1;
+    svg += `<line x1="${gx.toFixed(1)}" y1="${padT - 8}" x2="${gx.toFixed(1)}" y2="${SH - padB}" stroke="${isBase ? "#f59e0b" : "#1e2d4d"}" stroke-width="${isBase ? 1.8 : 1}" stroke-dasharray="${isBase ? "5 3" : "3 3"}"/>`;
+    svg += `<text x="${gx.toFixed(1)}" y="${padT - 12}" fill="${isBase ? "#fbbf24" : "#64748b"}" font-size="${isBase ? 10.5 : 10}" font-weight="${isBase ? 800 : 600}" text-anchor="middle">${isBase ? "Baseline 1×" : tk + "×"}</text>`;
+    svg += `<text x="${gx.toFixed(1)}" y="${SH - 7}" fill="${isBase ? "#fbbf24" : "#64748b"}" font-size="10" text-anchor="middle">${tk}×</text>`;
+  });
+
+  const base1x = lx(1);
+  allSpecPoints.forEach((d, idx) => {
+    const y = padT + idx * rowH + rowH / 2;
+    const xMin = lx(d.minX), xMax = lx(d.maxX), xCur = lx(d.cur.x);
+    const famCol = d.fam === "SM2" ? "#34d399" : (d.fam === "SM3" ? "#a5b4fc" : (d.fam === "SM4" ? "#fbbf24" : "#22d3ee"));
+    svg += `<g class="spec-row" data-idx="${idx}" style="cursor:pointer;">`;
+    svg += `<rect x="0" y="${(y - rowH/2 + 2).toFixed(1)}" width="${SW}" height="${rowH - 4}" rx="6" fill="${idx % 2 === 0 ? "rgba(15,24,44,0.45)" : "transparent"}"/>`;
+    svg += `<text x="10" y="${(y + 4).toFixed(1)}" fill="${famCol}" font-size="10" font-weight="800">${d.fam.replace(" Core","")}</text>`;
+    svg += `<text x="58" y="${(y + 4).toFixed(1)}" fill="#e2e8f0" font-size="11.2" font-weight="700">${d.lbl}</text>`;
+    svg += `<text x="${padL - 10}" y="${(y + 4).toFixed(1)}" fill="#64748b" font-size="9.8" text-anchor="end">vs ${d.base}</text>`;
+    // Connector from 1x baseline to max
+    if (d.maxX > 1) {
+      svg += `<line x1="${base1x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${xMin.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.22)" stroke-width="1.5"/>`;
+    }
+    // 11-GPU range capsule
+    svg += `<rect x="${xMin.toFixed(1)}" y="${(y - 5).toFixed(1)}" width="${Math.max(4, xMax - xMin).toFixed(1)}" height="10" rx="5" fill="url(#specBand)" stroke="rgba(34,211,238,0.45)" stroke-width="0.9"/>`;
+    // All 11 GPU dots
+    d.pts.forEach(p => {
+      if (p.gpu.short === g.short) return;
+      svg += `<circle cx="${lx(p.x).toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${archColor(p.gpu.sm)}" opacity="0.78" stroke="#050914" stroke-width="0.9"/>`;
+    });
+    // Selected GPU diamond
+    svg += `<polygon points="${xCur.toFixed(1)},${(y - 7.5).toFixed(1)} ${(xCur + 7.5).toFixed(1)},${y.toFixed(1)} ${xCur.toFixed(1)},${(y + 7.5).toFixed(1)} ${(xCur - 7.5).toFixed(1)},${y.toFixed(1)}" fill="#22d3ee" stroke="#fff" stroke-width="1.4"/>`;
+    // Right labels: selected GPU speedup + 11-GPU min..max range
+    const curColor = d.cur.x < 1 ? "#fbbf24" : (d.cur.x >= 15 ? "#67e8f9" : "#34d399");
+    svg += `<text x="${SW - padR + 12}" y="${(y + 4).toFixed(1)}" fill="${curColor}" font-size="11.8" font-weight="800">${d.cur.x.toFixed(2)}×${(perSm && d.fam === "SM9 Core") ? "/SM" : ""}</text>`;
+    svg += `<text x="${SW - 10}" y="${(y + 4).toFixed(1)}" fill="#94a3b8" font-size="10.2" text-anchor="end">[${d.minX.toFixed(1)}× – ${d.maxX.toFixed(1)}×]</text>`;
+    svg += `</g>`;
+  });
+  svg += `</svg>`;
+
+  const specBox = document.getElementById("baseSpectrumBox");
+  specBox.innerHTML = svg;
+  specBox.querySelectorAll(".spec-row").forEach(el => {
+    const d = allSpecPoints[+el.dataset.idx];
+    const p = d.cur;
+    el.addEventListener("mousemove", ev => showTip(ev, `
+      <div class="tt-title">${d.lbl} · ${g.short} (${g.ver})</div>
+      <div>${en ? "Baseline" : "对照基线"}: <b>${p.baseName}</b></div>
+      <div>guomi-gpu: <span class="tt-mono">${fmtFull(p.r.v9, p.r.unit)}</span> vs <span class="tt-mono">${fmtFull(p.baseVal, p.r.unit)}</span></div>
+      <div>${en ? "Selected GPU Ratio" : "当前卡加速比"}: <b style="color:#34d399">${p.x.toFixed(2)}×${(perSm && d.fam === "SM9 Core") ? "/SM" : ""}</b></div>
+      <div>${en ? "11-GPU Fleet Range" : "11 卡加速比区间"}: <span class="tt-mono">${d.minX.toFixed(2)}× – ${d.maxX.toFixed(2)}×</span></div>
+    `));
+    el.addEventListener("mouseleave", hideTip);
+    el.onclick = () => jumpToOpChart(d.fam, p.r.op);
   });
 }
 
@@ -1934,29 +2433,31 @@ function downloadCsv(rows, filename) {
   URL.revokeObjectURL(url);
 }
 
-// Ambient Cryptographic Lattice Canvas (ultra-lightweight)
+// Ambient Cryptographic Lattice Canvas (calm 30fps, pauses during scroll for zero contention)
+let isPageScrolling = false, scrollPauseTimer = 0;
 function initLatticeCanvas() {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const cvs = document.getElementById("bgCanvas");
   const ctx = cvs.getContext("2d");
-  let W = 0, H = 0, nodes = [], mx = -999, my = -999, raf = 0;
+  let W = 0, H = 0, nodes = [], mx = -999, my = -999, lastDraw = 0;
   function resize() {
     W = cvs.width = window.innerWidth;
     H = cvs.height = window.innerHeight;
-    const cnt = Math.min(46, Math.max(20, Math.floor((W * H) / 38000)));
+    const cnt = Math.min(38, Math.max(18, Math.floor((W * H) / 46000)));
     nodes = Array.from({ length: cnt }, () => ({
       x: Math.random() * W, y: Math.random() * H,
-      vx: (Math.random() - 0.5) * 0.28, vy: (Math.random() - 0.5) * 0.28,
-      r: 1.2 + Math.random() * 1.4,
+      vx: (Math.random() - 0.5) * 0.24, vy: (Math.random() - 0.5) * 0.24,
+      r: 1.2 + Math.random() * 1.3,
       col: Math.random() > 0.5 ? "rgba(34,211,238," : "rgba(16,185,129,"
     }));
   }
   resize();
   window.addEventListener("resize", resize);
-  window.addEventListener("mousemove", ev => { mx = ev.clientX; my = ev.clientY; });
+  window.addEventListener("mousemove", ev => { mx = ev.clientX; my = ev.clientY; }, { passive: true });
   window.addEventListener("mouseleave", () => { mx = -999; my = -999; });
-  function draw() {
-    if (!document.hidden) {
+  function draw(now) {
+    if (!document.hidden && !isPageScrolling && now - lastDraw >= 33) {
+      lastDraw = now;
       ctx.clearRect(0, 0, W, H);
       for (let i = 0; i < nodes.length; i++) {
         const a = nodes[i];
@@ -1966,8 +2467,8 @@ function initLatticeCanvas() {
         for (let j = i + 1; j < nodes.length; j++) {
           const b = nodes[j];
           const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
-          if (d2 < 24000) {
-            const alpha = (1 - d2 / 24000) * 0.14;
+          if (d2 < 22000) {
+            const alpha = (1 - d2 / 22000) * 0.13;
             ctx.strokeStyle = `rgba(34,211,238,${alpha.toFixed(3)})`;
             ctx.lineWidth = 0.8;
             ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
@@ -1975,23 +2476,23 @@ function initLatticeCanvas() {
         }
         if (mx > 0) {
           const dx = a.x - mx, dy = a.y - my, d2 = dx * dx + dy * dy;
-          if (d2 < 28000) {
-            const alpha = (1 - d2 / 28000) * 0.26;
+          if (d2 < 26000) {
+            const alpha = (1 - d2 / 26000) * 0.24;
             ctx.strokeStyle = `rgba(16,185,129,${alpha.toFixed(3)})`;
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(mx, my); ctx.stroke();
           }
         }
-        ctx.fillStyle = a.col + "0.55)";
+        ctx.fillStyle = a.col + "0.52)";
         ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2); ctx.fill();
       }
     }
-    raf = requestAnimationFrame(draw);
+    requestAnimationFrame(draw);
   }
-  raf = requestAnimationFrame(draw);
+  requestAnimationFrame(draw);
 }
 
-// Scroll Reveal, UB Trigger, Progress Bar & Nav Spy
+// Scroll Reveal, UB Trigger, GPU-Composited Progress Bar & rAF-Throttled Nav Spy
 function initScrollEffects() {
   function revealEl(el) {
     if (!el.classList.contains("in")) el.classList.add("in");
@@ -2017,22 +2518,40 @@ function initScrollEffects() {
   const btnTop = document.getElementById("btnTop");
   const spyLinks = [...document.querySelectorAll(".nav-link[data-spy]")];
   const spyEls = spyLinks.map(a => document.getElementById(a.dataset.spy));
-  function onScroll() {
+  let lastActiveId = null;
+  let scrollTicking = false;
+
+  function updateOnScroll() {
+    scrollTicking = false;
     const vh = window.innerHeight;
-    revealEls.forEach(el => {
-      if (el.getBoundingClientRect().top < vh + 140) revealEl(el);
-    });
-    const h = document.documentElement.scrollHeight - vh;
-    bar.style.width = h > 0 ? Math.min(100, (window.scrollY / h) * 100) + "%" : "0%";
-    btnTop.classList.toggle("show", window.scrollY > 420);
-    let activeId = spyLinks[0]?.dataset.spy;
-    for (let i = 0; i < spyEls.length; i++) {
-      if (spyEls[i] && spyEls[i].getBoundingClientRect().top <= 130) activeId = spyLinks[i].dataset.spy;
+    for (let i = 0; i < revealEls.length; i++) {
+      const el = revealEls[i];
+      if (!el.classList.contains("in") && el.getBoundingClientRect().top < vh + 140) revealEl(el);
     }
-    spyLinks.forEach(a => a.classList.toggle("active", a.dataset.spy === activeId));
+    const h = document.documentElement.scrollHeight - vh;
+    const frac = h > 0 ? Math.min(1, Math.max(0, window.scrollY / h)) : 0;
+    bar.style.transform = `scaleX(${frac.toFixed(4)})`;
+    btnTop.classList.toggle("show", window.scrollY > 420);
+    let activeId = spyLinks[0]?.dataset.spy || null;
+    for (let i = 0; i < spyEls.length; i++) {
+      if (spyEls[i] && spyEls[i].getBoundingClientRect().top <= 135) activeId = spyLinks[i].dataset.spy;
+    }
+    if (activeId !== lastActiveId) {
+      lastActiveId = activeId;
+      spyLinks.forEach(a => a.classList.toggle("active", a.dataset.spy === activeId));
+    }
   }
-  window.addEventListener("scroll", onScroll, { passive: true });
-  onScroll();
+
+  window.addEventListener("scroll", () => {
+    isPageScrolling = true;
+    clearTimeout(scrollPauseTimer);
+    scrollPauseTimer = setTimeout(() => { isPageScrolling = false; }, 120);
+    if (!scrollTicking) {
+      scrollTicking = true;
+      requestAnimationFrame(updateOnScroll);
+    }
+  }, { passive: true });
+  updateOnScroll();
   btnTop.onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -2040,6 +2559,7 @@ function initScrollEffects() {
 function renderAll() {
   applyStaticText();
   renderKPIs();
+  renderBaselineFocus();
   renderAlgoExplorer();
   renderGpuCards();
   renderComparator();
@@ -2056,10 +2576,21 @@ const gpuOptsHtml = DATA.gpus.map(g =>
   `<option value="${g.short}">${g.short} (${g.sm} · ${g.sms}SM${g.isVast ? " · Vast" : ""})</option>`
 ).join("");
 document.getElementById("tblGpuFilter").innerHTML += gpuOptsHtml;
+document.getElementById("baseGpuSelect").innerHTML = gpuOptsHtml;
+document.getElementById("baseGpuSelect").value = state.baseGpu;
 document.getElementById("pkSelectA").innerHTML = gpuOptsHtml;
 document.getElementById("pkSelectB").innerHTML = gpuOptsHtml;
 document.getElementById("pkSelectA").value = state.pkA;
 document.getElementById("pkSelectB").value = state.pkB;
+
+// Baseline Showdown Bindings
+document.querySelectorAll("#baseGpuPresets .pill").forEach(btn => {
+  btn.onclick = () => { state.baseGpu = btn.dataset.baseGpu; renderBaselineFocus(); };
+});
+document.getElementById("baseGpuSelect").onchange = e => { state.baseGpu = e.target.value; renderBaselineFocus(); };
+document.getElementById("btnBasePerSm").onclick = () => { state.basePerSm = !state.basePerSm; renderBaselineFocus(); };
+document.getElementById("btnSpecCore").onclick = () => { state.baseSpecMode = "core"; renderBaselineFocus(); };
+document.getElementById("btnSpecAll").onclick = () => { state.baseSpecMode = "all"; renderBaselineFocus(); };
 
 // Event Bindings
 document.querySelectorAll(".lang-btn").forEach(btn => {
