@@ -109,7 +109,7 @@ cmake --build build --target test_gmssl_interop -j$(nproc)
 
 ## 3. 11-GPU 全域对比与交互看板（全量 v10.0）
 
-- **完整数据与可视化**：[330 行明细 CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [静态交互对比看板 (`docs/index.html`)](docs/index.html) · [演示视频 (`1080p`)](docs/guomi_gpu_v9_intro.mp4)
+- **完整数据与可视化**：[330 行明细 CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [静态交互对比看板 (`docs/index.html`)](docs/index.html)
 - **口径标注**：全部 11 款 GPU（**7 款自有裸机 + 4 款 Vast.ai 云端参考**）均已完成 **`v10.0`** 统一实测，覆盖全部 30 项算子（330/330 行均通过 35/35 合规测试与批输出校验，0 缺失项）；标注 `Vast.ai` 的 4 卡受租赁宿主机功耗墙/散热/虚拟化影响，**仅作同实例相对基线倍率参考**。
 
 | GPU 型号 | 版本 | 测试环境 | 架构 / SMs / VRAM | SM3 Multi (同卡) | SM4 最强 (同卡) | SM2 Sign (同卡) | SM2 Verify (同卡) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |

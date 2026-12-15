@@ -109,7 +109,7 @@ Results are reported strictly across three measurement tiers:
 
 ## 3. 11-GPU Cross-Architecture Matrix & Interactive Dashboard (Full v10.0)
 
-- **Full Dataset & Visualization**: [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Interactive Dashboard (`docs/index.html`)](docs/index.html) · [Demo Video (`1080p`)](docs/guomi_gpu_v9_intro.mp4)
+- **Full Dataset & Visualization**: [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Interactive Dashboard (`docs/index.html`)](docs/index.html)
 - **Environment Note**: All 11 GPUs (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) have been uniformly benchmarked on **`v10.0`** across all 30 operators (`330/330` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 4 `Vast.ai` entries are subject to host power caps, thermals, or container scheduling and serve **strictly as same-instance relative speedup references**.
 
 | GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
