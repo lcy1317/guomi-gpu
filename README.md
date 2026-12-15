@@ -9,7 +9,7 @@
 - **当前版本**：`v10.0` · **开源协议**：[MIT License](LICENSE) · **支持架构**：`sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120`
 - **合规与验证**：`35/35` 独立 GM/T 标准向量与安全边界测试 PASS（含 Wuille-Maxwell `divsteps2`、SM2 零模逆伪造防护与严格 DER、SM9 精确 Frobenius $G_2$ 子群校验与吸收零 `ZZZ==0` 精确 XYZZ、SM4 无锁 `CTR128`/`CTR32`）；内置 `20/20` GmSSL 3.x 跨库双向互操作套件与全量批输出校验
 - **核心性能（RTX 5060 Ti, 10 轮静置）**：严格理论上限达成度 **`96.91%` UB**（24 项去重）/ **`96.99%` UB**（25 项兼容）；Tier-3 主机端到端（0 MB 常驻表）SM2 签名 **`6.76M op/s`**、验签 **`4.32M op/s`**，SM3 完整填充消息 Tier-2 达 **`1,045.04 Gbps`**
-- **全域实测矩阵**：全部 **11 款 GPU**（**7 款自有裸机 + 4 款 Vast.ai 云端参考**）均已统一升级至 **`v10.0`** 完成 `330/330` 全算子实测与 `35/35` 合规校验
+- **全域实测矩阵**：全部 **11 款 GPU**（**7 款自有裸机 + 4 款 Vast.ai 云端参考**）均已统一升级至 **`v10.0`** 完成 `330/330` 全算子实测与 `35/35` 合规校验 · **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)**
 
 ---
 
@@ -109,7 +109,7 @@ cmake --build build --target test_gmssl_interop -j$(nproc)
 
 ## 3. 11-GPU 全域对比与交互看板（全量 v10.0）
 
-- **完整数据与可视化**：[330 行明细 CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [静态交互对比看板 (`docs/index.html`)](docs/index.html)
+- **完整数据与可视化**：**[在线交互对比看板 (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [330 行明细 CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [本地离线页面 (`docs/index.html`)](docs/index.html)
 - **口径标注**：全部 11 款 GPU（**7 款自有裸机 + 4 款 Vast.ai 云端参考**）均已完成 **`v10.0`** 统一实测，覆盖全部 30 项算子（330/330 行均通过 35/35 合规测试与批输出校验，0 缺失项）；标注 `Vast.ai` 的 4 卡受租赁宿主机功耗墙/散热/虚拟化影响，**仅作同实例相对基线倍率参考**。
 
 | GPU 型号 | 版本 | 测试环境 | 架构 / SMs / VRAM | SM3 Multi (同卡) | SM4 最强 (同卡) | SM2 Sign (同卡) | SM2 Verify (同卡) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
@@ -126,7 +126,7 @@ cmake --build build --target test_gmssl_interop -j$(nproc)
 | **RTX 5090** | `v10.0` | Vast.ai (600W) | `sm_120` · 170 · 32GB | **12,214.8 Gbps** (12.88×) | **6,075.1 Gbps** (1.41×) | **958.4M** (35.0×) | **44.68M** (4.75×) | **5.32M** (33.44×) | **5.08M** / `4.92M` |
 | **B200** | `v10.0` | Vast.ai (910W) | `sm_100` · 148 · 178GB | **6,859.5 Gbps** (2.23×) | **2,896.5 Gbps** (1.13×) | **629.2M** (24.7×) | **20.57M** (2.77×) | **2.50M** (15.74×) | **2.40M** / `2.35M` |
 
-![guomi-gpu 11-GPU 全域对比看板预览](docs/preview_dashboard.png)
+[![guomi-gpu 11-GPU 全域对比看板预览](docs/preview_dashboard.png)](https://lcy1317.github.io/guomi-gpu/)
 
 ---
 

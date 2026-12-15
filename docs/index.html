@@ -4,6 +4,10 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>guomi-gpu v10.0 — 11-GPU 全域国密 CUDA 性能对比看板</title>
+<meta name="description" content="guomi-gpu v10.0: 面向 SM2/SM3/SM4/SM9 的高性能 CUDA 加速框架，11 款 GPU（7 自有裸机 + 4 Vast.ai）330 行全量实测交互看板，RTX 5060 Ti 达 96.91% 严格理论上限。" />
+<meta property="og:title" content="guomi-gpu v10.0 — 11-GPU 全域国密 CUDA 性能对比看板" />
+<meta property="og:description" content="SM2 / SM3 / SM4 / SM9 原生 CUDA 加速 · 11 GPU × 30 算子全量实测 · 96.91% 严格理论上限 · 35/35 GM/T 合规" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230d1322'/><text x='32' y='44' text-anchor='middle' font-size='34' font-family='monospace' font-weight='800' fill='%2322d3ee'>G</text></svg>" />
 <style>
 :root {
   --bg: #070b14;
@@ -41,7 +45,39 @@ body {
 }
 a { color: var(--cyan); text-decoration: none; }
 a:hover { text-decoration: underline; }
-.wrap { max-width: 1440px; margin: 0 auto; padding: 24px 20px 64px; }
+.wrap { max-width: 1440px; margin: 0 auto; padding: 16px 20px 64px; }
+
+/* Top Portal Nav */
+.top-nav {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 14px; padding: 10px 16px;
+  background: rgba(13,19,34,0.88); backdrop-filter: blur(10px);
+  border: 1px solid var(--border); border-radius: 14px;
+  position: sticky; top: 10px; z-index: 50;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+}
+.top-nav-left, .top-nav-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.nav-home {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 700; color: var(--text);
+  padding: 5px 11px; border-radius: 8px;
+  background: rgba(34,211,238,0.10); border: 1px solid rgba(34,211,238,0.35);
+  transition: all .15s;
+}
+.nav-home:hover { background: rgba(34,211,238,0.18); text-decoration: none; transform: translateY(-1px); }
+.nav-crumb { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.nav-link {
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  padding: 5px 9px; border-radius: 7px; transition: all .15s;
+}
+.nav-link:hover { color: var(--cyan); background: rgba(34,211,238,0.08); text-decoration: none; }
+.nav-gh {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; color: #fff;
+  padding: 5px 12px; border-radius: 8px;
+  background: #1b2742; border: 1px solid var(--border-hi); transition: all .15s;
+}
+.nav-gh:hover { border-color: var(--cyan); background: var(--card-hover); text-decoration: none; }
 
 /* Header / Hero */
 .hero {
@@ -92,7 +128,9 @@ h1 span { background: linear-gradient(90deg, #22d3ee, #10b981); -webkit-backgrou
 .kpi {
   background: rgba(7,11,20,0.65); border: 1px solid var(--border);
   border-radius: 14px; padding: 15px 18px;
+  cursor: pointer; transition: all .16s;
 }
+.kpi:hover { border-color: var(--cyan); background: rgba(17,26,46,0.85); transform: translateY(-2px); box-shadow: 0 8px 22px rgba(34,211,238,0.12); }
 .kpi-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 .kpi-val { font-family: var(--mono); font-size: 25px; font-weight: 800; margin: 4px 0 2px; color: #fff; }
 .kpi-sub { font-size: 11.5px; color: var(--emerald); font-family: var(--mono); }
@@ -232,16 +270,29 @@ table.hm td.hm-cell:hover { filter: brightness(1.25); outline: 1px solid #fff; }
 
 /* Full Matrix Table */
 .tbl-wrap { overflow-x: auto; max-height: 640px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; }
-table.data { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 11.5px; }
 table.data th {
   position: sticky; top: 0; background: #0c1426; color: var(--muted);
-  text-align: left; padding: 9px 9px; border-bottom: 1px solid var(--border-hi);
+  text-align: left; padding: 8px 7px; border-bottom: 1px solid var(--border-hi);
   cursor: pointer; user-select: none; white-space: nowrap; font-weight: 600;
 }
 table.data th:hover { color: var(--cyan); }
-table.data td { padding: 7px 9px; border-bottom: 1px solid rgba(30,45,77,0.55); white-space: nowrap; }
+table.data td { padding: 6.5px 7px; border-bottom: 1px solid rgba(30,45,77,0.55); white-space: nowrap; }
 table.data tr.vast-row td { background: rgba(245,158,11,0.025); }
 table.data tr:hover td { background: rgba(34,211,238,0.07); }
+
+/* RTX 5060 Ti UB & Tier-3 E2E Section */
+.v10-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 18px; margin-bottom: 20px; }
+@media (max-width: 1080px) { .v10-grid { grid-template-columns: 1fr; } }
+.ub-row { display: grid; grid-template-columns: 168px 1fr 60px 104px; align-items: center; gap: 10px; font-family: var(--mono); font-size: 11.5px; padding: 5.5px 0; border-bottom: 1px solid rgba(30,45,77,0.45); white-space: nowrap; }
+.ub-bar-bg { height: 8px; background: rgba(30,45,77,0.85); border-radius: 999px; overflow: hidden; }
+.ub-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0891b2, #10b981); }
+.ub-bar-fill.over { background: linear-gradient(90deg, #22d3ee, #818cf8); }
+table.e2e { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 11.5px; }
+table.e2e th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border-hi); }
+table.e2e td { padding: 6px 8px; border-bottom: 1px solid rgba(30,45,77,0.45); }
+.cold-strip { margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: rgba(7,11,20,0.65); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted); line-height: 1.65; }
+.cold-strip strong { color: var(--cyan); }
 .num { font-family: var(--mono); text-align: right !important; }
 .spd-pill {
   display: inline-block; padding: 2px 7px; border-radius: 6px; font-family: var(--mono); font-weight: 700; font-size: 11.5px;
@@ -271,6 +322,22 @@ footer {
 </head>
 <body>
 <div class="wrap">
+  <!-- TOP PORTAL NAV -->
+  <nav class="top-nav">
+    <div class="top-nav-left">
+      <a class="nav-home" href="https://lcy1317.github.io/">← 返回主页</a>
+      <span class="nav-crumb">lcy1317.github.io / <strong style="color:var(--cyan)">guomi-gpu</strong> · v10.0</span>
+    </div>
+    <div class="top-nav-right">
+      <a class="nav-link" href="#sec-fleet">11-GPU 总览</a>
+      <a class="nav-link" href="#sec-charts">图表对比</a>
+      <a class="nav-link" href="#sec-heatmap">热力矩阵</a>
+      <a class="nav-link" href="#sec-table">330 行明细</a>
+      <a class="nav-link" href="#sec-v10-detail">UB &amp; Tier-3</a>
+      <a class="nav-gh" href="https://github.com/lcy1317/guomi-gpu" target="_blank" rel="noopener">⭐ GitHub 仓库</a>
+    </div>
+  </nav>
+
   <!-- HERO -->
   <section class="hero">
     <div class="hero-top">
@@ -290,7 +357,8 @@ footer {
       </div>
       <div class="hero-actions">
         <button class="btn primary" id="btnExportAll">⬇ 导出完整 CSV (330 行)</button>
-        <a class="btn" href="../benchmarks/results/guomi_v9_gpu_matrix.csv" target="_blank">📄 原始 CSV 文件</a>
+        <a class="btn" id="rawCsvLink" href="../benchmarks/results/guomi_v9_gpu_matrix.csv" target="_blank">📄 原始 CSV 文件</a>
+        <a class="btn" href="https://github.com/lcy1317/guomi-gpu" target="_blank" rel="noopener">💻 GitHub 源码</a>
       </div>
     </div>
     <div class="kpi-grid" id="kpiGrid"></div>
@@ -305,13 +373,13 @@ footer {
       </div>
       <div class="vn-sub">
         • <strong>全量 v10.0 统一复测</strong>：全部 11 款 GPU 均已统一更新为 <span class="ver-tag v93">v10.0</span> 实测（每卡完整覆盖全部 30 项算子，330/330 行均通过 35/35 合规测试与批输出校验，0 缺失项）。<br>• <strong>非学术与开源署名声明</strong>：本项目非学术工作，供有 SM 计算优化需求的人使用；基于 MIT 开源，不得声称自研，使用/修改/再分发必须明确标注来源（<code>guomi-gpu</code> / <code>lcy1317</code>）。
-        <br>• <strong>跨口径隔离</strong>：GAPS 论文 Table 2 完整协议含主机分配与 PCIe 时延，与本看板 Tier-2 显存内吞吐口径不同，所有 <code>SM9 Schemes</code> 行均标注为 <code>跨口径</code>，不混算、不排序跨口径加速倍率；单 SM 归一化下 GAPS 基线严格按原论文 RTX 3080 的 <code>68 SMs</code> 计算。
+        <br>• <strong>跨口径隔离</strong>：GAPS 论文（<em>Cybersecurity</em> 2024）<strong>Table 4</strong> 为底层椭圆曲线与双线性配对原语（Pairing <code>158,991.15 op/s</code>），<strong>Table 2</strong> 为含主机分配与 PCIe 时延的完整协议端到端请求，与本看板 Tier-2 显存内吞吐口径不同；所有 <code>SM9 Schemes</code> 行均标注为 <code>跨口径</code>，不混算、不排序跨口径加速倍率；单 SM 归一化下 GAPS 基线严格按原论文 RTX 3080 的 <code>68 SMs</code> 计算。
       </div>
     </div>
   </div>
 
   <!-- GPU FLEET CARDS -->
-  <div class="sec-head">
+  <div class="sec-head" id="sec-fleet">
     <div>
       <div class="sec-title"><span class="dot"></span>11 款实测 GPU 硬件与核心峰值总览</div>
       <div class="sec-desc">点击任意 GPU 卡片可高亮筛选；卡片显式标注「自有实测 / Vast.ai 参考」与「v10.0」版本。</div>
@@ -334,7 +402,7 @@ footer {
   <div class="gpu-grid" id="gpuGrid"></div>
 
   <!-- INTERACTIVE CHARTS -->
-  <div class="sec-head">
+  <div class="sec-head" id="sec-charts">
     <div>
       <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 12px var(--emerald)"></span>交互式跨域性能与同卡基线对比优化</div>
       <div class="sec-desc">支持全部 30 项国密算子切换（含 3 项 SM9 Full-from-ID 协议行）；单 SM 归一化下 GAPS 基线按 RTX 3080 (68 SMs) 准确折算。</div>
@@ -384,7 +452,7 @@ footer {
   </div>
 
   <!-- HEATMAP MATRIX -->
-  <div class="sec-head">
+  <div class="sec-head" id="sec-heatmap">
     <div>
       <div class="sec-title"><span class="dot" style="background:var(--amber);box-shadow:0 0 12px var(--amber)"></span>全域 11 GPU × 30 算子 同口径加速比与吞吐热力矩阵</div>
       <div class="sec-desc">跨口径 SM9 协议行在「加速比」视图下显式标为 <code>跨口径</code>（切换至「实测吞吐」可查看全部精确值）；全部 330 行均已实测验证（0 缺失项）。</div>
@@ -399,7 +467,7 @@ footer {
   </div>
 
   <!-- FULL SEARCHABLE TABLE -->
-  <div class="sec-head">
+  <div class="sec-head" id="sec-table">
     <div>
       <div class="sec-title"><span class="dot" style="background:var(--indigo);box-shadow:0 0 12px var(--indigo)"></span>完整实测数据明细表 (可检索 · 可排序 · 完整 27 列 CSV 导出)</div>
       <div class="sec-desc" id="tableCountDesc">显示全部 330 条记录</div>
@@ -445,6 +513,36 @@ footer {
         </thead>
         <tbody id="tableBody"></tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- RTX 5060 Ti v10.0 UB & TIER-3 E2E SUMMARY -->
+  <div class="sec-head" id="sec-v10-detail">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:var(--cyan);box-shadow:0 0 12px var(--cyan)"></span>RTX 5060 Ti (<code>sm_120</code>, v10.0) 理论上限达成度与 Tier-3 主机端到端实测</div>
+      <div class="sec-desc">10 轮静置均值：24 项去重严格 UB 达 <strong>96.91%</strong>（25 项兼容 <strong>96.99%</strong>）；Tier-3 公开 C++ API 含 OS CSPRNG、H2D/D2H、同步与编解码，0 MB 常驻预计算表。</div>
+    </div>
+  </div>
+  <div class="v10-grid">
+    <div class="panel" style="margin-bottom:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:14.5px;">严格理论上限 (<code>% of UB</code>) 核心分布</strong>
+        <span class="badge indigo">96.91% Dedup / 96.99% 25-Op</span>
+      </div>
+      <div id="ubBarsBox"></div>
+    </div>
+    <div class="panel" style="margin-bottom:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:14.5px;">Tier-3 主机到主机端到端（0 MB 常驻表）</strong>
+        <span class="badge green">bench_e2e · 10-Run Mean</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="e2e" id="e2eTable"></table>
+      </div>
+      <div class="cold-strip">
+        <strong>全新进程真冷启动 (<code>--cold</code>, 含 CUDA 上下文初始化, 均 PASS)</strong>：
+        <code>sm3</code> 85.68 ms · <code>sm4_ctr</code> 86.34 ms · <code>sm4_ecb</code> 86.07 ms · <code>sm2_keygen</code> 91.30 ms · <code>sm9_ibs_keygen</code> 116.14 ms · <code>sm9_ibe_keygen</code> 116.21 ms · <code>sm9_ka_keygen</code> 128.95 ms
+      </div>
     </div>
   </div>
 
@@ -524,17 +622,26 @@ function renderKPIs() {
   const pIbsV = peakOf(r => r.op === "SM9-IBS Verify (cached P_ver)");
   const tagOf = (r) => r.isVast ? `<span class="src-tag vast">Vast 参考</span>` : `<span class="src-tag dedicated">自有实测</span>`;
   const kpis = [];
-  if (pSm3)  kpis.push({ label: "峰值 SM3 哈希吞吐", tag: tagOf(pSm3), val: (pSm3.v9 / 1000).toFixed(2) + " Tbps", sub: `${pSm3.gpu} (${pSm3.ver}) · ${pSm3.x.toFixed(1)}× vs 同卡 firefrogliu` });
-  if (pSm4)  kpis.push({ label: "峰值 SM4 分组加密", tag: tagOf(pSm4), val: (pSm4.v9 / 1000).toFixed(2) + " Tbps", sub: `${pSm4.gpu} (${pSm4.ver}) · ${pSm4.x.toFixed(2)}× vs 同卡 caixianzhang` });
-  if (pSm2)  kpis.push({ label: "峰值 SM2 签名吞吐", tag: tagOf(pSm2), val: (pSm2.v9 / 1e6).toFixed(1) + "M op/s", sub: `${pSm2.gpu} (${pSm2.ver}) · ${pSm2.x.toFixed(1)}× vs 同卡 gECC` });
-  if (pPair) kpis.push({ label: "峰值 SM9 最优对运算", tag: tagOf(pPair), val: (pPair.v9 / 1e6).toFixed(2) + "M op/s", sub: `${pPair.gpu} (${pPair.ver}) · ${pPair.x.toFixed(1)}× vs GAPS T4` });
-  if (pIbsV) kpis.push({ label: "峰值 SM9-IBS 完整验签", tag: tagOf(pIbsV), val: (pIbsV.v9 / 1e6).toFixed(2) + "M op/s", sub: `${pIbsV.gpu} (${pIbsV.ver}) · GB/T 38635.2 全量校验` });
-  kpiEl.innerHTML = kpis.map(k => `
-    <div class="kpi">
+  if (pSm3)  kpis.push({ fam: "SM3", op: "SM3 Multi-Block", label: "峰值 SM3 哈希吞吐", tag: tagOf(pSm3), val: (pSm3.v9 / 1000).toFixed(2) + " Tbps", sub: `${pSm3.gpu} (${pSm3.ver}) · ${pSm3.x.toFixed(1)}× vs 同卡 firefrogliu` });
+  if (pSm4)  kpis.push({ fam: "SM4", op: pSm4.op, label: "峰值 SM4 分组加密", tag: tagOf(pSm4), val: (pSm4.v9 / 1000).toFixed(2) + " Tbps", sub: `${pSm4.gpu} (${pSm4.ver}) · ${pSm4.x.toFixed(2)}× vs 同卡 caixianzhang` });
+  if (pSm2)  kpis.push({ fam: "SM2", op: "SM2 Sign", label: "峰值 SM2 签名吞吐", tag: tagOf(pSm2), val: (pSm2.v9 / 1e6).toFixed(1) + "M op/s", sub: `${pSm2.gpu} (${pSm2.ver}) · ${pSm2.x.toFixed(1)}× vs 同卡 gECC` });
+  if (pPair) kpis.push({ fam: "SM9 Core", op: "Pairing", label: "峰值 SM9 最优对运算", tag: tagOf(pPair), val: (pPair.v9 / 1e6).toFixed(2) + "M op/s", sub: `${pPair.gpu} (${pPair.ver}) · ${pPair.x.toFixed(1)}× vs GAPS T4` });
+  if (pIbsV) kpis.push({ fam: "SM9 Schemes", op: "SM9-IBS Verify (cached P_ver)", label: "峰值 SM9-IBS 完整验签", tag: tagOf(pIbsV), val: (pIbsV.v9 / 1e6).toFixed(2) + "M op/s", sub: `${pIbsV.gpu} (${pIbsV.ver}) · GB/T 38635.2 全量校验` });
+  kpiEl.innerHTML = kpis.map((k, idx) => `
+    <div class="kpi" data-idx="${idx}" title="点击跳转至「${k.op}」交互对比图">
       <div class="kpi-label"><span>${k.label}</span>${k.tag}</div>
       <div class="kpi-val">${k.val}</div>
       <div class="kpi-sub">${k.sub}</div>
     </div>`).join("");
+  kpiEl.querySelectorAll(".kpi").forEach(el => {
+    const k = kpis[+el.dataset.idx];
+    el.onclick = () => {
+      state.fam = k.fam; state.op = k.op;
+      document.querySelectorAll("#famPills .pill").forEach(p => p.classList.toggle("active", p.dataset.fam === k.fam));
+      populateOps(); renderCharts();
+      document.getElementById("sec-charts").scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+  });
 }
 
 // GPU Cards
@@ -705,17 +812,29 @@ function renderCharts() {
       ssvg += `<path d="${d}" fill="none" stroke="${archColor(arch)}" stroke-width="2.2" opacity="0.75"/>`;
     }
   });
+  const LABEL_OFF = {
+    "RTX 5060":       { dx: -10, dy: 14,  anc: "end" },
+    "RTX 4060 Ti":    { dx: 10,  dy: 14,  anc: "start" },
+    "RTX 5060 Ti":    { dx: -10, dy: -10, anc: "end" },
+    "RTX 5070":       { dx: -10, dy: -10, anc: "end" },
+    "RTX 4070 SUPER": { dx: 10,  dy: 14,  anc: "start" },
+    "RTX 5070 Ti":    { dx: -10, dy: -10, anc: "end" },
+    "RTX 4080 SUPER": { dx: 10,  dy: 14,  anc: "start" },
+    "RTX 5080":       { dx: -8,  dy: -11, anc: "end" },
+    "RTX 4090":       { dx: -8,  dy: -11, anc: "end" },
+    "B200":           { dx: 0,   dy: 17,  anc: "middle" },
+    "RTX 5090":       { dx: -10, dy: 15,  anc: "end" },
+  };
   sAll.forEach((r, idx) => {
     const cx = sx(r.sms), cy = sy(r.v9), col = archColor(r.sm);
     const rad = state.selectedGpu === r.gpu ? 8 : 5.5;
-    const dx = r.gpu === "RTX 5060" ? 10 : (r.gpu === "B200" ? -14 : (r.gpu === "RTX 4080 SUPER" ? 12 : 0));
-    const dy = (r.gpu === "RTX 5060" || r.gpu === "RTX 4070 SUPER" || r.gpu === "RTX 4080 SUPER") ? 16 : -11;
+    const off = LABEL_OFF[r.gpu] || { dx: 0, dy: -11, anc: "middle" };
     ssvg += `<g class="sc-pt" data-idx="${idx}" style="cursor:pointer;">`;
     if (r.isVast) {
       ssvg += `<circle cx="${cx}" cy="${cy}" r="${rad + 3.5}" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3 2"/>`;
     }
     ssvg += `<circle cx="${cx}" cy="${cy}" r="${rad}" fill="${col}" stroke="#070b14" stroke-width="1.8"/>`;
-    ssvg += `<text x="${cx + dx}" y="${cy + dy}" fill="${r.isVast ? "#fde68a" : "#cbd5e1"}" font-size="9.5" text-anchor="middle">${r.gpu.replace("RTX ", "")}${r.isVast ? "*" : ""}</text>`;
+    ssvg += `<text x="${cx + off.dx}" y="${cy + off.dy}" fill="${r.isVast ? "#fde68a" : "#cbd5e1"}" font-size="9.5" text-anchor="${off.anc}">${r.gpu.replace("RTX ", "")}${r.isVast ? "*" : ""}</text>`;
     ssvg += `</g>`;
   });
   ssvg += `</svg>`;
@@ -859,7 +978,7 @@ function renderTable() {
       <td class="num">${r.sms}</td>
       <td><span class="fam-tag">${r.fam}</span></td>
       <td>${r.op}</td>
-      <td style="color:var(--muted);font-size:11px;">${r.baseSrc.replace("GAPS Table 2 (End-to-End req; scope differs)", "GAPS T2 (E2E req; 跨口径)").replace("GAPS Table 4 (Cybersecurity 2024)", "GAPS T4 (2024)")}</td>
+      <td style="color:var(--muted);font-size:11px;" title="${r.baseSrc}">${r.baseSrc.replace("GAPS Table 2 (End-to-End req; scope differs)", "GAPS T2 (跨口径)").replace("GAPS Table 4 (Cybersecurity 2024)", "GAPS T4 (2024)").replace("CGCL-codes/gECC (same GPU)", "gECC (same GPU)").replace("firefrogliu/sm3_gpu_cpu (same GPU)", "firefrogliu (same GPU)").replace("caixianzhang/SM4-GCM (same GPU)", "caixianzhang (same GPU)")}</td>
       <td class="num" style="color:var(--muted)">${fmtFull(r.base, r.unit)}</td>
       <td class="num">${r.v9 != null ? `<strong>${fmtFull(r.v9, r.unit)}</strong>` : `<span style="color:var(--dim)">N/A</span>`}</td>
       <td class="num">${spdCell}</td>
@@ -950,12 +1069,68 @@ document.querySelectorAll("#dataTable th[data-col]").forEach(th => {
 document.getElementById("btnExportAll").onclick = () => downloadCsv(DATA.rows, "guomi_v9_gpu_matrix.csv");
 document.getElementById("btnExportFiltered").onclick = () => downloadCsv(getFilteredRows(), "guomi_v9_gpu_matrix_filtered.csv");
 
+// Render RTX 5060 Ti v10.0 UB & Tier-3 E2E summary panels
+function renderV10Detail() {
+  const ubItems = [
+    ["G2 fixed PM (w26+J12)", 119.33, "64.11M op/s"],
+    ["SM9-KA KeyGen",         118.98, "61.65M op/s"],
+    ["SM9-IBE KeyGen",        118.72, "61.52M op/s"],
+    ["G2 PM (GLS)",            99.10, "5.19M op/s"],
+    ["SM4-CTR BS32",           99.09, "1,493.7 Gbps"],
+    ["GT fixed Exp (GT26J)",   97.78, "31.83M op/s"],
+    ["SM4-ECB 0-BC",           95.74, "1,462.8 Gbps"],
+    ["G1 PM (GLV)",            95.45, "12.07M op/s"],
+    ["SM9-IBS KeyGen",         95.30, "167.86M op/s"],
+    ["SM2 Unknown PMul",       95.12, "11.19M op/s"],
+    ["SM2 Verify (0-inv)",     94.33, "10.60M op/s"],
+    ["SM2 Sign (1.18M keys)",  93.98, "248.17M op/s"],
+    ["SM3 64B Compress",       93.38, "2,119.4 Gbps"],
+    ["Pairing e(P1, P2)",      91.78, "1.26M op/s"],
+    ["SM3 Multi-Block",        90.84, "2,751.3 Gbps"],
+    ["SM9-KA SKeyGen (KDF)",   89.00, "858.1K op/s"],
+    ["GT Exp (GLS)",           86.28, "3.05M op/s"],
+  ];
+  document.getElementById("ubBarsBox").innerHTML = ubItems.map(([name, pct, val]) => {
+    const w = Math.min(100, (pct / 120) * 100).toFixed(1);
+    const over = pct > 100 ? "over" : "";
+    return `<div class="ub-row">
+      <span style="color:var(--text)">${name}</span>
+      <div class="ub-bar-bg"><div class="ub-bar-fill ${over}" style="width:${w}%"></div></div>
+      <span style="text-align:right;font-weight:700;color:${pct >= 100 ? "#67e8f9" : "#34d399"}">${pct.toFixed(2)}%</span>
+      <span style="text-align:right;color:var(--muted)">${val}</span>
+    </div>`;
+  }).join("");
+
+  const e2eRows = [
+    ["SM3 完整消息含填充", "65,536×1KB", "4.90 ms", "13.38M msg/s", "109.65 Gbps"],
+    ["SM4-CTR128 流式",   "64 MiB",     "9.73 ms", "431.28 Mblk/s","55.20 Gbps"],
+    ["SM4-ECB 标准",      "64 MiB",     "9.62 ms", "436.05 Mblk/s","55.81 Gbps"],
+    ["SM2 原文签名 Raw",  "4,096×64B",  "0.61 ms", "6.76M op/s",   "0.148 µs/op"],
+    ["SM2 原文验签 Raw",  "4,096×64B",  "0.95 ms", "4.32M op/s",   "0.232 µs/op"],
+    ["SM2 原文签名 + DER","4,096×64B",  "0.72 ms", "5.67M op/s",   "0.176 µs/op"],
+    ["SM2 DER + 验签",    "4,096×64B",  "0.98 ms", "4.17M op/s",   "0.240 µs/op"],
+    ["SM9-IBS KeyGen",    "1,024 IDs",  "1.51 ms", "678.8K op/s",  "1.473 µs/op"],
+    ["SM9-IBS Sign",      "1,024×64B",  "10.26 ms","99.8K op/s",   "10.023 µs/op"],
+    ["SM9-IBS Verify (G2)","1,024×64B", "17.50 ms","58.5K op/s",   "17.089 µs/op"],
+    ["SM9-IBE Encap",     "1,024×32B",  "10.78 ms","95.0K op/s",   "10.531 µs/op"],
+    ["SM9-IBE Decap (G2)","1,024×32B",  "6.98 ms", "146.6K op/s",  "6.819 µs/op"],
+    ["SM9-KA MsgExch",    "1,024 IDs",  "2.17 ms", "471.2K op/s",  "2.122 µs/op"],
+    ["SM9-KA Init / Resp","1,024×32B",  "20.67 ms","49.5K / 49.7K","20.19 µs/op"],
+  ];
+  document.getElementById("e2eTable").innerHTML =
+    `<thead><tr><th>公开 API 任务</th><th>批量</th><th class="num">稳态均值</th><th class="num">吞吐</th><th class="num">时延/带宽</th></tr></thead><tbody>` +
+    e2eRows.map(([op, b, ms, thr, lat]) =>
+      `<tr><td style="color:var(--text);font-family:var(--sans);font-weight:600">${op}</td><td style="color:var(--muted)">${b}</td><td class="num">${ms}</td><td class="num" style="color:#34d399;font-weight:700">${thr}</td><td class="num" style="color:var(--cyan)">${lat}</td></tr>`
+    ).join("") + `</tbody>`;
+}
+
 renderKPIs();
 populateOps();
 renderGpuCards();
 renderCharts();
 renderHeatmap();
 renderTable();
+renderV10Detail();
 </script>
 </body>
 </html>

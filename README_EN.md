@@ -9,7 +9,7 @@ High-performance GPU acceleration framework for core SM cryptographic algorithms
 - **Version**: `v10.0` · **License**: [MIT License](LICENSE) · **Architectures**: `sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120`
 - **Compliance & Verification**: `35/35` independent GM/T standard vector & security boundary tests PASS (including Wuille-Maxwell `divsteps2`, SM2 zero-inverse forgery guards & strict DER, SM9 exact Frobenius $G_2$ subgroup checks & absorbing-zero `ZZZ==0` XYZZ, thread-safe SM4 `CTR128`/`CTR32`); includes a `20/20` GmSSL 3.x bidirectional interop suite and full post-benchmark batch verification
 - **Core Performance (RTX 5060 Ti, 10 idle runs)**: **`96.91%` UB** (24 deduplicated ops) / **`96.99%` UB** (25-op compat) against strict theoretical upper bounds; Tier-3 host-to-host E2E (0 MB resident tables) reaches **`6.76M op/s`** SM2 sign, **`4.32M op/s`** SM2 verify, and **`1,045.04 Gbps`** Tier-2 padded SM3
-- **11-GPU Fleet Matrix**: All **11 GPUs** (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) unified at **`v10.0`** with `330/330` verified matrix rows and `35/35` compliance PASS
+- **11-GPU Fleet Matrix**: All **11 GPUs** (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) unified at **`v10.0`** with `330/330` verified matrix rows and `35/35` compliance PASS · **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)**
 
 ---
 
@@ -109,7 +109,7 @@ Results are reported strictly across three measurement tiers:
 
 ## 3. 11-GPU Cross-Architecture Matrix & Interactive Dashboard (Full v10.0)
 
-- **Full Dataset & Visualization**: [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Interactive Dashboard (`docs/index.html`)](docs/index.html)
+- **Full Dataset & Visualization**: **[Live Interactive Dashboard (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Local Offline Page (`docs/index.html`)](docs/index.html)
 - **Environment Note**: All 11 GPUs (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) have been uniformly benchmarked on **`v10.0`** across all 30 operators (`330/330` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 4 `Vast.ai` entries are subject to host power caps, thermals, or container scheduling and serve **strictly as same-instance relative speedup references**.
 
 | GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
@@ -126,7 +126,7 @@ Results are reported strictly across three measurement tiers:
 | **RTX 5090** | `v10.0` | Vast.ai (600W) | `sm_120` · 170 · 32GB | **12,214.8 Gbps** (12.88×) | **6,075.1 Gbps** (1.41×) | **958.4M** (35.0×) | **44.68M** (4.75×) | **5.32M** (33.44×) | **5.08M** / `4.92M` |
 | **B200** | `v10.0` | Vast.ai (910W) | `sm_100` · 148 · 178GB | **6,859.5 Gbps** (2.23×) | **2,896.5 Gbps** (1.13×) | **629.2M** (24.7×) | **20.57M** (2.77×) | **2.50M** (15.74×) | **2.40M** / `2.35M` |
 
-![guomi-gpu 11-GPU Interactive Dashboard Preview](docs/preview_dashboard.png)
+[![guomi-gpu 11-GPU Interactive Dashboard Preview](docs/preview_dashboard.png)](https://lcy1317.github.io/guomi-gpu/)
 
 ---
 
