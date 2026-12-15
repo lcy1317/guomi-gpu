@@ -3633,7 +3633,7 @@ bool verify_sm9_standard_vectors(bool verbose) {
 }
 
 // ============================================================================
-// Full SM9 Benchmark Suite vs GAPS (Table 1 & Table 2) — Wave-Aligned v10.0!
+// Full SM9 Benchmark Suite vs GAPS (Table 4 & Table 2) — Wave-Aligned v10.0!
 // ============================================================================
 void run_sm9_full_benchmark(int runs) {
     GpuHwInfo hw = query_gpu_hw_info(active_cuda_device());
@@ -4456,10 +4456,10 @@ void run_sm9_full_benchmark(int runs) {
         cudaFree(T.d_gt_tbl); T.d_gt_tbl = nullptr;
 
         // ------------------------------------------------------------------------
-        // Print Consolidated Results Tables (Core Table 1 + Schemes Table 2)
+        // Print Consolidated Results Tables (Core Table 4 + Schemes Table 2)
         // ------------------------------------------------------------------------
-        printf("\n=== SM9 Core Operations vs GAPS (Table 1) on %s (v10.0) ===\n", hw.name);
-        print_row(res_pairing,  159944.03);
+        printf("\n=== SM9 Core Operations vs GAPS (Table 4) on %s (v10.0) ===\n", hw.name);
+        print_row(res_pairing,  158991.15);
         print_row(res_g1_pm,   2585630.99);
         print_row(res_g1_fixed,26870530.82);
         print_row(res_g2_pm,    633402.68);

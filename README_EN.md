@@ -47,19 +47,19 @@ Results are reported strictly across three measurement tiers:
 - **Tier 2**: Device-resident full standard flows (including SM3 padding and full SM9 `H1/H2/KDF`; transparently separating cached public points `cached P_ver/Q_B` from timed from-ID `Full H1+P/QB`).
 - **Tier 3**: Host-to-host public API end-to-end (`bench_e2e`, including OS CSPRNG, H2D/D2H, synchronization, and encoding/decoding, **0 MB resident precomputed tables**, runtime distinctness assertions, and tamper-rejection checks).
 
-> **Methodology Note**: In the GAPS paper (*Cybersecurity* 2024, RTX 3080 68 SMs), Table 1 measures core primitives while Table 2 measures end-to-end requests including host allocation and PCIe transfers. Speedup ratios are therefore reported **only for same-scope operators**, never mixed across scopes for SM9 schemes. SM4-CTR BS32 is compared against two baselines; summary UB means report both the 24-op deduplicated and 25-op compatible averages. SM4-GCM is not yet implemented.
+> **Methodology Note**: In the GAPS paper (*Cybersecurity* 2024, RTX 3080 68 SMs), **Table 4** reports core curve & pairing primitives while **Table 2** reports end-to-end scheme requests including host allocation and PCIe transfers (Table 1 covers cost breakdown and Table 3 lists testbed hardware). Speedup ratios are therefore reported **only for same-scope operators**, never mixed across scopes for SM9 schemes. SM4-CTR BS32 is compared against two baselines; summary UB means report both the 24-op deduplicated and 25-op compatible averages. SM4-GCM is not yet implemented.
 
 ### 2.1 Tier 1 / Tier 2: Kernels & Standard Schemes (10-Run Mean)
 
 | Family | Operator & Measurement Boundary | Open-Source / Paper Ref | **v10.0 Measured** | Theoretical `UB` | `% of UB` | Same-Scope Ratio | CV |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **SM9 Core** | **Pairing `e(P1, P2)`** *(Tier-1)* | 159,944 op/s *(GAPS T1)* | **1,263,950 op/s** | 1,377,120 op/s | **91.78%** | **7.90×** | 0.233% |
-| **SM9 Core** | **G1 PM (GLV)** *(Tier-1)* | 2,585,631 op/s *(GAPS T1)* | **12,067,080 op/s** | 12,642,680 op/s | **95.45%** | **4.67×** | 0.212% |
-| **SM9 Core** | **G1 fixed PM (`w=26`)** *(Tier-1)* | 26,870,531 op/s *(GAPS T1)* | **187,904,969 op/s** | 200,393,314 op/s | **93.77%** | **6.99×** | 0.282% |
-| **SM9 Core** | **G2 PM (GLS)** *(Tier-1)* | 633,403 op/s *(GAPS T1)* | **5,194,457 op/s** | 5,241,770 op/s | **99.10%** | **8.20×** | 0.173% |
-| **SM9 Core** | **G2 fixed PM (`w26+J12`)** *(Tier-1)* | 5,189,675 op/s *(GAPS T1)* | **64,114,312 op/s** | 53,730,556 op/s | **119.33%** | **12.35×** | 0.207% |
-| **SM9 Core** | **GT Exp (GLS)** *(Tier-1)* | 313,821 op/s *(GAPS T1)* | **3,051,175 op/s** | 3,536,353 op/s | **86.28%** | **9.72×** | 0.137% |
-| **SM9 Core** | **GT fixed Exp (`GT26J`)** *(Tier-1)* | 936,095 op/s *(GAPS T1)* | **31,834,481 op/s** | 32,555,911 op/s | **97.78%** | **34.01×** | 0.277% |
+| **SM9 Core** | **Pairing `e(P1, P2)`** *(Tier-1)* | 158,991.15 op/s *(GAPS T4)* | **1,263,950 op/s** | 1,377,120 op/s | **91.78%** | **7.95×** | 0.233% |
+| **SM9 Core** | **G1 PM (GLV)** *(Tier-1)* | 2,585,631 op/s *(GAPS T4)* | **12,067,080 op/s** | 12,642,680 op/s | **95.45%** | **4.67×** | 0.212% |
+| **SM9 Core** | **G1 fixed PM (`w=26`)** *(Tier-1)* | 26,870,531 op/s *(GAPS T4)* | **187,904,969 op/s** | 200,393,314 op/s | **93.77%** | **6.99×** | 0.282% |
+| **SM9 Core** | **G2 PM (GLS)** *(Tier-1)* | 633,403 op/s *(GAPS T4)* | **5,194,457 op/s** | 5,241,770 op/s | **99.10%** | **8.20×** | 0.173% |
+| **SM9 Core** | **G2 fixed PM (`w26+J12`)** *(Tier-1)* | 5,189,675 op/s *(GAPS T4)* | **64,114,312 op/s** | 53,730,556 op/s | **119.33%** | **12.35×** | 0.207% |
+| **SM9 Core** | **GT Exp (GLS)** *(Tier-1)* | 313,821 op/s *(GAPS T4)* | **3,051,175 op/s** | 3,536,353 op/s | **86.28%** | **9.72×** | 0.137% |
+| **SM9 Core** | **GT fixed Exp (`GT26J`)** *(Tier-1)* | 936,095 op/s *(GAPS T4)* | **31,834,481 op/s** | 32,555,911 op/s | **97.78%** | **34.01×** | 0.277% |
 | **SM9 Schemes** | **SM9-IBS KeyGen** *(Tier-2)* | 2,038,071 op/s *(GAPS T2)* | **167,863,158 op/s** | 176,145,203 op/s | **95.30%** | *Cross-scope* | 0.045% |
 | **SM9 Schemes** | **SM9-IBS Sign** *(Tier-2, full 384B H2)* | 248,240 op/s *(GAPS T2)* | **8,722,965 op/s** | 9,314,442 op/s | **93.65%** | *Cross-scope* | 0.186% |
 | **SM9 Schemes** | **SM9-IBS Verify (cached `P_ver`)** *(Tier-2)* | 88,025 op/s *(GAPS T2)* | **1,201,803 op/s** | 1,319,521 op/s | **91.08%** | *Cross-scope* | 0.330% |
@@ -112,19 +112,19 @@ Results are reported strictly across three measurement tiers:
 - **Full Dataset & Visualization**: [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Interactive Dashboard (`docs/index.html`)](docs/index.html) · [Demo Video (`1080p`)](docs/guomi_gpu_v9_intro.mp4)
 - **Environment Note**: All 11 GPUs (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) have been uniformly benchmarked on **`v10.0`** across all 30 operators (`330/330` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 4 `Vast.ai` entries are subject to host power caps, thermals, or container scheduling and serve **strictly as same-instance relative speedup references**.
 
-| GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T1) | SM9-IBS Verify (cached / Full) |
+| GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
 | :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **RTX 4060 Ti** | `v10.0` | Bare-Metal | `sm_89` · 34 · 8GB | **1,987.0 Gbps** (8.70×) | **1,008.6 Gbps** (1.18×) | **139.1M** (27.4×) | **6.64M** (3.71×) | **0.85M** (5.29×) | **0.80M** / `0.78M` |
-| **RTX 4070 SUPER** | `v10.0` | Bare-Metal | `sm_89` · 56 · 12GB | **3,224.4 Gbps** (9.08×) | **1,759.1 Gbps** (1.20×) | **267.8M** (26.5×) | **12.93M** (3.86×) | **1.58M** (9.86×) | **1.50M** / `1.46M` |
-| **RTX 4080 SUPER** | `v10.0` | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,738.5 Gbps** (10.13×) | **2,586.1 Gbps** (1.55×) | **369.3M** (29.2×) | **15.96M** (3.88×) | **1.89M** (11.79×) | **1.80M** / `1.75M` |
-| **RTX 4090** | `v10.0` | Bare-Metal | `sm_89` · 128 · 24GB | **6,889.4 Gbps** (12.44×) | **3,716.7 Gbps** (1.21×) | **554.2M** (33.1×) | **27.23M** (4.06×) | **3.43M** (21.47×) | **3.30M** / `3.16M` |
-| **RTX 5060** | `v10.0` | Bare-Metal | `sm_120` · 30 · 8GB | **2,087.0 Gbps** (6.97×) | **1,229.5 Gbps** (1.60×) | **202.8M** (36.1×) | **8.36M** (4.00×) | **0.99M** (6.20×) | **0.95M** / `0.92M` |
-| **RTX 5060 Ti** | `v10.0` | Bare-Metal | `sm_120` · 36 · 16GB | **2,751.3 Gbps** (7.85×) | **1,493.7 Gbps** (1.60×) | **248.2M** (33.4×) | **10.60M** (4.19×) | **1.26M** (7.90×) | **1.20M** / `1.17M` |
-| **RTX 5070** | `v10.0` | Vast.ai (250W) | `sm_120` · 48 · 12GB | **3,753.8 Gbps** (6.57×) | **2,060.1 Gbps** (1.62×) | **360.1M** (34.8×) | **14.70M** (3.93×) | **1.71M** (10.72×) | **1.63M** / `1.59M` |
-| **RTX 5070 Ti** | `v10.0` | Bare-Metal | `sm_120` · 70 · 16GB | **5,133.0 Gbps** (9.49×) | **2,832.1 Gbps** (1.63×) | **450.7M** (36.0×) | **19.50M** (4.37×) | **2.35M** (14.67×) | **2.23M** / `2.16M` |
-| **RTX 5080** | `v10.0` | Bare-Metal | `sm_120` · 84 · 16GB | **5,540.3 Gbps** (8.59×) | **3,169.9 Gbps** (1.53×) | **476.9M** (33.7×) | **21.19M** (4.35×) | **2.57M** (16.05×) | **2.43M** / `2.37M` |
-| **RTX 5090** | `v10.0` | Vast.ai (600W) | `sm_120` · 170 · 32GB | **12,214.8 Gbps** (12.88×) | **6,075.1 Gbps** (1.41×) | **958.4M** (35.0×) | **44.68M** (4.75×) | **5.32M** (33.24×) | **5.08M** / `4.92M` |
-| **B200** | `v10.0` | Vast.ai (910W) | `sm_100` · 148 · 178GB | **6,859.5 Gbps** (2.23×) | **2,896.5 Gbps** (1.13×) | **629.2M** (24.7×) | **20.57M** (2.77×) | **2.50M** (15.65×) | **2.40M** / `2.35M` |
+| **RTX 4060 Ti** | `v10.0` | Bare-Metal | `sm_89` · 34 · 8GB | **1,987.0 Gbps** (8.70×) | **1,008.6 Gbps** (1.18×) | **139.1M** (27.4×) | **6.64M** (3.71×) | **0.85M** (5.32×) | **0.80M** / `0.78M` |
+| **RTX 4070 SUPER** | `v10.0` | Bare-Metal | `sm_89` · 56 · 12GB | **3,224.4 Gbps** (9.08×) | **1,759.1 Gbps** (1.20×) | **267.8M** (26.5×) | **12.93M** (3.86×) | **1.58M** (9.92×) | **1.50M** / `1.46M` |
+| **RTX 4080 SUPER** | `v10.0` | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,738.5 Gbps** (10.13×) | **2,586.1 Gbps** (1.55×) | **369.3M** (29.2×) | **15.96M** (3.88×) | **1.89M** (11.86×) | **1.80M** / `1.75M` |
+| **RTX 4090** | `v10.0` | Bare-Metal | `sm_89` · 128 · 24GB | **6,889.4 Gbps** (12.44×) | **3,716.7 Gbps** (1.21×) | **554.2M** (33.1×) | **27.23M** (4.06×) | **3.43M** (21.60×) | **3.30M** / `3.16M` |
+| **RTX 5060** | `v10.0` | Bare-Metal | `sm_120` · 30 · 8GB | **2,087.0 Gbps** (6.97×) | **1,229.5 Gbps** (1.60×) | **202.8M** (36.1×) | **8.36M** (4.00×) | **0.99M** (6.24×) | **0.95M** / `0.92M` |
+| **RTX 5060 Ti** | `v10.0` | Bare-Metal | `sm_120` · 36 · 16GB | **2,751.3 Gbps** (7.85×) | **1,493.7 Gbps** (1.60×) | **248.2M** (33.4×) | **10.60M** (4.19×) | **1.26M** (7.95×) | **1.20M** / `1.17M` |
+| **RTX 5070** | `v10.0` | Vast.ai (250W) | `sm_120` · 48 · 12GB | **3,753.8 Gbps** (6.57×) | **2,060.1 Gbps** (1.62×) | **360.1M** (34.8×) | **14.70M** (3.93×) | **1.71M** (10.78×) | **1.63M** / `1.59M` |
+| **RTX 5070 Ti** | `v10.0` | Bare-Metal | `sm_120` · 70 · 16GB | **5,133.0 Gbps** (9.49×) | **2,832.1 Gbps** (1.63×) | **450.7M** (36.0×) | **19.50M** (4.37×) | **2.35M** (14.75×) | **2.23M** / `2.16M` |
+| **RTX 5080** | `v10.0` | Bare-Metal | `sm_120` · 84 · 16GB | **5,540.3 Gbps** (8.59×) | **3,169.9 Gbps** (1.53×) | **476.9M** (33.7×) | **21.19M** (4.35×) | **2.57M** (16.15×) | **2.43M** / `2.37M` |
+| **RTX 5090** | `v10.0` | Vast.ai (600W) | `sm_120` · 170 · 32GB | **12,214.8 Gbps** (12.88×) | **6,075.1 Gbps** (1.41×) | **958.4M** (35.0×) | **44.68M** (4.75×) | **5.32M** (33.44×) | **5.08M** / `4.92M` |
+| **B200** | `v10.0` | Vast.ai (910W) | `sm_100` · 148 · 178GB | **6,859.5 Gbps** (2.23×) | **2,896.5 Gbps** (1.13×) | **629.2M** (24.7×) | **20.57M** (2.77×) | **2.50M** (15.74×) | **2.40M** / `2.35M` |
 
 ![guomi-gpu 11-GPU Interactive Dashboard Preview](docs/preview_dashboard.png)
 
@@ -176,7 +176,7 @@ guomi-gpu/
 - **SM2**: [CGCL-codes/gECC](https://github.com/CGCL-codes/gECC) (*ACM TACO* 2025) — Sign `7.43M` / Verify `2.53M` / Fixed `6.14M` / Unknown `3.93M op/s`
 - **SM3**: [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu) — `350.27 Gbps`
 - **SM4**: [caixianzhang/SM4-GCM](https://github.com/caixianzhang/SM4-GCM) — `934.89 Gbps`; [BESTICSP/SM4-CTR](https://github.com/BESTICSP/SM4-CTR) — `54.87 Gbps`
-- **SM9**: GAPS (*Cybersecurity* 2024, RTX 3080 68 SMs) Table 1 primitives and Table 2 scheme results
+- **SM9**: GAPS (*Cybersecurity* 2024, RTX 3080 68 SMs) Table 4 curve & pairing primitives and Table 2 scheme results
 
 ---
 
@@ -186,7 +186,7 @@ guomi-gpu/
 - **Open-Source License & Attribution**: Licensed under the **[MIT License](LICENSE)**. Any individual, team, or organization using, modifying, integrating, or redistributing this project (in whole or in part, including source code, algorithmic implementations, or benchmark data) **must NOT claim it as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while preserving the original copyright and [MIT License](LICENSE) notice.
 - **Roadmap**: OpenCL cross-vendor backend, KUDA compatibility layer, SM4-GCM authenticated encryption, and Python / Go bindings.
 
-1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity, 2024.
+1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO, 2025.
 3. D. J. Bernstein, B.-Y. Yang. *"Fast constant-time gcd computation and modular inversion."* IACR TCHES, 2019 (and Wuille/Maxwell `divsteps2` bounds).
 4. K. Karabina. *"Squaring in Cyclotomic Subgroups."* Mathematics of Computation, 2013; K. Rubin, A. Silverberg. *"Torus-Based Cryptography."* CRYPTO, 2003.
