@@ -9,7 +9,7 @@ High-performance GPU acceleration framework for core SM cryptographic algorithms
 - **Version**: `v10.0` · **License**: [MIT License](LICENSE) · **Architectures**: `sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120`
 - **Compliance & Verification**: `35/35` independent GM/T standard vector & security boundary tests PASS (including Wuille-Maxwell `divsteps2`, SM2 zero-inverse forgery guards & strict DER, SM9 exact Frobenius $G_2$ subgroup checks & absorbing-zero `ZZZ==0` XYZZ, thread-safe SM4 `CTR128`/`CTR32`); includes a `20/20` GmSSL 3.x bidirectional interop suite and full post-benchmark batch verification
 - **Core Performance (RTX 5060 Ti, 10 idle runs)**: **`96.91%` UB** (24 deduplicated ops) / **`96.99%` UB** (25-op compat) against strict theoretical upper bounds; Tier-3 host-to-host E2E (0 MB resident tables) reaches **`6.76M op/s`** SM2 sign, **`4.32M op/s`** SM2 verify, and **`1,045.04 Gbps`** Tier-2 padded SM3
-- **11-GPU Fleet Matrix**: All **11 GPUs** (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) unified at **`v10.0`** with `330/330` verified matrix rows and `35/35` compliance PASS · **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)**
+- **12-GPU Fleet Matrix**: All **12 GPUs** (**7 Dedicated Bare-Metal + 5 Vast.ai Reference**) unified at **`v10.0`** with `360/360` verified matrix rows and `35/35` compliance PASS — including an identical **RTX 3080 (`sm_86`, 68 SMs)** directly benchmarked against GAPS Table 4 (**`5.13×`** Pairing, **`34.33×`** GT fixed) · **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)**
 
 ---
 
@@ -47,19 +47,19 @@ Results are reported strictly across three measurement tiers:
 - **Tier 2**: Device-resident full standard flows (including SM3 padding and full SM9 `H1/H2/KDF`; transparently separating cached public points `cached P_ver/Q_B` from timed from-ID `Full H1+P/QB`).
 - **Tier 3**: Host-to-host public API end-to-end (`bench_e2e`, including OS CSPRNG, H2D/D2H, synchronization, and encoding/decoding, **0 MB resident precomputed tables**, runtime distinctness assertions, and tamper-rejection checks).
 
-> **Methodology Note**: In the GAPS paper (*Cybersecurity* 2024, RTX 3080 68 SMs), **Table 4** reports core curve & pairing primitives while **Table 2** reports end-to-end scheme requests including host allocation and PCIe transfers (Table 1 covers cost breakdown and Table 3 lists testbed hardware). Speedup ratios are therefore reported **only for same-scope operators**, never mixed across scopes for SM9 schemes. SM4-CTR BS32 is compared against two baselines; summary UB means report both the 24-op deduplicated and 25-op compatible averages. SM4-GCM is not yet implemented.
+> **Methodology Note**: The GAPS paper (*Cybersecurity* 2024) evaluated SM9 on an **RTX 3080 (10GB, 68 SMs)**, where **Table 4** reports core curve & pairing primitives and **Table 2** reports end-to-end scheme requests including host allocation and PCIe transfers (Table 1 covers cost breakdown and Table 3 lists hardware). To eliminate generational hardware differences, **Section 2.2 replaces the primary GAPS paper comparison with direct same-GPU RTX 3080 (`sm_86`, 68 SMs) measurements**; Section 2.1 preserves the 10-run RTX 5060 Ti strict theoretical upper bound (`% of UB`) evaluation without mixing ratios across SM9 scheme scopes. SM4-CTR BS32 is compared against two baselines; summary UB means report both the 24-op deduplicated and 25-op compatible averages. SM4-GCM is not yet implemented.
 
-### 2.1 Tier 1 / Tier 2: Kernels & Standard Schemes (10-Run Mean)
+### 2.1 RTX 5060 Ti Tier 1 / Tier 2: Theoretical UB Attainment & Same-GPU Baselines (10-Run Mean)
 
-| Family | Operator & Measurement Boundary | Open-Source / Paper Ref | **v10.0 Measured** | Theoretical `UB` | `% of UB` | Same-Scope Ratio | CV |
+| Family | Operator & Measurement Boundary | Open-Source / Paper Ref | **v10.0 Measured** | Theoretical `UB` | `% of UB` | Ratio Ref | CV |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **SM9 Core** | **Pairing `e(P1, P2)`** *(Tier-1)* | 158,991.15 op/s *(GAPS T4)* | **1,263,950 op/s** | 1,377,120 op/s | **91.78%** | **7.95×** | 0.233% |
-| **SM9 Core** | **G1 PM (GLV)** *(Tier-1)* | 2,585,631 op/s *(GAPS T4)* | **12,067,080 op/s** | 12,642,680 op/s | **95.45%** | **4.67×** | 0.212% |
-| **SM9 Core** | **G1 fixed PM (`w=26`)** *(Tier-1)* | 26,870,531 op/s *(GAPS T4)* | **187,904,969 op/s** | 200,393,314 op/s | **93.77%** | **6.99×** | 0.282% |
-| **SM9 Core** | **G2 PM (GLS)** *(Tier-1)* | 633,403 op/s *(GAPS T4)* | **5,194,457 op/s** | 5,241,770 op/s | **99.10%** | **8.20×** | 0.173% |
-| **SM9 Core** | **G2 fixed PM (`w26+J12`)** *(Tier-1)* | 5,189,675 op/s *(GAPS T4)* | **64,114,312 op/s** | 53,730,556 op/s | **119.33%** | **12.35×** | 0.207% |
-| **SM9 Core** | **GT Exp (GLS)** *(Tier-1)* | 313,821 op/s *(GAPS T4)* | **3,051,175 op/s** | 3,536,353 op/s | **86.28%** | **9.72×** | 0.137% |
-| **SM9 Core** | **GT fixed Exp (`GT26J`)** *(Tier-1)* | 936,095 op/s *(GAPS T4)* | **31,834,481 op/s** | 32,555,911 op/s | **97.78%** | **34.01×** | 0.277% |
+| **SM9 Core** | **Pairing `e(P1, P2)`** *(Tier-1)* | 158,991.15 op/s *(GAPS T4, 3080)* | **1,263,950 op/s** | 1,377,120 op/s | **91.78%** | 7.95× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.233% |
+| **SM9 Core** | **G1 PM (GLV)** *(Tier-1)* | 2,585,631 op/s *(GAPS T4, 3080)* | **12,067,080 op/s** | 12,642,680 op/s | **95.45%** | 4.67× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.212% |
+| **SM9 Core** | **G1 fixed PM (`w=26`)** *(Tier-1)* | 26,870,531 op/s *(GAPS T4, 3080)* | **187,904,969 op/s** | 200,393,314 op/s | **93.77%** | 6.99× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.282% |
+| **SM9 Core** | **G2 PM (GLS)** *(Tier-1)* | 633,403 op/s *(GAPS T4, 3080)* | **5,194,457 op/s** | 5,241,770 op/s | **99.10%** | 8.20× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.173% |
+| **SM9 Core** | **G2 fixed PM (`w26+J12`)** *(Tier-1)* | 5,189,675 op/s *(GAPS T4, 3080)* | **64,114,312 op/s** | 53,730,556 op/s | **119.33%** | 12.35× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.207% |
+| **SM9 Core** | **GT Exp (GLS)** *(Tier-1)* | 313,821 op/s *(GAPS T4, 3080)* | **3,051,175 op/s** | 3,536,353 op/s | **86.28%** | 9.72× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.137% |
+| **SM9 Core** | **GT fixed Exp (`GT26J`)** *(Tier-1)* | 936,095 op/s *(GAPS T4, 3080)* | **31,834,481 op/s** | 32,555,911 op/s | **97.78%** | 34.01× *(cross-GPU; same-GPU 3080 in §2.2)* | 0.277% |
 | **SM9 Schemes** | **SM9-IBS KeyGen** *(Tier-2)* | 2,038,071 op/s *(GAPS T2)* | **167,863,158 op/s** | 176,145,203 op/s | **95.30%** | *Cross-scope* | 0.045% |
 | **SM9 Schemes** | **SM9-IBS Sign** *(Tier-2, full 384B H2)* | 248,240 op/s *(GAPS T2)* | **8,722,965 op/s** | 9,314,442 op/s | **93.65%** | *Cross-scope* | 0.186% |
 | **SM9 Schemes** | **SM9-IBS Verify (cached `P_ver`)** *(Tier-2)* | 88,025 op/s *(GAPS T2)* | **1,201,803 op/s** | 1,319,521 op/s | **91.08%** | *Cross-scope* | 0.330% |
@@ -84,7 +84,23 @@ Results are reported strictly across three measurement tiers:
 | **SM4 Cipher** | **SM4-CTR BS32 vs Const Ref** *(deduped into above)* | 54.87 Gbps *(BESTICSP)* | **1,493.67 Gbps** | 1,507.33 Gbps | **99.09%** | **27.22×** | 0.161% |
 | **Summary** | **24 Deduplicated Ops / 25-Op Compat Mean** | — | **v10.0** | — | **96.91% / 96.99%** | **12.18×** *(15 ops)* | — |
 
-### 2.2 Tier 3: Host-to-Host End-to-End (0 MB Resident Tables, 10-Run Mean)
+### 2.2 Same-GPU RTX 3080 (`sm_86`, 68 SMs) vs GAPS Table 4 (Apples-to-Apples)
+
+To match the exact GAPS (*Cybersecurity* 2024, Table 3) GPU hardware (**RTX 3080 10GB, 68 SMs**), we benchmarked the full `v10.0` suite on an identical full-power 380W **RTX 3080 (`sm_86`, 68 SMs, CUDA 12.8)** (`35/35` compliance PASS + all batch checks PASS):
+
+| SM9 Core Primitive (Tier-1) | GAPS Table 4 (RTX 3080, 68 SMs) | **guomi-gpu v10.0 (RTX 3080, 68 SMs)** | **Same-GPU Speedup** | Gain | Latency (ms) | CV |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Pairing `e(P1, P2)`** | 158,991.15 op/s | **815,453 op/s** | **5.13×** | `+412.9%` | 256.17 | 0.058% |
+| **G1 PM (GLV)** | 2,585,630.99 op/s | **14,640,159 op/s** | **5.66×** | `+466.2%` | 28.54 | 1.526% |
+| **G1 fixed PM (`w=26`)** | 26,870,530.82 op/s | **203,531,654 op/s** | **7.57×** | `+657.5%` | 11.63 | 0.401% |
+| **G2 PM (GLS)** | 633,402.68 op/s | **3,356,219 op/s** | **5.30×** | `+429.9%` | 124.48 | 0.018% |
+| **G2 fixed PM (`w26+J12`)** | 5,189,675.14 op/s | **31,938,627 op/s** | **6.15×** | `+515.4%` | 56.68 | 0.038% |
+| **GT Exp (GLS)** | 313,821.32 op/s | **3,823,834 op/s** | **12.18×** | `+1118.5%` | 54.63 | 0.250% |
+| **GT fixed Exp (`GT26J`)** | 936,094.84 op/s | **32,134,237 op/s** | **34.33×** | `+3332.8%` | 28.17 | 1.083% |
+
+> **Full RTX 3080 Same-GPU Results (see Section 3 & 360-row CSV)**: SM2 Sign **`307.4M op/s`** (**`36.73×`** vs same-GPU gECC), Fixed PMul **`291.4M`** (**`34.59×`**), Verify **`11.26M`** (**`3.48×`**); SM3 Multi-Block **`3,451.3 Gbps`** (**`13.65×`** vs firefrogliu); SM4-CTR 0-BC **`1,869.9 Gbps`** (**`1.49×`** vs caixianzhang / **`25.18×`** vs BESTICSP); SM9-IBS Verify Tier-2 **`791.1K / 773.9K op/s`** (cached / Full `H1+P`), with all Tier-3 0 MB table E2E checks PASS.
+
+### 2.3 RTX 5060 Ti Tier 3: Host-to-Host End-to-End (0 MB Resident Tables, 10-Run Mean)
 
 | End-to-End Workload (Public API) | Batch Size | 1st In-Proc Call | 10-Run Steady Mean (`CV%`) | Steady Throughput | Latency / Bandwidth |
 | :--- | :---: | ---: | ---: | ---: | ---: |
@@ -107,13 +123,14 @@ Results are reported strictly across three measurement tiers:
 
 ---
 
-## 3. 11-GPU Cross-Architecture Matrix & Interactive Dashboard (Full v10.0)
+## 3. 12-GPU Cross-Architecture Matrix & Interactive Dashboard (Full v10.0)
 
-- **Full Dataset & Visualization**: **[Live Interactive Dashboard (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [330-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Local Offline Page (`docs/index.html`)](docs/index.html)
-- **Environment Note**: All 11 GPUs (**7 Dedicated Bare-Metal + 4 Vast.ai Reference**) have been uniformly benchmarked on **`v10.0`** across all 30 operators (`330/330` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 4 `Vast.ai` entries are subject to host power caps, thermals, or container scheduling and serve **strictly as same-instance relative speedup references**.
+- **Full Dataset & Visualization**: **[Live Interactive Dashboard (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [360-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Local Offline Page (`docs/index.html`)](docs/index.html)
+- **Environment Note**: All 12 GPUs (**7 Dedicated Bare-Metal + 5 Vast.ai Reference**) have been uniformly benchmarked on **`v10.0`** across all 30 operators (`360/360` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 5 `Vast.ai` entries serve **strictly as same-instance relative speedup & identical RTX 3080 vs GAPS paper references**.
 
 | GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
 | :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **RTX 3080** | `v10.0` | Vast.ai (380W) | `sm_86` · 68 · 10GB | **3,451.3 Gbps** (13.65×) | **1,869.9 Gbps** (1.49×) | **307.4M** (36.7×) | **11.26M** (3.48×) | **0.82M** (**5.13× same-GPU**) | **0.79M** / `0.77M` |
 | **RTX 4060 Ti** | `v10.0` | Bare-Metal | `sm_89` · 34 · 8GB | **1,987.0 Gbps** (8.70×) | **1,008.6 Gbps** (1.18×) | **139.1M** (27.4×) | **6.64M** (3.71×) | **0.85M** (5.32×) | **0.80M** / `0.78M` |
 | **RTX 4070 SUPER** | `v10.0` | Bare-Metal | `sm_89` · 56 · 12GB | **3,224.4 Gbps** (9.08×) | **1,759.1 Gbps** (1.20×) | **267.8M** (26.5×) | **12.93M** (3.86×) | **1.58M** (9.92×) | **1.50M** / `1.46M` |
 | **RTX 4080 SUPER** | `v10.0` | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,738.5 Gbps** (10.13×) | **2,586.1 Gbps** (1.55×) | **369.3M** (29.2×) | **15.96M** (3.88×) | **1.89M** (11.86×) | **1.80M** / `1.75M` |
@@ -126,7 +143,7 @@ Results are reported strictly across three measurement tiers:
 | **RTX 5090** | `v10.0` | Vast.ai (600W) | `sm_120` · 170 · 32GB | **12,214.8 Gbps** (12.88×) | **6,075.1 Gbps** (1.41×) | **958.4M** (35.0×) | **44.68M** (4.75×) | **5.32M** (33.44×) | **5.08M** / `4.92M` |
 | **B200** | `v10.0` | Vast.ai (910W) | `sm_100` · 148 · 178GB | **6,859.5 Gbps** (2.23×) | **2,896.5 Gbps** (1.13×) | **629.2M** (24.7×) | **20.57M** (2.77×) | **2.50M** (15.74×) | **2.40M** / `2.35M` |
 
-[![guomi-gpu 11-GPU Interactive Dashboard Preview](docs/preview_dashboard.png)](https://lcy1317.github.io/guomi-gpu/)
+[![guomi-gpu 12-GPU Interactive Dashboard Preview](docs/preview_dashboard.png)](https://lcy1317.github.io/guomi-gpu/)
 
 ---
 
@@ -159,7 +176,7 @@ guomi-gpu/
 ├── examples/demo_guomi.cpp     # Minimal SM2 / SM3 / SM4 / SM9 integration example
 ├── tests/                      # test_all.cu (35 compliance/edge tests), test_gmssl_interop.cu (20 tests)
 ├── benchmarks/                 # bench_all.cu, bench_e2e.cu, standalone benches & results/*.csv
-└── docs/index.html             # Zero-dependency 11-GPU interactive comparison dashboard
+└── docs/index.html             # Zero-dependency 12-GPU interactive comparison dashboard (360 rows)
 ```
 
 ---
@@ -176,7 +193,7 @@ guomi-gpu/
 - **SM2**: [CGCL-codes/gECC](https://github.com/CGCL-codes/gECC) (*ACM TACO* 2025) — Sign `7.43M` / Verify `2.53M` / Fixed `6.14M` / Unknown `3.93M op/s`
 - **SM3**: [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu) — `350.27 Gbps`
 - **SM4**: [caixianzhang/SM4-GCM](https://github.com/caixianzhang/SM4-GCM) — `934.89 Gbps`; [BESTICSP/SM4-CTR](https://github.com/BESTICSP/SM4-CTR) — `54.87 Gbps`
-- **SM9**: GAPS (*Cybersecurity* 2024, RTX 3080 68 SMs) Table 4 curve & pairing primitives and Table 2 scheme results
+- **SM9**: GAPS (*Cybersecurity* 2024, RTX 3080 68 SMs) Table 4 primitives & Table 2 scheme results; direct same-GPU **RTX 3080 (`sm_86`, 68 SMs)** v10.0 run achieves Pairing `815,453` vs `158,991.15 op/s` (**`5.13×`**) and GT fixed Exp **`34.33×`** (`5.13×–34.33×` across all 7 primitives)
 
 ---
 
