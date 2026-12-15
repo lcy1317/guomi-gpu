@@ -47,6 +47,11 @@ __device__ __constant__ uint32_t DC_SM2_P_MINUS_N[8] = {
     0xC62ABEDCu, 0xAC440BF6u, 0xDE39FAD5u, 0x8DFC2093u,
     0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u
 };
+// n * 2^256 mod p (precomputed Montgomery form of n mod p for zero-cost Verify x_exp+n check!)
+__device__ __constant__ uint32_t DC_SM2_N_MONT_P[8] = {
+    0x215B19C3u, 0xE785D89Fu, 0x726ECAD2u, 0xABD9208Fu,
+    0x53BBF408u, 0x21C6052Au, 0x7203DF6Cu, 0x215B19C2u
+};
 static constexpr uint32_t SM2_N_INV32 = 0x72350975u;
 
 __device__ __constant__ uint32_t DC_SM2_GX[8] = {
@@ -1575,8 +1580,7 @@ void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
 
     // CRITICAL GUARD: x1 = x_exp + n is a valid F_p coordinate (< p) ONLY when x_exp < p - n!
     if (u256_lt_const(x_exp, DC_SM2_P_MINUS_N)) {
-        U256 n_u, n_m; u256_load(n_u, DC_SM2_N);
-        fp_to_mont(n_m, n_u);
+        U256 n_m; u256_load(n_m, DC_SM2_N_MONT_P);
         fp_add(x_exp_m, x_exp_m, n_m);
         fp_mul(rhs, x_exp_m, z2);
         fp_sub(diff, VX, rhs);
@@ -1993,7 +1997,7 @@ bool verify_sm2_cuda(bool verbose) {
 
         // Message-level GPU ZA+SM3 sign/verify + CPU digest cross-check + tamper + strict DER checks
         const char* id_str = "alice_v93_test";
-        const char* msg_str = "guomi-gpu v9.3 strict SM2 audit message";
+        const char* msg_str = "guomi-gpu v10.0 strict SM2 audit message";
         size_t ioff = 0, ilen = strlen(id_str), moff = 0, mlen = strlen(msg_str);
         uint8_t valid = 0, bad_valid = 1;
         ok_pub_api &= sign_messages_batch_cuda(dA_be, exp_PA_be,
@@ -2159,7 +2163,7 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v9.3: Table=%.2f MB, w=%d, %d Distinct Keypairs) ===\n",
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v10.0: Table=%.2f MB, w=%d, %d Distinct Keypairs) ===\n",
            hw.name, tbl_bytes / 1048576.0, SM2_FIX_W, N_UNK);
 
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
@@ -2235,7 +2239,7 @@ void run_sm2_benchmark(int runs) {
 }
 
 // ============================================================================
-// Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v9.3 Hardened & Accelerated)
+// Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v10.0 Hardened & Accelerated)
 //   - Unbiased rejection-sampled CSPRNG (getrandom / /dev/urandom)
 //   - Strict private key validation 1 <= d <= n - 2
 //   - Strict ITU-T X.690 ASN.1 DER encode/decode

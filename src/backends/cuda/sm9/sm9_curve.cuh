@@ -1695,6 +1695,48 @@ static __device__ __noinline__ void sm9_fp12_mont_to_bytes_be(uint8_t out[384], 
     emit_fp2(320, w.c0.c0);
 }
 
+// Fast register-only GB/T 38635.2 SM9 H1 for 32-byte ID (16B-aligned uint4 __ldg fast path):
+__device__ __forceinline__ void sm9_h1_32_u4(U256& out, const uint8_t* __restrict__ ptr, uint8_t hid) {
+    const uint4* p4 = reinterpret_cast<const uint4*>(ptr);
+    uint4 q0 = __ldg(p4 + 0);
+    uint4 q1 = __ldg(p4 + 1);
+    uint32_t b0 = __byte_perm(q0.x, 0u, 0x0123u);
+    uint32_t b1 = __byte_perm(q0.y, 0u, 0x0123u);
+    uint32_t b2 = __byte_perm(q0.z, 0u, 0x0123u);
+    uint32_t b3 = __byte_perm(q0.w, 0u, 0x0123u);
+    uint32_t b4 = __byte_perm(q1.x, 0u, 0x0123u);
+    uint32_t b5 = __byte_perm(q1.y, 0u, 0x0123u);
+    uint32_t b6 = __byte_perm(q1.z, 0u, 0x0123u);
+    uint32_t b7 = __byte_perm(q1.w, 0u, 0x0123u);
+    uint32_t W[16];
+    W[0]  = (0x01u << 24) | (b0 >> 8);
+    W[1]  = (b0 << 24) | (b1 >> 8);
+    W[2]  = (b1 << 24) | (b2 >> 8);
+    W[3]  = (b2 << 24) | (b3 >> 8);
+    W[4]  = (b3 << 24) | (b4 >> 8);
+    W[5]  = (b4 << 24) | (b5 >> 8);
+    W[6]  = (b5 << 24) | (b6 >> 8);
+    W[7]  = (b6 << 24) | (b7 >> 8);
+    W[8]  = (b7 << 24) | ((uint32_t)hid << 16);
+    W[9]  = (1u << 16) | 0x00008000u;
+    W[10] = 0u; W[11] = 0u; W[12] = 0u; W[13] = 0u; W[14] = 0u;
+    W[15] = 38u * 8u;
+    uint32_t V1[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                      0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+    {
+        uint32_t W1[16];
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) W1[i] = W[i];
+        sm3_compress_reg_sm9(V1, W1);
+    }
+    W[9]  = (2u << 16) | 0x00008000u;
+    uint32_t V2[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
+                      0xa96f30bcu,0x163138aau,0xe38dee4du,0xb0fb0e4eu};
+    sm3_compress_reg_sm9(V2, W);
+    uint32_t Ha[10] = {V1[0],V1[1],V1[2],V1[3],V1[4],V1[5],V1[6],V1[7],V2[0],V2[1]};
+    sm9_ha_to_scalar(out, Ha);
+}
+
 // Fast register-only GB/T 38635.2 SM9 H1 for 32-byte ID:
 //   H1(ID || hid, N) hashes [0x01 || ID(32B) || hid(1B) || ct(4B)] = 38 bytes (single 64B SM3 block per ct!)
 __device__ __forceinline__ void sm9_h1_32(U256& out, const uint32_t* id_u32, uint8_t hid) {
@@ -1890,7 +1932,7 @@ static constexpr uint64_t G2_22_O1    = G2_22_H;
 static constexpr uint64_t G2_22_O2    = 2ULL * G2_22_H;
 static constexpr uint64_t G2_22_TOTAL = G2_22_O2 + G2_22_T; // 6,291,456 entries (768 MiB)
 
-// v8.0/v9.0 G2 w=26+26+Joint12 (zero-branch tight Babai -> 10 lookups / 9 adds, 11.52 GiB on >=16 GiB GPUs!)
+// v8.0/v10.0 G2 w=26+26+Joint12 (zero-branch tight Babai -> 10 lookups / 9 adds, 11.52 GiB on >=16 GiB GPUs!)
 static constexpr uint64_t G2_26J_H     = 1ULL << 25;                // 33,554,432 (4.000 GiB)
 static constexpr uint64_t G2_26J_MAXA  = 3841ULL;                   // > max |top_j| = 3840 (provable Babai bound, 0 CVP overhead!)
 static constexpr uint64_t G2_26J_COLS  = 2ULL * G2_26J_MAXA + 1ULL; // 7683 (cb in [-3841, +3841])
@@ -2546,6 +2588,30 @@ __device__ __forceinline__ void g1_xyzz_add_in(G1XYZZ& R, const G1XYZZ& P, const
     R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
 }
 
+// v10.0 Zero-Branch Absorbing-ZZZ==0 Exact XYZZ Adders:
+// If H==0 at ANY step, PP=H^2=0 & PPP=H^3=0 force ZZ=ZZZ=0 permanently (absorbing state!).
+// Checked ONCE at kernel exit to trigger exact fallback -> 0 hot-loop branches, 0 spills, 100% exact!
+__device__ __forceinline__ void g1_xyzz_add_aff_aff_fast(G1XYZZ& R, const G1Affine& P, const G1Affine& Q) {
+    U256 H, r, PP, PPP, Q1, X3, Y3, t;
+    fp_sub(H, Q.x, P.x); fp_sub(r, Q.y, P.y);
+    fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.x, PP);
+    fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
+    fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.y, PPP);
+    R.X = X3; R.Y = Y3; R.ZZ = PP; R.ZZZ = PPP; R.inf = false;
+}
+
+__device__ __forceinline__ void g1_xyzz_add_in_fast(G1XYZZ& R, const G1XYZZ& P, const G1Affine& Q) {
+    if (P.inf) { R.X = Q.x; R.Y = Q.y; fp_set_one(R.ZZ); fp_set_one(R.ZZZ); R.inf = false; return; }
+    U256 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
+    fp_mul(U2, Q.x, P.ZZ); fp_mul(S2, Q.y, P.ZZZ);
+    fp_sub(H, U2, P.X); fp_sub(r, S2, P.Y);
+    fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.X, PP);
+    fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
+    fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.Y, PPP);
+    fp_mul(ZZ3, P.ZZ, PP); fp_mul(ZZZ3, P.ZZZ, PPP);
+    R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
+}
+
 __device__ __forceinline__ void g2_dbl_in(G2Jac& R, const G2Jac& P) {
     if (P.inf || fp2_is_zero(P.Y)) { g2_set_inf(R); return; }
     Fp2 A, B, C, D, E, F, X3, Y3, Z3, t;
@@ -2613,6 +2679,27 @@ __device__ __forceinline__ void g2_xyzz_add_in(G2XYZZ& R, const G2XYZZ& P, const
         if (fp2_is_zero(r)) { g2_xyzz_dbl_aff(R, Q); return; }
         fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return;
     }
+    fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.X, PP);
+    fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
+    fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.Y, PPP);
+    fp2_mul_in(ZZ3, P.ZZ, PP); fp2_mul_in(ZZZ3, P.ZZZ, PPP);
+    R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
+}
+
+__device__ __forceinline__ void g2_xyzz_add_aff_aff_fast(G2XYZZ& R, const G2Affine& P, const G2Affine& Q) {
+    Fp2 H, r, PP, PPP, Q1, X3, Y3, t;
+    fp2_sub(H, Q.x, P.x); fp2_sub(r, Q.y, P.y);
+    fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.x, PP);
+    fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
+    fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.y, PPP);
+    R.X = X3; R.Y = Y3; R.ZZ = PP; R.ZZZ = PPP; R.inf = false;
+}
+
+__device__ __forceinline__ void g2_xyzz_add_in_fast(G2XYZZ& R, const G2XYZZ& P, const G2Affine& Q) {
+    if (P.inf) { R.X = Q.x; R.Y = Q.y; fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = false; return; }
+    Fp2 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
+    fp2_mul_in(U2, Q.x, P.ZZ); fp2_mul_in(S2, Q.y, P.ZZZ);
+    fp2_sub(H, U2, P.X); fp2_sub(r, S2, P.Y);
     fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.X, PP);
     fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
     fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.Y, PPP);

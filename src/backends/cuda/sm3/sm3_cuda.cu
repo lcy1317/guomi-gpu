@@ -167,30 +167,40 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
     }
 }
 
-// v9.0 High-occupancy multi-block SM3 kernel: 0-SMEM, 47-reg OCC=40 warps/SM + 100%-Coalesced SoA-uint4 streams!
-__global__ __launch_bounds__(256, 5)
+// v10.0 Software-Pipelined Multi-Block SM3: overlaps next block's 4x uint4 DRAM loads with 64-round compression!
+__global__ __launch_bounds__(256, 4)
 void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests,
                             int n_msgs, int blocks_per_msg) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= n_msgs) return;
     uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
     uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+    if (blocks_per_msg <= 0) return;
+    const uint4* ptr = in_blocks + (size_t)idx;
+    size_t nm = (size_t)n_msgs;
+    uint4 v0 = __ldcs(ptr);
+    uint4 v1 = __ldcs(ptr + nm);
+    uint4 v2 = __ldcs(ptr + nm * 2);
+    uint4 v3 = __ldcs(ptr + nm * 3);
+    #pragma unroll 1
     for (int b = 0; b < blocks_per_msg; ++b) {
-        size_t base = (size_t)b * 4 * (size_t)n_msgs + (size_t)idx;
-        uint4 v0 = __ldcs(in_blocks + base);
-        uint4 v1 = __ldcs(in_blocks + base + (size_t)n_msgs);
-        uint4 v2 = __ldcs(in_blocks + base + (size_t)n_msgs * 2);
-        uint4 v3 = __ldcs(in_blocks + base + (size_t)n_msgs * 3);
         uint32_t W[16] = {
             bswap32(v0.x), bswap32(v0.y), bswap32(v0.z), bswap32(v0.w),
             bswap32(v1.x), bswap32(v1.y), bswap32(v1.z), bswap32(v1.w),
             bswap32(v2.x), bswap32(v2.y), bswap32(v2.z), bswap32(v2.w),
             bswap32(v3.x), bswap32(v3.y), bswap32(v3.z), bswap32(v3.w)
         };
+        if (b + 1 < blocks_per_msg) {
+            ptr += nm * 4;
+            v0 = __ldcs(ptr);
+            v1 = __ldcs(ptr + nm);
+            v2 = __ldcs(ptr + nm * 2);
+            v3 = __ldcs(ptr + nm * 3);
+        }
         sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
     }
-    __stcs(out_digests + (size_t)idx,                  make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3)));
-    __stcs(out_digests + (size_t)idx + (size_t)n_msgs, make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7)));
+    __stcs(out_digests + (size_t)idx,      make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3)));
+    __stcs(out_digests + (size_t)idx + nm, make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7)));
 }
 
 // Standard padded SM3 kernel for arbitrary short messages (for GM/T 0004-2012 verification)

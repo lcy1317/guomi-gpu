@@ -87,28 +87,11 @@ __device__ __forceinline__ void fp4_sqr_lo(Fp2& r0, Fp2& r1, const Fp2& a, const
 }
 
 // ============================================================================
-// 1. Low-Register Inlined G2 Helpers for OCC=12 (+50% warps/SM!)
+// 1. Zero-Spill Absorbing-ZZZ==0 Exact G2 Helpers for OCC=12 (+50% warps/SM!)
 // ============================================================================
-__device__ __noinline__ void g2_xyzz_dbl_aff_lo(G2XYZZ& R, const G2Affine& Q) {
-    if (fp2_is_zero(Q.y)) { fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return; }
-    Fp2 U, V, W, S, M, X3, Y3, t;
-    fp2_dbl(U, Q.y);
-    fp2_sqr_lo_in(V, U);
-    fp2_mul_lo_in(W, U, V);
-    fp2_mul_lo_in(S, Q.x, V);
-    fp2_sqr_lo_in(t, Q.x); fp2_tpl(M, t);
-    fp2_sqr_lo_in(X3, M); fp2_dbl(t, S); fp2_sub(X3, X3, t);
-    fp2_sub(t, S, X3); fp2_mul_sub_lazy_lo(Y3, M, t, W, Q.y);
-    R.X = X3; R.Y = Y3; R.ZZ = V; R.ZZZ = W; R.inf = false;
-}
-
 __device__ __forceinline__ void g2_xyzz_add_aff_aff_168(G2XYZZ& R, const G2Affine& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, t;
     fp2_sub(H, Q.x, P.x); fp2_sub(r, Q.y, P.y);
-    if (fp2_is_zero(H)) {
-        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff_lo(R, Q); return; }
-        fp2_zero(R.X); fp2_zero(R.Y); fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = true; return;
-    }
     fp2_sqr_lo_in(PP, H); fp2_mul_lo_in(PPP, H, PP); fp2_mul_lo_in(Q1, P.x, PP);
     fp2_sqr_lo_in(R.X, r); fp2_sub(R.X, R.X, PPP); fp2_dbl(t, Q1); fp2_sub(R.X, R.X, t);
     fp2_sub(t, Q1, R.X); fp2_mul_sub_lazy_lo(R.Y, r, t, P.y, PPP);
@@ -120,10 +103,6 @@ __device__ __forceinline__ void g2_xyzz_add_168(G2XYZZ& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, t;
     fp2_mul_lo_in(H, Q.x, P.ZZ);   fp2_sub(H, H, P.X);
     fp2_mul_lo_in(r, Q.y, P.ZZZ);  fp2_sub(r, r, P.Y);
-    if (fp2_is_zero(H)) {
-        if (fp2_is_zero(r)) { g2_xyzz_dbl_aff_lo(P, Q); return; }
-        fp2_zero(P.X); fp2_zero(P.Y); fp2_set_one(P.ZZ); fp2_set_one(P.ZZZ); P.inf = true; return;
-    }
     fp2_sqr_lo_in(PP, H);
     fp2_mul_lo_in(PPP, H, PP);
     fp2_mul_lo_in(Q1, P.X, PP);
@@ -303,13 +282,11 @@ __device__ __forceinline__ void fp6_mul_01_s64(Fp6& r, const uint32_t* s_a, cons
         U544 u0, u1;
         u544_sub2(u0, a0b0.c0, t0.c1);
         u544_add(u1, a0b0.c1, t0.c0);
-        fp_mont_red_u544_small<true>(r.c0.c0, u0);
-        fp_mont_red_u544_small<true>(r.c0.c1, u1);
+        fp_mont_red_u544_small_x2<true>(r.c0.c0, u0, r.c0.c1, u1);
         fp2_mul_u544_lo(t0, a2, b0);
         u544_add(t0.c0, t0.c0, a1b1.c0);
         u544_add(t0.c1, t0.c1, a1b1.c1);
-        fp_mont_red_u544_small<true>(r.c2.c0, t0.c0);
-        fp_mont_red_u544_small<true>(r.c2.c1, t0.c1);
+        fp_mont_red_u544_small_x2<true>(r.c2.c0, t0.c0, r.c2.c1, t0.c1);
     }
     {
         Fp2 a0, a1, s0, s1;
