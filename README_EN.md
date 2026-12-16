@@ -127,7 +127,7 @@ To match the exact GAPS (*Cybersecurity* 2024, Table 3) GPU hardware (**RTX 3080
 
 ## 3. 12-GPU Cross-Architecture Matrix & Interactive Dashboard (Full v12.0)
 
-- **Full Dataset & Visualization**: **[Live Interactive Dashboard (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [360-Row Matrix CSV](benchmarks/results/guomi_v9_gpu_matrix.csv) · [Local Offline Page (`docs/index.html`)](docs/index.html)
+- **Full Dataset & Visualization**: **[Live Interactive Dashboard (`lcy1317.github.io/guomi-gpu`)](https://lcy1317.github.io/guomi-gpu/)** · [360-Row Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Local Offline Page (`docs/index.html`)](docs/index.html)
 - **Environment Note**: All 12 GPUs (**7 Dedicated Bare-Metal + 5 Vast.ai Reference**) have been uniformly benchmarked on **`v12.0`** across all 30 operators (`360/360` rows verified, `35/35` compliance PASS, zero `N/A` rows). The 5 `Vast.ai` entries serve **strictly as same-instance relative speedup & identical RTX 3080 vs GAPS paper references**.
 
 | GPU Model | Version | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing (vs GAPS T4) | SM9-IBS Verify (cached / Full) |
