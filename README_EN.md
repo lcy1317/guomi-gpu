@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-> **Scope & Attribution Notice**: This project is **NOT an academic work**; it is provided for engineers and practitioners who have SM (Chinese commercial cryptography) computation optimization needs. Released under the [MIT License](LICENSE): any use, modification, integration, or redistribution **must NOT claim this project as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while retaining the original copyright and license notice.
+> **License & Attribution Notice**: Provided for engineers and practitioners who have SM (Chinese commercial cryptography) computation optimization needs. Released under the [MIT License](LICENSE): any use, modification, integration, or redistribution **must NOT claim this project as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while retaining the original copyright and license notice.
 
 High-performance GPU acceleration framework for core SM cryptographic algorithms (**SM2 / SM3 / SM4 / SM9**), providing a primary **CUDA** backend, a **CPU** reference verification backend, and GB/T-compliant C++ batch APIs for application integration (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
 
@@ -201,7 +201,6 @@ guomi-gpu/
 
 ## 6. License, Attribution Notice & References
 
-- **Non-Academic Scope**: This project is **NOT an academic work**; it is provided solely for engineers and practitioners who need SM cryptographic computation optimization, and is not published as an academic paper or academic benchmark.
 - **Open-Source License & Attribution**: Licensed under the **[MIT License](LICENSE)**. Any individual, team, or organization using, modifying, integrating, or redistributing this project (in whole or in part, including source code, algorithmic implementations, or benchmark data) **must NOT claim it as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while preserving the original copyright and [MIT License](LICENSE) notice.
 - **Roadmap**: OpenCL cross-vendor backend, KUDA compatibility layer, SM4-GCM authenticated encryption, and Python / Go bindings.
 

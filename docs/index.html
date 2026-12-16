@@ -986,11 +986,11 @@ const I18N = {
     heroTitle: `<span>guomi-gpu v12.0</span> 全域 12-GPU 国密 CUDA 性能交互看板`,
     heroSub: `覆盖 <strong>RTX 30 (sm_86)</strong>、<strong>RTX 40 (sm_89)</strong>、<strong>RTX 50 (sm_120)</strong> 与 <strong>NVIDIA B200 (sm_100)</strong> 共 12 款 GPU。全部 12 卡（<strong>7 款自有裸机 + 5 款 Vast.ai 云端参考</strong>）均已统一升级至 <strong>v12.0</strong>，通过 35/35 GM/T 合规与全部 30 项算子实测（0 缺失）；新增同款 <strong>RTX 3080 (68 SMs)</strong> 直接同卡对拍 GAPS 论文 Table 4（Pairing <strong>5.92×</strong>，GT fixed <strong>31.54×</strong>），RTX 5060 Ti 在更严 v12 尺下 24 项去重 UB 达 <strong>95.35%</strong>（全部 ≤100%，v11 基线尺 99.47%）。`,
     btnExpAll: "⬇ 导出完整 CSV (360 行)", rawCsv: "📄 原始 CSV", ghSrc: "💻 GitHub 源码",
-    noticeHtml: `<div><strong>版本口径、Vast.ai 参考与非学术/开源署名声明：</strong>
+    noticeHtml: `<div><strong>版本口径、Vast.ai 参考与开源署名声明：</strong>
         标注 <span class="src-tag vast">Vast.ai 参考</span> 的 5 款设备（<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>）采自租赁容器，受宿主机功耗墙、虚拟化调度或散热影响，<strong>仅作「同实例开源基线 vs guomi-gpu」及同卡 RTX 3080 对照 GAPS 论文参考</strong>；其余 7 款（含 <code>RTX 4070 SUPER</code>）均为自有裸机实测。</div>
       <div class="vn-sub">
         • <strong>全量 v12.0 统一实测</strong>：全部 12 款 GPU 均已统一更新为 <span class="ver-tag v10">v12.0</span>（360/360 行通过 35/35 合规测试与批输出校验，0 缺失项）。<br>
-        • <strong>非学术与开源署名声明</strong>：本项目<strong>非学术工作</strong>，供有 SM 计算优化需求的人使用；基于 MIT 开源，<strong>不得声称自研</strong>，使用/修改/再分发须明确标注来源（<code>guomi-gpu</code> / <code>lcy1317</code>）。<br>
+        • <strong>开源与署名声明</strong>：本项目供有 SM 计算优化需求的人使用；基于 MIT 开源，<strong>不得声称自研</strong>，使用/修改/再分发须明确标注来源（<code>guomi-gpu</code> / <code>lcy1317</code>）。<br>
         • <strong>同卡 RTX 3080 对拍 GAPS 与跨口径隔离</strong>：GAPS 论文（<em>Cybersecurity</em> 2024）实验平台为 <strong>RTX 3080 (10GB, 68 SMs)</strong>，其 <strong>Table 4</strong> 为底层椭圆曲线与配对原语（Pairing <code>158,991.15 op/s</code>），本仓库现已在同款标准 340W <strong>RTX 3080 (68 SMs)</strong> 上完成全量 <code>v12.0</code> 补测（Pairing <code>940,585 op/s</code> = <strong>5.92×</strong> 同卡加速，GT fixed <strong>31.54×</strong>）；<strong>Table 2</strong> 含主机分配与 PCIe 时延，故 <code>SM9 Schemes</code> 均标为 <code>跨口径</code> 不混算加速比。
       </div>`,
     algoTitle: "四大国密算法 CUDA 引擎与 v12.0 核心技术",
@@ -1015,7 +1015,7 @@ const I18N = {
     ubBoxDesc: `同步收紧奇偶分轨硬件上限（<code>SM9 21.50</code> / <code>SM2 33.39 Gmul/s</code>）与算法下界，<strong>24/24 算子全部严格 ≤100%</strong>：去重均值 <strong style="color:#34d399">95.35%</strong> · 25 项兼容 <strong style="color:#67e8f9">95.51%</strong>（沿用 v11 基线尺达 99.47%）。`,
     e2eBoxTitle: "Tier-3 主机到主机端到端（0 MB 常驻表）",
     coldHtml: `<strong>全新进程真冷启动 (<code>--cold</code>, 含 CUDA 上下文初始化, 均 PASS)</strong>：<code>sm3</code> 86.43 ms · <code>sm4_ctr</code> 87.83 ms · <code>sm4_ecb</code> 85.78 ms · <code>sm2_keygen</code> 94.27 ms · <code>sm9_ibs_keygen</code> 118.33 ms · <code>sm9_ibe_keygen</code> 127.13 ms · <code>sm9_ka_keygen</code> 120.01 ms`,
-    footerHtml: `<div><strong>guomi-gpu v12.0</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · 本项目非学术工作，供有 SM 计算优化需求的人使用 · MIT License（不得声称自研，须明确标注来源 <code>guomi-gpu</code> / <code>lcy1317</code>）</div>
+    footerHtml: `<div><strong>guomi-gpu v12.0</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · 面向 SM 计算优化的高性能开源框架 · MIT License（不得声称自研，须明确标注来源 <code>guomi-gpu</code> / <code>lcy1317</code>）</div>
       <div>同卡开源基线：SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, Table 4 &amp; Table 2, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["峰值 SM3 哈希吞吐", "峰值 SM4 分组加密", "峰值 SM2 签名吞吐", "峰值 SM9 最优对运算", "峰值 SM9-IBS 完整验签"],
     kpiHint: "点击看图 →",
@@ -1044,7 +1044,7 @@ const I18N = {
         The 5 <span class="src-tag vast">Vast.ai Ref</span> GPUs (<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>) ran in rented containers and serve <strong>strictly as same-instance relative speedup &amp; same-GPU RTX 3080 vs GAPS references</strong>; the other 7 GPUs (including <code>RTX 4070 SUPER</code>) are dedicated bare-metal runs.</div>
       <div class="vn-sub">
         • <strong>Unified v12.0 Verification</strong>: All 12 GPUs run <span class="ver-tag v10">v12.0</span> (360/360 verified rows, 35/35 compliance tests + post-benchmark batch verification, zero missing entries).<br>
-        • <strong>Non-Academic &amp; Attribution Notice</strong>: This project is <strong>NOT an academic work</strong>; it is provided for engineers needing SM cryptographic optimization. Released under MIT License — <strong>must NOT be claimed as self-developed</strong>; clearly attribute <code>guomi-gpu</code> / <code>lcy1317</code>.<br>
+        • <strong>License &amp; Attribution Notice</strong>: Provided for engineers needing SM cryptographic optimization. Released under MIT License — <strong>must NOT be claimed as self-developed</strong>; clearly attribute <code>guomi-gpu</code> / <code>lcy1317</code>.<br>
         • <strong>Same-GPU RTX 3080 vs GAPS &amp; Cross-Scope Isolation</strong>: GAPS (<em>Cybersecurity</em> 2024) evaluated SM9 on an <strong>RTX 3080 (10GB, 68 SMs)</strong>. We directly benchmarked <code>guomi-gpu v12.0</code> on an identical 340W <strong>RTX 3080 (68 SMs)</strong> against GAPS <strong>Table 4</strong> (Pairing <code>940,585</code> vs <code>158,991.15 op/s</code> = <strong>5.92×</strong> same-GPU; GT fixed <strong>31.54×</strong>). <strong>Table 2</strong> includes host alloc &amp; PCIe, so all <code>SM9 Schemes</code> rows remain isolated as <code>Cross-scope</code>.
       </div>`,
     algoTitle: "Four SM Algorithm CUDA Engines & v12.0 Core Architecture",
@@ -1069,7 +1069,7 @@ const I18N = {
     ubBoxDesc: `Strictly tightened Parity-Split hardware ceilings (<code>SM9 21.50</code> / <code>SM2 33.39 Gmul/s</code>) &amp; algorithmic C_min — <strong>all 24 ops strictly ≤100%</strong>: dedup mean <strong style="color:#34d399">95.35%</strong> · 25-op compat <strong style="color:#67e8f9">95.51%</strong> (prior v11 ruler: 99.47%).`,
     e2eBoxTitle: "Tier-3 Host-to-Host End-to-End (0 MB Resident Tables)",
     coldHtml: `<strong>Fresh-Process True Cold Start (<code>--cold</code>, incl. CUDA init, all PASS)</strong>: <code>sm3</code> 86.43 ms · <code>sm4_ctr</code> 87.83 ms · <code>sm4_ecb</code> 85.78 ms · <code>sm2_keygen</code> 94.27 ms · <code>sm9_ibs_keygen</code> 118.33 ms · <code>sm9_ibe_keygen</code> 127.13 ms · <code>sm9_ka_keygen</code> 120.01 ms`,
-    footerHtml: `<div><strong>guomi-gpu v12.0</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · Non-academic engineering project for SM crypto optimization · MIT License (do NOT claim self-developed; attribute <code>guomi-gpu</code> / <code>lcy1317</code>)</div>
+    footerHtml: `<div><strong>guomi-gpu v12.0</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · High-performance open-source CUDA framework for SM crypto · MIT License (do NOT claim self-developed; attribute <code>guomi-gpu</code> / <code>lcy1317</code>)</div>
       <div>Same-GPU Open-Source Baselines: SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, Table 4 &amp; Table 2, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["Peak SM3 Hash", "Peak SM4 Cipher", "Peak SM2 Sign", "Peak SM9 Pairing", "Peak SM9-IBS Verify"],
     kpiHint: "Jump to chart →",
