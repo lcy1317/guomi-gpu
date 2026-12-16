@@ -384,89 +384,123 @@ static constexpr uint32_t SM9_Q_BARRETT_LO = 0x67980E09u; // floor(2^64 / (Q[7]+
     "addc.u32    %2, %2, 0;\n\t" \
     : "+r"(lo), "+r"(mid), "+r"(hi) : "r"(x))
 
-// v8.0 Interleaved Dual-Chain ILP=2 Comba 8x32 -> 512 multiply (2 independent products in lockstep!)
-__device__ __forceinline__ void fp_mul_u512_x2(
-    U512& r1, const U256& a1, const U256& b1,
-    U512& r2, const U256& a2, const U256& b2)
-{
-    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
-    #define ST2(i, j) \
-        SM9_MAD96(l1, m1, h1, a1.v[i], b1.v[j]); \
-        SM9_MAD96(l2, m2, h2, a2.v[i], b2.v[j]);
-    #define FN2(k) \
-        r1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0; \
-        r2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0;
-    ST2(0,0); FN2(0);
-    ST2(0,1); ST2(1,0); FN2(1);
-    ST2(0,2); ST2(1,1); ST2(2,0); FN2(2);
-    ST2(0,3); ST2(1,2); ST2(2,1); ST2(3,0); FN2(3);
-    ST2(0,4); ST2(1,3); ST2(2,2); ST2(3,1); ST2(4,0); FN2(4);
-    ST2(0,5); ST2(1,4); ST2(2,3); ST2(3,2); ST2(4,1); ST2(5,0); FN2(5);
-    ST2(0,6); ST2(1,5); ST2(2,4); ST2(3,3); ST2(4,2); ST2(5,1); ST2(6,0); FN2(6);
-    ST2(0,7); ST2(1,6); ST2(2,5); ST2(3,4); ST2(4,3); ST2(5,2); ST2(6,1); ST2(7,0); FN2(7);
-    ST2(1,7); ST2(2,6); ST2(3,5); ST2(4,4); ST2(5,3); ST2(6,2); ST2(7,1); FN2(8);
-    ST2(2,7); ST2(3,6); ST2(4,5); ST2(5,4); ST2(6,3); ST2(7,2); FN2(9);
-    ST2(3,7); ST2(4,6); ST2(5,5); ST2(6,4); ST2(7,3); FN2(10);
-    ST2(4,7); ST2(5,6); ST2(6,5); ST2(7,4); FN2(11);
-    ST2(5,7); ST2(6,6); ST2(7,5); FN2(12);
-    ST2(6,7); ST2(7,6); FN2(13);
-    ST2(7,7); FN2(14);
-    r1.v[15] = l1; r2.v[15] = l2;
-    #undef ST2
-    #undef FN2
-}
-
-// Comba 8x32 -> 512 multiply (64 MAD96s, 3-reg accumulator!)
+// v12.0 Even/Odd Parity-Split 8x32 -> 512 Multiply (0 MOV, 0 per-product IADD3.X!)
 __device__ __forceinline__ void fp_mul_u512(U512& s, const U256& a, const U256& b) {
     uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7];
     uint32_t b0=b.v[0],b1=b.v[1],b2=b.v[2],b3=b.v[3],b4=b.v[4],b5=b.v[5],b6=b.v[6],b7=b.v[7];
-    uint32_t lo=0, mid=0, hi=0;
-    #define STEP(idx) s.v[idx] = lo; lo = mid; mid = hi; hi = 0;
-    SM9_MAD96(lo,mid,hi,a0,b0); STEP(0);
-    SM9_MAD96(lo,mid,hi,a0,b1); SM9_MAD96(lo,mid,hi,a1,b0); STEP(1);
-    SM9_MAD96(lo,mid,hi,a0,b2); SM9_MAD96(lo,mid,hi,a1,b1); SM9_MAD96(lo,mid,hi,a2,b0); STEP(2);
-    SM9_MAD96(lo,mid,hi,a0,b3); SM9_MAD96(lo,mid,hi,a1,b2); SM9_MAD96(lo,mid,hi,a2,b1); SM9_MAD96(lo,mid,hi,a3,b0); STEP(3);
-    SM9_MAD96(lo,mid,hi,a0,b4); SM9_MAD96(lo,mid,hi,a1,b3); SM9_MAD96(lo,mid,hi,a2,b2); SM9_MAD96(lo,mid,hi,a3,b1); SM9_MAD96(lo,mid,hi,a4,b0); STEP(4);
-    SM9_MAD96(lo,mid,hi,a0,b5); SM9_MAD96(lo,mid,hi,a1,b4); SM9_MAD96(lo,mid,hi,a2,b3); SM9_MAD96(lo,mid,hi,a3,b2); SM9_MAD96(lo,mid,hi,a4,b1); SM9_MAD96(lo,mid,hi,a5,b0); STEP(5);
-    SM9_MAD96(lo,mid,hi,a0,b6); SM9_MAD96(lo,mid,hi,a1,b5); SM9_MAD96(lo,mid,hi,a2,b4); SM9_MAD96(lo,mid,hi,a3,b3); SM9_MAD96(lo,mid,hi,a4,b2); SM9_MAD96(lo,mid,hi,a5,b1); SM9_MAD96(lo,mid,hi,a6,b0); STEP(6);
-    SM9_MAD96(lo,mid,hi,a0,b7); SM9_MAD96(lo,mid,hi,a1,b6); SM9_MAD96(lo,mid,hi,a2,b5); SM9_MAD96(lo,mid,hi,a3,b4); SM9_MAD96(lo,mid,hi,a4,b3); SM9_MAD96(lo,mid,hi,a5,b2); SM9_MAD96(lo,mid,hi,a6,b1); SM9_MAD96(lo,mid,hi,a7,b0); STEP(7);
-    SM9_MAD96(lo,mid,hi,a1,b7); SM9_MAD96(lo,mid,hi,a2,b6); SM9_MAD96(lo,mid,hi,a3,b5); SM9_MAD96(lo,mid,hi,a4,b4); SM9_MAD96(lo,mid,hi,a5,b3); SM9_MAD96(lo,mid,hi,a6,b2); SM9_MAD96(lo,mid,hi,a7,b1); STEP(8);
-    SM9_MAD96(lo,mid,hi,a2,b7); SM9_MAD96(lo,mid,hi,a3,b6); SM9_MAD96(lo,mid,hi,a4,b5); SM9_MAD96(lo,mid,hi,a5,b4); SM9_MAD96(lo,mid,hi,a6,b3); SM9_MAD96(lo,mid,hi,a7,b2); STEP(9);
-    SM9_MAD96(lo,mid,hi,a3,b7); SM9_MAD96(lo,mid,hi,a4,b6); SM9_MAD96(lo,mid,hi,a5,b5); SM9_MAD96(lo,mid,hi,a6,b4); SM9_MAD96(lo,mid,hi,a7,b3); STEP(10);
-    SM9_MAD96(lo,mid,hi,a4,b7); SM9_MAD96(lo,mid,hi,a5,b6); SM9_MAD96(lo,mid,hi,a6,b5); SM9_MAD96(lo,mid,hi,a7,b4); STEP(11);
-    SM9_MAD96(lo,mid,hi,a5,b7); SM9_MAD96(lo,mid,hi,a6,b6); SM9_MAD96(lo,mid,hi,a7,b5); STEP(12);
-    SM9_MAD96(lo,mid,hi,a6,b7); SM9_MAD96(lo,mid,hi,a7,b6); STEP(13);
-    SM9_MAD96(lo,mid,hi,a7,b7); STEP(14);
-    s.v[15] = lo;
-    #undef STEP
+    uint32_t e0,e1,e2,e3,e4,e5,e6,e7,e8,e9,e10,e11,e12,e13,e14,e15;
+    uint32_t o0,o1,o2,o3,o4,o5,o6,o7,o8,o9,o10,o11,o12,o13,oc;
+    asm("mul.lo.u32 %0,%16,%17;\n\tmul.hi.u32 %1,%16,%17;\n\tmul.lo.u32 %8,%16,%18;\n\tmul.hi.u32 %9,%16,%18;\n\t"
+        "mul.lo.u32 %2,%16,%19;\n\tmul.hi.u32 %3,%16,%19;\n\tmul.lo.u32 %10,%16,%20;\n\tmul.hi.u32 %11,%16,%20;\n\t"
+        "mul.lo.u32 %4,%16,%21;\n\tmul.hi.u32 %5,%16,%21;\n\tmul.lo.u32 %12,%16,%22;\n\tmul.hi.u32 %13,%16,%22;\n\t"
+        "mul.lo.u32 %6,%16,%23;\n\tmul.hi.u32 %7,%16,%23;\n\tmul.lo.u32 %14,%16,%24;\n\tmul.hi.u32 %15,%16,%24;\n\t"
+        : "=r"(e0),"=r"(e1),"=r"(e2),"=r"(e3),"=r"(e4),"=r"(e5),"=r"(e6),"=r"(e7),
+          "=r"(o0),"=r"(o1),"=r"(o2),"=r"(o3),"=r"(o4),"=r"(o5),"=r"(o6),"=r"(o7)
+        : "r"(a0),"r"(b0),"r"(b1),"r"(b2),"r"(b3),"r"(b4),"r"(b5),"r"(b6),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(o0),"+r"(o1),"+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"=r"(o8) : "r"(a1),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,0;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(e2),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"=r"(e8),"=r"(e9) : "r"(a1),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(e2),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"=r"(e10) : "r"(a2),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"=r"(o9) : "r"(a2),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"=r"(o10) : "r"(a3),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"=r"(e11) : "r"(a3),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"=r"(e12) : "r"(a4),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"=r"(o11) : "r"(a4),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"=r"(o12) : "r"(a5),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"=r"(e13) : "r"(a5),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"=r"(e14) : "r"(a6),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"+r"(o12),"=r"(o13) : "r"(a6),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("mad.lo.cc.u32 %0,%9,%10,%0;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\tmadc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\tmadc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"+r"(o12),"+r"(o13),"=r"(oc) : "r"(a7),"r"(b0),"r"(b2),"r"(b4),"r"(b6));
+    asm("mad.lo.cc.u32 %0,%8,%9,%0;\n\tmadc.hi.cc.u32 %1,%8,%9,%1;\n\tmadc.lo.cc.u32 %2,%8,%10,%2;\n\tmadc.hi.cc.u32 %3,%8,%10,%3;\n\t"
+        "madc.lo.cc.u32 %4,%8,%11,%4;\n\tmadc.hi.cc.u32 %5,%8,%11,%5;\n\tmadc.lo.cc.u32 %6,%8,%12,%6;\n\tmadc.hi.u32 %7,%8,%12,0;\n\t"
+        : "+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"+r"(e14),"=r"(e15) : "r"(a7),"r"(b1),"r"(b3),"r"(b5),"r"(b7));
+    asm("add.cc.u32 %0,%0,%15;\n\taddc.cc.u32 %1,%1,%16;\n\taddc.cc.u32 %2,%2,%17;\n\taddc.cc.u32 %3,%3,%18;\n\t"
+        "addc.cc.u32 %4,%4,%19;\n\taddc.cc.u32 %5,%5,%20;\n\taddc.cc.u32 %6,%6,%21;\n\taddc.cc.u32 %7,%7,%22;\n\t"
+        "addc.cc.u32 %8,%8,%23;\n\taddc.cc.u32 %9,%9,%24;\n\taddc.cc.u32 %10,%10,%25;\n\taddc.cc.u32 %11,%11,%26;\n\t"
+        "addc.cc.u32 %12,%12,%27;\n\taddc.cc.u32 %13,%13,%28;\n\taddc.u32 %14,%14,%29;\n\t"
+        : "+r"(e1),"+r"(e2),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),
+          "+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"+r"(e14),"+r"(e15)
+        : "r"(o0),"r"(o1),"r"(o2),"r"(o3),"r"(o4),"r"(o5),"r"(o6),"r"(o7),
+          "r"(o8),"r"(o9),"r"(o10),"r"(o11),"r"(o12),"r"(o13),"r"(oc));
+    s.v[0]=e0; s.v[1]=e1; s.v[2]=e2; s.v[3]=e3; s.v[4]=e4; s.v[5]=e5; s.v[6]=e6; s.v[7]=e7;
+    s.v[8]=e8; s.v[9]=e9; s.v[10]=e10; s.v[11]=e11; s.v[12]=e12; s.v[13]=e13; s.v[14]=e14; s.v[15]=e15;
 }
 
-// Comba 8x32 -> 512 squaring (ONLY 36 products!)
+// v12.0 Even/Odd Parity-Split 8x32 -> 512 Squaring (ONLY 36 products, 0 MOV, 0 per-product IADD3.X!)
 __device__ __forceinline__ void fp_sqr_u512(U512& s, const U256& a) {
     uint32_t a0=a.v[0],a1=a.v[1],a2=a.v[2],a3=a.v[3],a4=a.v[4],a5=a.v[5],a6=a.v[6],a7=a.v[7];
-    uint32_t lo=0, mid=0, hi=0;
-    #define STEP(idx) s.v[idx] = lo; lo = mid; mid = hi; hi = 0;
-    SM9_MAD96(lo,mid,hi,a0,a1); STEP(1);
-    SM9_MAD96(lo,mid,hi,a0,a2); STEP(2);
-    SM9_MAD96(lo,mid,hi,a0,a3); SM9_MAD96(lo,mid,hi,a1,a2); STEP(3);
-    SM9_MAD96(lo,mid,hi,a0,a4); SM9_MAD96(lo,mid,hi,a1,a3); STEP(4);
-    SM9_MAD96(lo,mid,hi,a0,a5); SM9_MAD96(lo,mid,hi,a1,a4); SM9_MAD96(lo,mid,hi,a2,a3); STEP(5);
-    SM9_MAD96(lo,mid,hi,a0,a6); SM9_MAD96(lo,mid,hi,a1,a5); SM9_MAD96(lo,mid,hi,a2,a4); STEP(6);
-    SM9_MAD96(lo,mid,hi,a0,a7); SM9_MAD96(lo,mid,hi,a1,a6); SM9_MAD96(lo,mid,hi,a2,a5); SM9_MAD96(lo,mid,hi,a3,a4); STEP(7);
-    SM9_MAD96(lo,mid,hi,a1,a7); SM9_MAD96(lo,mid,hi,a2,a6); SM9_MAD96(lo,mid,hi,a3,a5); STEP(8);
-    SM9_MAD96(lo,mid,hi,a2,a7); SM9_MAD96(lo,mid,hi,a3,a6); SM9_MAD96(lo,mid,hi,a4,a5); STEP(9);
-    SM9_MAD96(lo,mid,hi,a3,a7); SM9_MAD96(lo,mid,hi,a4,a6); STEP(10);
-    SM9_MAD96(lo,mid,hi,a4,a7); SM9_MAD96(lo,mid,hi,a5,a6); STEP(11);
-    SM9_MAD96(lo,mid,hi,a5,a7); STEP(12);
-    SM9_MAD96(lo,mid,hi,a6,a7); STEP(13);
-    s.v[14] = lo;
-    #undef STEP
-    s.v[15] = s.v[14] >> 31;
-    #pragma unroll
-    for (int i = 14; i >= 2; --i) s.v[i] = __funnelshift_l(s.v[i-1], s.v[i], 1);
-    s.v[1] <<= 1;
-    asm volatile(
-        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
+    uint32_t o0,o1,o2,o3,o4,o5,o6,o7,o8,o9,o10,o11,o12,o13;
+    uint32_t e2,e3,e4,e5,e6,e7,e8,e9,e10,e11,e12,e13;
+    asm("mul.lo.u32 %0,%14,%15;\n\tmul.hi.u32 %1,%14,%15;\n\tmul.lo.u32 %8,%14,%16;\n\tmul.hi.u32 %9,%14,%16;\n\t"
+        "mul.lo.u32 %2,%14,%17;\n\tmul.hi.u32 %3,%14,%17;\n\tmul.lo.u32 %10,%14,%18;\n\tmul.hi.u32 %11,%14,%18;\n\t"
+        "mul.lo.u32 %4,%14,%19;\n\tmul.hi.u32 %5,%14,%19;\n\tmul.lo.u32 %12,%14,%20;\n\tmul.hi.u32 %13,%14,%20;\n\t"
+        "mul.lo.u32 %6,%14,%21;\n\tmul.hi.u32 %7,%14,%21;\n\t"
+        : "=r"(o0),"=r"(o1),"=r"(o2),"=r"(o3),"=r"(o4),"=r"(o5),"=r"(o6),"=r"(o7),
+          "=r"(e2),"=r"(e3),"=r"(e4),"=r"(e5),"=r"(e6),"=r"(e7)
+        : "r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(a4),"r"(a5),"r"(a6),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%7,%8,%0;\n\tmadc.hi.cc.u32 %1,%7,%8,%1;\n\tmadc.lo.cc.u32 %2,%7,%9,%2;\n\tmadc.hi.cc.u32 %3,%7,%9,%3;\n\t"
+        "madc.lo.cc.u32 %4,%7,%10,%4;\n\tmadc.hi.cc.u32 %5,%7,%10,%5;\n\taddc.u32 %6,0,0;\n\t"
+        : "+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"=r"(o8) : "r"(a1),"r"(a2),"r"(a4),"r"(a6));
+    asm("mad.lo.cc.u32 %0,%6,%7,%0;\n\tmadc.hi.cc.u32 %1,%6,%7,%1;\n\tmadc.lo.cc.u32 %2,%6,%8,%2;\n\tmadc.hi.cc.u32 %3,%6,%8,%3;\n\t"
+        "madc.lo.cc.u32 %4,%6,%9,0;\n\tmadc.hi.u32 %5,%6,%9,0;\n\t"
+        : "+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"=r"(e8),"=r"(e9) : "r"(a1),"r"(a3),"r"(a5),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%6,%7,%0;\n\tmadc.hi.cc.u32 %1,%6,%7,%1;\n\tmadc.lo.cc.u32 %2,%6,%8,%2;\n\tmadc.hi.cc.u32 %3,%6,%8,%3;\n\t"
+        "madc.lo.cc.u32 %4,%6,%9,%4;\n\tmadc.hi.u32 %5,%6,%9,0;\n\t"
+        : "+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"=r"(o9) : "r"(a2),"r"(a3),"r"(a5),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%5,%6,%0;\n\tmadc.hi.cc.u32 %1,%5,%6,%1;\n\tmadc.lo.cc.u32 %2,%5,%7,%2;\n\tmadc.hi.cc.u32 %3,%5,%7,%3;\n\taddc.u32 %4,0,0;\n\t"
+        : "+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"=r"(e10) : "r"(a2),"r"(a4),"r"(a6));
+    asm("mad.lo.cc.u32 %0,%5,%6,%0;\n\tmadc.hi.cc.u32 %1,%5,%6,%1;\n\tmadc.lo.cc.u32 %2,%5,%7,%2;\n\tmadc.hi.cc.u32 %3,%5,%7,%3;\n\taddc.u32 %4,0,0;\n\t"
+        : "+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"=r"(o10) : "r"(a3),"r"(a4),"r"(a6));
+    asm("mad.lo.cc.u32 %0,%4,%5,%0;\n\tmadc.hi.cc.u32 %1,%4,%5,%1;\n\tmadc.lo.cc.u32 %2,%4,%6,%2;\n\tmadc.hi.u32 %3,%4,%6,0;\n\t"
+        : "+r"(e8),"+r"(e9),"+r"(e10),"=r"(e11) : "r"(a3),"r"(a5),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%4,%5,%0;\n\tmadc.hi.cc.u32 %1,%4,%5,%1;\n\tmadc.lo.cc.u32 %2,%4,%6,%2;\n\tmadc.hi.u32 %3,%4,%6,0;\n\t"
+        : "+r"(o8),"+r"(o9),"+r"(o10),"=r"(o11) : "r"(a4),"r"(a5),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%3,%4,%0;\n\tmadc.hi.cc.u32 %1,%3,%4,%1;\n\taddc.u32 %2,0,0;\n\t"
+        : "+r"(e10),"+r"(e11),"=r"(e12) : "r"(a4),"r"(a6));
+    asm("mad.lo.cc.u32 %0,%3,%4,%0;\n\tmadc.hi.cc.u32 %1,%3,%4,%1;\n\taddc.u32 %2,0,0;\n\t"
+        : "+r"(o10),"+r"(o11),"=r"(o12) : "r"(a5),"r"(a6));
+    asm("mad.lo.cc.u32 %0,%2,%3,%0;\n\tmadc.hi.u32 %1,%2,%3,0;\n\t" : "+r"(e12),"=r"(e13) : "r"(a5),"r"(a7));
+    asm("mad.lo.cc.u32 %0,%2,%3,%0;\n\tmadc.hi.u32 %1,%2,%3,0;\n\t" : "+r"(o12),"=r"(o13) : "r"(a6),"r"(a7));
+    asm("add.cc.u32 %0,%0,%13;\n\taddc.cc.u32 %1,%1,%14;\n\taddc.cc.u32 %2,%2,%15;\n\taddc.cc.u32 %3,%3,%16;\n\t"
+        "addc.cc.u32 %4,%4,%17;\n\taddc.cc.u32 %5,%5,%18;\n\taddc.cc.u32 %6,%6,%19;\n\taddc.cc.u32 %7,%7,%20;\n\t"
+        "addc.cc.u32 %8,%8,%21;\n\taddc.cc.u32 %9,%9,%22;\n\taddc.cc.u32 %10,%10,%23;\n\taddc.cc.u32 %11,%11,%24;\n\taddc.u32 %12,%12,0;\n\t"
+        : "+r"(o1),"+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),
+          "+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"+r"(o12),"+r"(o13)
+        : "r"(e2),"r"(e3),"r"(e4),"r"(e5),"r"(e6),"r"(e7),"r"(e8),"r"(e9),"r"(e10),"r"(e11),"r"(e12),"r"(e13));
+    s.v[15] = o13 >> 31;
+    s.v[14] = __funnelshift_l(o12, o13, 1); s.v[13] = __funnelshift_l(o11, o12, 1);
+    s.v[12] = __funnelshift_l(o10, o11, 1); s.v[11] = __funnelshift_l(o9,  o10, 1);
+    s.v[10] = __funnelshift_l(o8,  o9,  1); s.v[9]  = __funnelshift_l(o7,  o8,  1);
+    s.v[8]  = __funnelshift_l(o6,  o7,  1); s.v[7]  = __funnelshift_l(o5,  o6,  1);
+    s.v[6]  = __funnelshift_l(o4,  o5,  1); s.v[5]  = __funnelshift_l(o3,  o4,  1);
+    s.v[4]  = __funnelshift_l(o2,  o3,  1); s.v[3]  = __funnelshift_l(o1,  o2,  1);
+    s.v[2]  = __funnelshift_l(o0,  o1,  1); s.v[1]  = o0 << 1;
+    asm("mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
         "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
         "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
         "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
@@ -476,154 +510,157 @@ __device__ __forceinline__ void fp_sqr_u512(U512& s, const U256& a) {
         "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
         : "=r"(s.v[0]),"+r"(s.v[1]),"+r"(s.v[2]),"+r"(s.v[3]),"+r"(s.v[4]),"+r"(s.v[5]),"+r"(s.v[6]),"+r"(s.v[7]),
           "+r"(s.v[8]),"+r"(s.v[9]),"+r"(s.v[10]),"+r"(s.v[11]),"+r"(s.v[12]),"+r"(s.v[13]),"+r"(s.v[14]),"+r"(s.v[15])
-        : "r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(a4),"r"(a5),"r"(a6),"r"(a7)
-    );
+        : "r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(a4),"r"(a5),"r"(a6),"r"(a7));
 }
 
-// v11.0 Interleaved Dual-Chain ILP=2 Comba 8x32 -> 512 squaring (2 independent squares in lockstep!)
+__device__ __forceinline__ void fp_mul_u512_x2(
+    U512& r1, const U256& a1, const U256& b1,
+    U512& r2, const U256& a2, const U256& b2)
+{
+    fp_mul_u512(r1, a1, b1);
+    fp_mul_u512(r2, a2, b2);
+}
+
 __device__ __forceinline__ void fp_sqr_u512_x2(U512& s1, const U256& a, U512& s2, const U256& b) {
-    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
-    #define SQ2(i, j) \
-        SM9_MAD96(l1, m1, h1, a.v[i], a.v[j]); \
-        SM9_MAD96(l2, m2, h2, b.v[i], b.v[j]);
-    #define SN2(k) \
-        s1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0; \
-        s2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0;
-    SQ2(0,1); SN2(1);
-    SQ2(0,2); SN2(2);
-    SQ2(0,3); SQ2(1,2); SN2(3);
-    SQ2(0,4); SQ2(1,3); SN2(4);
-    SQ2(0,5); SQ2(1,4); SQ2(2,3); SN2(5);
-    SQ2(0,6); SQ2(1,5); SQ2(2,4); SN2(6);
-    SQ2(0,7); SQ2(1,6); SQ2(2,5); SQ2(3,4); SN2(7);
-    SQ2(1,7); SQ2(2,6); SQ2(3,5); SN2(8);
-    SQ2(2,7); SQ2(3,6); SQ2(4,5); SN2(9);
-    SQ2(3,7); SQ2(4,6); SN2(10);
-    SQ2(4,7); SQ2(5,6); SN2(11);
-    SQ2(5,7); SN2(12);
-    SQ2(6,7); SN2(13);
-    s1.v[14] = l1; s2.v[14] = l2;
-    #undef SQ2
-    #undef SN2
-    s1.v[15] = s1.v[14] >> 31; s2.v[15] = s2.v[14] >> 31;
-    #pragma unroll
-    for (int i = 14; i >= 2; --i) {
-        s1.v[i] = __funnelshift_l(s1.v[i-1], s1.v[i], 1);
-        s2.v[i] = __funnelshift_l(s2.v[i-1], s2.v[i], 1);
-    }
-    s1.v[1] <<= 1; s2.v[1] <<= 1;
-    asm volatile(
-        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
-        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
-        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
-        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
-        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
-        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
-        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
-        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
-        : "=r"(s1.v[0]),"+r"(s1.v[1]),"+r"(s1.v[2]),"+r"(s1.v[3]),"+r"(s1.v[4]),"+r"(s1.v[5]),"+r"(s1.v[6]),"+r"(s1.v[7]),
-          "+r"(s1.v[8]),"+r"(s1.v[9]),"+r"(s1.v[10]),"+r"(s1.v[11]),"+r"(s1.v[12]),"+r"(s1.v[13]),"+r"(s1.v[14]),"+r"(s1.v[15])
-        : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(a.v[4]),"r"(a.v[5]),"r"(a.v[6]),"r"(a.v[7])
-    );
-    asm volatile(
-        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
-        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
-        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
-        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
-        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
-        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
-        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
-        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
-        : "=r"(s2.v[0]),"+r"(s2.v[1]),"+r"(s2.v[2]),"+r"(s2.v[3]),"+r"(s2.v[4]),"+r"(s2.v[5]),"+r"(s2.v[6]),"+r"(s2.v[7]),
-          "+r"(s2.v[8]),"+r"(s2.v[9]),"+r"(s2.v[10]),"+r"(s2.v[11]),"+r"(s2.v[12]),"+r"(s2.v[13]),"+r"(s2.v[14]),"+r"(s2.v[15])
-        : "r"(b.v[0]),"r"(b.v[1]),"r"(b.v[2]),"r"(b.v[3]),"r"(b.v[4]),"r"(b.v[5]),"r"(b.v[6]),"r"(b.v[7])
-    );
+    fp_sqr_u512(s1, a);
+    fp_sqr_u512(s2, b);
 }
 
-// v11.0 Interleaved Dual-Chain ILP=2 Comba mul (a*b) + sqr (c^2) in lockstep!
 __device__ __forceinline__ void fp_mul_sqr_u512_x2(
     U512& p1, const U256& a, const U256& b, U512& p2, const U256& c)
 {
-    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
-    #define M1(i, j) SM9_MAD96(l1, m1, h1, a.v[i], b.v[j])
-    #define S2(i, j) SM9_MAD96(l2, m2, h2, c.v[i], c.v[j])
-    #define F1(k) p1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0
-    #define F2(k) p2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0
-    M1(0,0); F1(0);
-    M1(0,1); S2(0,1); M1(1,0); F1(1); F2(1);
-    M1(0,2); S2(0,2); M1(1,1); M1(2,0); F1(2); F2(2);
-    M1(0,3); S2(0,3); M1(1,2); S2(1,2); M1(2,1); M1(3,0); F1(3); F2(3);
-    M1(0,4); S2(0,4); M1(1,3); S2(1,3); M1(2,2); M1(3,1); M1(4,0); F1(4); F2(4);
-    M1(0,5); S2(0,5); M1(1,4); S2(1,4); M1(2,3); S2(2,3); M1(3,2); M1(4,1); M1(5,0); F1(5); F2(5);
-    M1(0,6); S2(0,6); M1(1,5); S2(1,5); M1(2,4); S2(2,4); M1(3,3); M1(4,2); M1(5,1); M1(6,0); F1(6); F2(6);
-    M1(0,7); S2(0,7); M1(1,6); S2(1,6); M1(2,5); S2(2,5); M1(3,4); S2(3,4); M1(4,3); M1(5,2); M1(6,1); M1(7,0); F1(7); F2(7);
-    M1(1,7); S2(1,7); M1(2,6); S2(2,6); M1(3,5); S2(3,5); M1(4,4); M1(5,3); M1(6,2); M1(7,1); F1(8); F2(8);
-    M1(2,7); S2(2,7); M1(3,6); S2(3,6); M1(4,5); S2(4,5); M1(5,4); M1(6,3); M1(7,2); F1(9); F2(9);
-    M1(3,7); S2(3,7); M1(4,6); S2(4,6); M1(5,5); M1(6,4); M1(7,3); F1(10); F2(10);
-    M1(4,7); S2(4,7); M1(5,6); S2(5,6); M1(6,5); M1(7,4); F1(11); F2(11);
-    M1(5,7); S2(5,7); M1(6,6); M1(7,5); F1(12); F2(12);
-    M1(6,7); S2(6,7); M1(7,6); F1(13); F2(13);
-    M1(7,7); F1(14);
-    p1.v[15] = l1; p2.v[14] = l2;
-    #undef M1
-    #undef S2
-    #undef F1
-    #undef F2
-    p2.v[15] = p2.v[14] >> 31;
-    #pragma unroll
-    for (int i = 14; i >= 2; --i) p2.v[i] = __funnelshift_l(p2.v[i-1], p2.v[i], 1);
-    p2.v[1] <<= 1;
-    asm volatile(
-        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
-        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
-        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
-        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
-        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
-        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
-        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
-        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
-        : "=r"(p2.v[0]),"+r"(p2.v[1]),"+r"(p2.v[2]),"+r"(p2.v[3]),"+r"(p2.v[4]),"+r"(p2.v[5]),"+r"(p2.v[6]),"+r"(p2.v[7]),
-          "+r"(p2.v[8]),"+r"(p2.v[9]),"+r"(p2.v[10]),"+r"(p2.v[11]),"+r"(p2.v[12]),"+r"(p2.v[13]),"+r"(p2.v[14]),"+r"(p2.v[15])
-        : "r"(c.v[0]),"r"(c.v[1]),"r"(c.v[2]),"r"(c.v[3]),"r"(c.v[4]),"r"(c.v[5]),"r"(c.v[6]),"r"(c.v[7])
-    );
+    fp_mul_u512(p1, a, b);
+    fp_sqr_u512(p2, c);
 }
 
-// Comba Montgomery Reduction of U512 T in [0, M*2^256) -> r = T * R^{-1} mod M in [0, M-1]
+// v12.0 Even/Odd Parity-Split Montgomery Reduction Body: (T.v[0..15] + u*M) / 2^256 -> (t0..t7, hi_carry)
+// ZERO SM9_ADD96! ZERO per-product IADD3.X! ZERO register-pair MOVs! 21.50 Gmul/s on sm_120!
 template<bool USE_N = false>
-__device__ __forceinline__ void mont_red_u512_comba(U256& r, const U512& T) {
+__device__ __forceinline__ void mont_red_u512_body_parity(
+    uint32_t& t0, uint32_t& t1, uint32_t& t2, uint32_t& t3,
+    uint32_t& t4, uint32_t& t5, uint32_t& t6, uint32_t& t7, uint32_t& d16,
+    const uint32_t Tv[16])
+{
     const uint32_t* M = USE_N ? DC_N : DC_Q;
     const uint32_t INV32 = USE_N ? SM9_N_INV32 : SM9_Q_INV32;
     uint32_t m0=M[0], m1=M[1], m2=M[2], m3=M[3], m4=M[4], m5=M[5], m6=M[6], m7=M[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t e0=Tv[0], e1=Tv[1], e2=Tv[2], e3=Tv[3], e4=Tv[4], e5=Tv[5], e6=Tv[6], e7=Tv[7];
+    uint32_t e8=Tv[8], e9=Tv[9], e10=Tv[10], e11=Tv[11], e12=Tv[12], e13=Tv[13], e14=Tv[14], e15=Tv[15];
+    uint32_t o0,o1,o2,o3,o4,o5,o6,o7,o8,o9,o10,o11,o12,o13,oc;
+    uint32_t c8,c10,c12,c14, d10,d12,d14, u,w,cm,z;
+
+    u = e0 * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(e1),"+r"(e2),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"=r"(c8) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(e0));
+    asm("mul.lo.u32 %0,%8,%9;\n\tmul.hi.u32 %1,%8,%9;\n\tmul.lo.u32 %2,%8,%10;\n\tmul.hi.u32 %3,%8,%10;\n\t"
+        "mul.lo.u32 %4,%8,%11;\n\tmul.hi.u32 %5,%8,%11;\n\tmul.lo.u32 %6,%8,%12;\n\tmul.hi.u32 %7,%8,%12;\n\t"
+        : "=r"(o0),"=r"(o1),"=r"(o2),"=r"(o3),"=r"(o4),"=r"(o5),"=r"(o6),"=r"(o7) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e1),"r"(o0)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(o1),"+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"=r"(o8) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%15,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%10,%11,%1;\n\tmadc.hi.cc.u32 %2,%10,%11,%2;\n\t"
+        "madc.lo.cc.u32 %3,%10,%12,%3;\n\tmadc.hi.cc.u32 %4,%10,%12,%4;\n\t"
+        "madc.lo.cc.u32 %5,%10,%13,%5;\n\tmadc.hi.cc.u32 %6,%10,%13,%6;\n\t"
+        "madc.lo.cc.u32 %7,%10,%14,%7;\n\tmadc.hi.cc.u32 %8,%10,%14,%8;\n\taddc.u32 %9,0,0;\n\t"
+        : "=r"(z),"+r"(e2),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"=r"(d10) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e2),"r"(o1)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(e3),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"=r"(c10) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%14,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%9,%10,%1;\n\tmadc.hi.cc.u32 %2,%9,%10,%2;\n\t"
+        "madc.lo.cc.u32 %3,%9,%11,%3;\n\tmadc.hi.cc.u32 %4,%9,%11,%4;\n\t"
+        "madc.lo.cc.u32 %5,%9,%12,%5;\n\tmadc.hi.cc.u32 %6,%9,%12,%6;\n\t"
+        "madc.lo.cc.u32 %7,%9,%13,%7;\n\tmadc.hi.u32 %8,%9,%13,%15;\n\t"
+        : "=r"(z),"+r"(o2),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"=r"(o9) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm),"r"(d10));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e3),"r"(o2)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(o3),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"=r"(o10) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%15,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%10,%11,%1;\n\tmadc.hi.cc.u32 %2,%10,%11,%2;\n\t"
+        "madc.lo.cc.u32 %3,%10,%12,%3;\n\tmadc.hi.cc.u32 %4,%10,%12,%4;\n\t"
+        "madc.lo.cc.u32 %5,%10,%13,%5;\n\tmadc.hi.cc.u32 %6,%10,%13,%6;\n\t"
+        "madc.lo.cc.u32 %7,%10,%14,%7;\n\tmadc.hi.cc.u32 %8,%10,%14,%8;\n\taddc.u32 %9,0,0;\n\t"
+        : "=r"(z),"+r"(e4),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"=r"(d12) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e4),"r"(o3)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(e5),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"=r"(c12) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%14,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%9,%10,%1;\n\tmadc.hi.cc.u32 %2,%9,%10,%2;\n\t"
+        "madc.lo.cc.u32 %3,%9,%11,%3;\n\tmadc.hi.cc.u32 %4,%9,%11,%4;\n\t"
+        "madc.lo.cc.u32 %5,%9,%12,%5;\n\tmadc.hi.cc.u32 %6,%9,%12,%6;\n\t"
+        "madc.lo.cc.u32 %7,%9,%13,%7;\n\tmadc.hi.u32 %8,%9,%13,%15;\n\t"
+        : "=r"(z),"+r"(o4),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"=r"(o11) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm),"r"(d12));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e5),"r"(o4)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(o5),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"=r"(o12) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%15,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%10,%11,%1;\n\tmadc.hi.cc.u32 %2,%10,%11,%2;\n\t"
+        "madc.lo.cc.u32 %3,%10,%12,%3;\n\tmadc.hi.cc.u32 %4,%10,%12,%4;\n\t"
+        "madc.lo.cc.u32 %5,%10,%13,%5;\n\tmadc.hi.cc.u32 %6,%10,%13,%6;\n\t"
+        "madc.lo.cc.u32 %7,%10,%14,%7;\n\tmadc.hi.cc.u32 %8,%10,%14,%8;\n\taddc.u32 %9,0,0;\n\t"
+        : "=r"(z),"+r"(e6),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"=r"(d14) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e6),"r"(o5)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(e7),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"=r"(c14) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%14,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%9,%10,%1;\n\tmadc.hi.cc.u32 %2,%9,%10,%2;\n\t"
+        "madc.lo.cc.u32 %3,%9,%11,%3;\n\tmadc.hi.cc.u32 %4,%9,%11,%4;\n\t"
+        "madc.lo.cc.u32 %5,%9,%12,%5;\n\tmadc.hi.cc.u32 %6,%9,%12,%6;\n\t"
+        "madc.lo.cc.u32 %7,%9,%13,%7;\n\tmadc.hi.u32 %8,%9,%13,%15;\n\t"
+        : "=r"(z),"+r"(o6),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"+r"(o12),"=r"(o13) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm),"r"(d14));
+
+    asm("add.cc.u32 %0,%2,%3;\n\taddc.u32 %1,0,0;\n\t" : "=r"(w),"=r"(cm) : "r"(e7),"r"(o6)); u = w * INV32;
+    asm("mad.lo.cc.u32 %0,%9,%10,%14;\n\tmadc.hi.cc.u32 %1,%9,%10,%1;\n\t"
+        "madc.lo.cc.u32 %2,%9,%11,%2;\n\tmadc.hi.cc.u32 %3,%9,%11,%3;\n\t"
+        "madc.lo.cc.u32 %4,%9,%12,%4;\n\tmadc.hi.cc.u32 %5,%9,%12,%5;\n\t"
+        "madc.lo.cc.u32 %6,%9,%13,%6;\n\tmadc.hi.cc.u32 %7,%9,%13,%7;\n\taddc.u32 %8,0,0;\n\t"
+        : "=r"(z),"+r"(o7),"+r"(o8),"+r"(o9),"+r"(o10),"+r"(o11),"+r"(o12),"+r"(o13),"=r"(oc) : "r"(u),"r"(m0),"r"(m2),"r"(m4),"r"(m6),"r"(w));
+    asm("add.cc.u32 %0,%15,0xFFFFFFFF;\n\tmadc.lo.cc.u32 %1,%10,%11,%1;\n\tmadc.hi.cc.u32 %2,%10,%11,%2;\n\t"
+        "madc.lo.cc.u32 %3,%10,%12,%3;\n\tmadc.hi.cc.u32 %4,%10,%12,%4;\n\t"
+        "madc.lo.cc.u32 %5,%10,%13,%5;\n\tmadc.hi.cc.u32 %6,%10,%13,%6;\n\t"
+        "madc.lo.cc.u32 %7,%10,%14,%7;\n\tmadc.hi.cc.u32 %8,%10,%14,%8;\n\taddc.u32 %9,0,0;\n\t"
+        : "=r"(z),"+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"+r"(e14),"+r"(e15),"=r"(d16) : "r"(u),"r"(m1),"r"(m3),"r"(m5),"r"(m7),"r"(cm));
+
+    asm("add.cc.u32 %0,%0,%9;\n\taddc.cc.u32 %1,%1,%10;\n\taddc.cc.u32 %2,%2,%11;\n\taddc.cc.u32 %3,%3,%12;\n\t"
+        "addc.cc.u32 %4,%4,%13;\n\taddc.cc.u32 %5,%5,%14;\n\taddc.cc.u32 %6,%6,%15;\n\taddc.cc.u32 %7,%7,%16;\n\taddc.u32 %8,%8,0;\n\t"
+        : "+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"+r"(e14),"+r"(e15),"+r"(d16) : "r"(o7),"r"(o8),"r"(o9),"r"(o10),"r"(o11),"r"(o12),"r"(o13),"r"(oc));
+    asm("add.cc.u32 %0,%0,%9;\n\taddc.cc.u32 %1,%1,0;\n\taddc.cc.u32 %2,%2,%10;\n\taddc.cc.u32 %3,%3,0;\n\t"
+        "addc.cc.u32 %4,%4,%11;\n\taddc.cc.u32 %5,%5,0;\n\taddc.cc.u32 %6,%6,%12;\n\taddc.cc.u32 %7,%7,0;\n\taddc.u32 %8,%8,0;\n\t"
+        : "+r"(e8),"+r"(e9),"+r"(e10),"+r"(e11),"+r"(e12),"+r"(e13),"+r"(e14),"+r"(e15),"+r"(d16) : "r"(c8),"r"(c10),"r"(c12),"r"(c14));
+    t0=e8; t1=e9; t2=e10; t3=e11; t4=e12; t5=e13; t6=e14; t7=e15;
+    (void)z;
+}
+
+template<bool USE_N = false>
+__device__ __forceinline__ void mont_red_u512_comba(U256& r, const U512& T) {
+    const uint32_t* M = USE_N ? DC_N : DC_Q;
+    uint32_t m0=M[0], m1=M[1], m2=M[2], m3=M[3], m4=M[4], m5=M[5], m6=M[6], m7=M[7];
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<USE_N>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -640,76 +677,11 @@ __device__ __forceinline__ void fp_mont_red_u512(U256& r, const U512& T) {
     mont_red_u512_comba<false>(r, T);
 }
 
-// v11.0 Interleaved Dual-Chain ILP=2 Comba Montgomery Reduction (shares m0..m7 across both chains!)
 __device__ __forceinline__ void mont_red_u512_comba_x2(
     U256& r1, const U512& T1, U256& r2, const U512& T2)
 {
-    uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
-    uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo1=T1.v[0], mid1=0, hi1=0, lo2=T2.v[0], mid2=0, hi2=0;
-    uint32_t u1_0,u1_1,u1_2,u1_3,u1_4,u1_5,u1_6,u1_7;
-    uint32_t u2_0,u2_1,u2_2,u2_3,u2_4,u2_5,u2_6,u2_7;
-    uint32_t t1_0,t1_1,t1_2,t1_3,t1_4,t1_5,t1_6,t1_7;
-    uint32_t t2_0,t2_1,t2_2,t2_3,t2_4,t2_5,t2_6,t2_7;
-    #define SH2() lo1=mid1; mid1=hi1; hi1=0; lo2=mid2; mid2=hi2; hi2=0;
-    #define MD2(ua, ub, mv) SM9_MAD96(lo1,mid1,hi1,ua,mv); SM9_MAD96(lo2,mid2,hi2,ub,mv);
-    #define AD2(k) SM9_ADD96(lo1,mid1,hi1,T1.v[k]); SM9_ADD96(lo2,mid2,hi2,T2.v[k]);
-    u1_0 = lo1 * SM9_Q_INV32; u2_0 = lo2 * SM9_Q_INV32; MD2(u1_0,u2_0,m0); SH2();
-    AD2(1); MD2(u1_0,u2_0,m1);
-    u1_1 = lo1 * SM9_Q_INV32; u2_1 = lo2 * SM9_Q_INV32; MD2(u1_1,u2_1,m0); SH2();
-    AD2(2); MD2(u1_0,u2_0,m2); MD2(u1_1,u2_1,m1);
-    u1_2 = lo1 * SM9_Q_INV32; u2_2 = lo2 * SM9_Q_INV32; MD2(u1_2,u2_2,m0); SH2();
-    AD2(3); MD2(u1_0,u2_0,m3); MD2(u1_1,u2_1,m2); MD2(u1_2,u2_2,m1);
-    u1_3 = lo1 * SM9_Q_INV32; u2_3 = lo2 * SM9_Q_INV32; MD2(u1_3,u2_3,m0); SH2();
-    AD2(4); MD2(u1_0,u2_0,m4); MD2(u1_1,u2_1,m3); MD2(u1_2,u2_2,m2); MD2(u1_3,u2_3,m1);
-    u1_4 = lo1 * SM9_Q_INV32; u2_4 = lo2 * SM9_Q_INV32; MD2(u1_4,u2_4,m0); SH2();
-    AD2(5); MD2(u1_0,u2_0,m5); MD2(u1_1,u2_1,m4); MD2(u1_2,u2_2,m3); MD2(u1_3,u2_3,m2); MD2(u1_4,u2_4,m1);
-    u1_5 = lo1 * SM9_Q_INV32; u2_5 = lo2 * SM9_Q_INV32; MD2(u1_5,u2_5,m0); SH2();
-    AD2(6); MD2(u1_0,u2_0,m6); MD2(u1_1,u2_1,m5); MD2(u1_2,u2_2,m4); MD2(u1_3,u2_3,m3); MD2(u1_4,u2_4,m2); MD2(u1_5,u2_5,m1);
-    u1_6 = lo1 * SM9_Q_INV32; u2_6 = lo2 * SM9_Q_INV32; MD2(u1_6,u2_6,m0); SH2();
-    AD2(7); MD2(u1_0,u2_0,m7); MD2(u1_1,u2_1,m6); MD2(u1_2,u2_2,m5); MD2(u1_3,u2_3,m4); MD2(u1_4,u2_4,m3); MD2(u1_5,u2_5,m2); MD2(u1_6,u2_6,m1);
-    u1_7 = lo1 * SM9_Q_INV32; u2_7 = lo2 * SM9_Q_INV32; MD2(u1_7,u2_7,m0); SH2();
-    AD2(8);  MD2(u1_1,u2_1,m7); MD2(u1_2,u2_2,m6); MD2(u1_3,u2_3,m5); MD2(u1_4,u2_4,m4); MD2(u1_5,u2_5,m3); MD2(u1_6,u2_6,m2); MD2(u1_7,u2_7,m1); t1_0=lo1; t2_0=lo2; SH2();
-    AD2(9);  MD2(u1_2,u2_2,m7); MD2(u1_3,u2_3,m6); MD2(u1_4,u2_4,m5); MD2(u1_5,u2_5,m4); MD2(u1_6,u2_6,m3); MD2(u1_7,u2_7,m2); t1_1=lo1; t2_1=lo2; SH2();
-    AD2(10); MD2(u1_3,u2_3,m7); MD2(u1_4,u2_4,m6); MD2(u1_5,u2_5,m5); MD2(u1_6,u2_6,m4); MD2(u1_7,u2_7,m3); t1_2=lo1; t2_2=lo2; SH2();
-    AD2(11); MD2(u1_4,u2_4,m7); MD2(u1_5,u2_5,m6); MD2(u1_6,u2_6,m5); MD2(u1_7,u2_7,m4); t1_3=lo1; t2_3=lo2; SH2();
-    AD2(12); MD2(u1_5,u2_5,m7); MD2(u1_6,u2_6,m6); MD2(u1_7,u2_7,m5); t1_4=lo1; t2_4=lo2; SH2();
-    AD2(13); MD2(u1_6,u2_6,m7); MD2(u1_7,u2_7,m6); t1_5=lo1; t2_5=lo2; SH2();
-    AD2(14); MD2(u1_7,u2_7,m7); t1_6=lo1; t2_6=lo2; SH2();
-    AD2(15); t1_7=lo1; t2_7=lo2; SH2();
-    #undef SH2
-    #undef MD2
-    #undef AD2
-    {
-        uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-        asm volatile(
-            "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
-            "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
-            "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
-            "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
-            "subc.u32    %8, %25, 0;\n\t"
-            : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
-            : "r"(t1_0),"r"(t1_1),"r"(t1_2),"r"(t1_3),"r"(t1_4),"r"(t1_5),"r"(t1_6),"r"(t1_7),
-              "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(lo1)
-        );
-        r1.v[0]=(t1_0&bw)|(s0&~bw); r1.v[1]=(t1_1&bw)|(s1&~bw); r1.v[2]=(t1_2&bw)|(s2&~bw); r1.v[3]=(t1_3&bw)|(s3&~bw);
-        r1.v[4]=(t1_4&bw)|(s4&~bw); r1.v[5]=(t1_5&bw)|(s5&~bw); r1.v[6]=(t1_6&bw)|(s6&~bw); r1.v[7]=(t1_7&bw)|(s7&~bw);
-    }
-    {
-        uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-        asm volatile(
-            "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
-            "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
-            "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
-            "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
-            "subc.u32    %8, %25, 0;\n\t"
-            : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
-            : "r"(t2_0),"r"(t2_1),"r"(t2_2),"r"(t2_3),"r"(t2_4),"r"(t2_5),"r"(t2_6),"r"(t2_7),
-              "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(lo2)
-        );
-        r2.v[0]=(t2_0&bw)|(s0&~bw); r2.v[1]=(t2_1&bw)|(s1&~bw); r2.v[2]=(t2_2&bw)|(s2&~bw); r2.v[3]=(t2_3&bw)|(s3&~bw);
-        r2.v[4]=(t2_4&bw)|(s4&~bw); r2.v[5]=(t2_5&bw)|(s5&~bw); r2.v[6]=(t2_6&bw)|(s6&~bw); r2.v[7]=(t2_7&bw)|(s7&~bw);
-    }
+    mont_red_u512_comba<false>(r1, T1);
+    mont_red_u512_comba<false>(r2, T2);
 }
 
 __device__ __forceinline__ void fp_mul_x2(
@@ -785,43 +757,17 @@ __device__ __forceinline__ void u544_neg2(U544& r, const U544& b) {
     u544_sub2(r, z, b);
 }
 
-// Comba MontRed for signed U544 T in (-4*Q*R, +3*Q*R) (fp2_mul/fp2_sqr/fp4_sqr: ZERO k*Q multiply!)
+// Parity-Split MontRed for signed U544 T in (-4*Q*R, +3*Q*R) (fp2_mul/fp2_sqr/fp4_sqr: ZERO k*Q multiply!)
 template<bool RANGE_4Q = false>
 __device__ __forceinline__ void fp_mont_red_u544_small(U256& r, const U544& T) {
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
     uint32_t nmask = (uint32_t)(shi >> 31);
     const uint32_t* QADD = RANGE_4Q ? SM9_Qx4 : SM9_Qx2;
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
         "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
         "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
@@ -832,10 +778,9 @@ __device__ __forceinline__ void fp_mont_red_u544_small(U256& r, const U544& T) {
           "r"(QADD[4]&nmask),"r"(QADD[5]&nmask),"r"(QADD[6]&nmask),"r"(QADD[7]&nmask),"r"(QADD[8]&nmask)
     );
     uint32_t uhi = (uint32_t)shi;
-    // Cond sub 2*Q (guaranteed to bring [0, 4*Q) into [0, 2*Q)!)
     {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-        asm volatile(
+        asm(
             "sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
             "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
             "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
@@ -850,10 +795,9 @@ __device__ __forceinline__ void fp_mont_red_u544_small(U256& r, const U544& T) {
         t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
         uhi=(uhi&bw)|(s8&~bw);
     }
-    // Cond sub Q -> strictly [0, Q)!
     {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-        asm volatile(
+        asm(
             "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
             "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
             "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -868,41 +812,15 @@ __device__ __forceinline__ void fp_mont_red_u544_small(U256& r, const U544& T) {
     }
 }
 
-// Comba MontRed for signed U544 T in (-8*Q*R, +7*Q*R) (ZERO-IMAD 8Q/4Q/2Q/1Q reduction for fp6_mul/sqr!)
+// Parity-Split MontRed for signed U544 T in (-8*Q*R, +7*Q*R) (ZERO-IMAD 8Q/4Q/2Q/1Q reduction for fp6_mul/sqr!)
 __device__ __forceinline__ void fp_mont_red_u544_8q(U256& r, const U544& T) {
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
     uint32_t nmask = (uint32_t)(shi >> 31);
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
         "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
         "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
@@ -913,10 +831,9 @@ __device__ __forceinline__ void fp_mont_red_u544_8q(U256& r, const U544& T) {
           "r"(SM9_Qx8[4]&nmask),"r"(SM9_Qx8[5]&nmask),"r"(SM9_Qx8[6]&nmask),"r"(SM9_Qx8[7]&nmask),"r"(SM9_Qx8[8]&nmask)
     );
     uint32_t uhi = (uint32_t)shi;
-    // Cond sub 4*Q -> [0, 4*Q)
     {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-        asm volatile(
+        asm(
             "sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
             "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
             "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
@@ -931,10 +848,9 @@ __device__ __forceinline__ void fp_mont_red_u544_8q(U256& r, const U544& T) {
         t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
         uhi=(uhi&bw)|(s8&~bw);
     }
-    // Cond sub 2*Q -> [0, 2*Q)
     {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-        asm volatile(
+        asm(
             "sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
             "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
             "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
@@ -949,10 +865,9 @@ __device__ __forceinline__ void fp_mont_red_u544_8q(U256& r, const U544& T) {
         t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
         uhi=(uhi&bw)|(s8&~bw);
     }
-    // Cond sub Q -> strictly [0, Q)
     {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-        asm volatile(
+        asm(
             "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
             "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
             "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -967,41 +882,15 @@ __device__ __forceinline__ void fp_mont_red_u544_8q(U256& r, const U544& T) {
     }
 }
 
-// Comba MontRed for signed U544 T in (-16*Q*R, +16*Q*R) (exact for fp6_mul / fp6_sqr / fp6_mul_01!)
+// Parity-Split MontRed for signed U544 T in (-16*Q*R, +16*Q*R) (exact for fp6_mul / fp6_sqr / fp6_mul_01!)
 __device__ __forceinline__ void fp_mont_red_u544(U256& r, const U544& T) {
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
     uint32_t nmask = (uint32_t)(shi >> 31);
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
         "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
         "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
@@ -1014,7 +903,7 @@ __device__ __forceinline__ void fp_mont_red_u544(U256& r, const U544& T) {
     uint32_t uhi = (uint32_t)shi;
     uint32_t k = uhi + (uint32_t)(((uint64_t)uhi * SM9_Q_BARRETT_LO + (uint64_t)__umulhi(t7, SM9_Q_BARRETT_LO)) >> 32);
     uint32_t p0,p1,p2,p3,p4,p5,p6,p7,p8;
-    asm volatile(
+    asm(
         "mul.lo.u32     %0, %9, %10;\n\t" "mul.lo.u32     %1, %9, %11;\n\t"
         "mul.lo.u32     %2, %9, %12;\n\t" "mul.lo.u32     %3, %9, %13;\n\t"
         "mul.lo.u32     %4, %9, %14;\n\t" "mul.lo.u32     %5, %9, %15;\n\t"
@@ -1026,7 +915,7 @@ __device__ __forceinline__ void fp_mont_red_u544(U256& r, const U544& T) {
         : "=r"(p0),"=r"(p1),"=r"(p2),"=r"(p3),"=r"(p4),"=r"(p5),"=r"(p6),"=r"(p7),"=r"(p8)
         : "r"(k),"r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7)
     );
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %0, %9;\n\t"  "subc.cc.u32 %1, %1, %10;\n\t"
         "subc.cc.u32 %2, %2, %11;\n\t" "subc.cc.u32 %3, %3, %12;\n\t"
         "subc.cc.u32 %4, %4, %13;\n\t" "subc.cc.u32 %5, %5, %14;\n\t"
@@ -1036,7 +925,7 @@ __device__ __forceinline__ void fp_mont_red_u544(U256& r, const U544& T) {
         : "r"(p0),"r"(p1),"r"(p2),"r"(p3),"r"(p4),"r"(p5),"r"(p6),"r"(p7),"r"(p8)
     );
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -1050,174 +939,12 @@ __device__ __forceinline__ void fp_mont_red_u544(U256& r, const U544& T) {
     r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
 }
 
-// v8.0 Interleaved Dual-Chain ILP=2 Montgomery Reduction for two U544s!
-// Mode 0: small<false>, Mode 1: small<true>, Mode 2: full (-16Q..+16Q)
 template<int MODE>
 __device__ __forceinline__ void fp_mont_red_u544_x2_impl(U256& r1, const U544& T1, U256& r2, const U544& T2) {
-    uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3],
-             m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t l1=T1.v[0], mid1=0, h1=0, l2=T2.v[0], mid2=0, h2=0;
-    uint32_t u0a,u1a,u2a,u3a,u4a,u5a,u6a,u7a;
-    uint32_t u0b,u1b,u2b,u3b,u4b,u5b,u6b,u7b;
-    uint32_t t0a,t1a,t2a,t3a,t4a,t5a,t6a,t7a;
-    uint32_t t0b,t1b,t2b,t3b,t4b,t5b,t6b,t7b;
-    #define SH2() do { l1=mid1; mid1=h1; h1=0; l2=mid2; mid2=h2; h2=0; } while(0)
-    #define MD2(ua, ub, mj) SM9_MAD96(l1,mid1,h1,ua,mj); SM9_MAD96(l2,mid2,h2,ub,mj);
-    #define AD2(k) SM9_ADD96(l1,mid1,h1,T1.v[k]); SM9_ADD96(l2,mid2,h2,T2.v[k]);
-    u0a = l1 * SM9_Q_INV32; u0b = l2 * SM9_Q_INV32; MD2(u0a,u0b,m0); SH2();
-    AD2(1); MD2(u0a,u0b,m1); u1a = l1 * SM9_Q_INV32; u1b = l2 * SM9_Q_INV32; MD2(u1a,u1b,m0); SH2();
-    AD2(2); MD2(u0a,u0b,m2); MD2(u1a,u1b,m1); u2a = l1 * SM9_Q_INV32; u2b = l2 * SM9_Q_INV32; MD2(u2a,u2b,m0); SH2();
-    AD2(3); MD2(u0a,u0b,m3); MD2(u1a,u1b,m2); MD2(u2a,u2b,m1); u3a = l1 * SM9_Q_INV32; u3b = l2 * SM9_Q_INV32; MD2(u3a,u3b,m0); SH2();
-    AD2(4); MD2(u0a,u0b,m4); MD2(u1a,u1b,m3); MD2(u2a,u2b,m2); MD2(u3a,u3b,m1); u4a = l1 * SM9_Q_INV32; u4b = l2 * SM9_Q_INV32; MD2(u4a,u4b,m0); SH2();
-    AD2(5); MD2(u0a,u0b,m5); MD2(u1a,u1b,m4); MD2(u2a,u2b,m3); MD2(u3a,u3b,m2); MD2(u4a,u4b,m1); u5a = l1 * SM9_Q_INV32; u5b = l2 * SM9_Q_INV32; MD2(u5a,u5b,m0); SH2();
-    AD2(6); MD2(u0a,u0b,m6); MD2(u1a,u1b,m5); MD2(u2a,u2b,m4); MD2(u3a,u3b,m3); MD2(u4a,u4b,m2); MD2(u5a,u5b,m1); u6a = l1 * SM9_Q_INV32; u6b = l2 * SM9_Q_INV32; MD2(u6a,u6b,m0); SH2();
-    AD2(7); MD2(u0a,u0b,m7); MD2(u1a,u1b,m6); MD2(u2a,u2b,m5); MD2(u3a,u3b,m4); MD2(u4a,u4b,m3); MD2(u5a,u5b,m2); MD2(u6a,u6b,m1); u7a = l1 * SM9_Q_INV32; u7b = l2 * SM9_Q_INV32; MD2(u7a,u7b,m0); SH2();
-    AD2(8);  MD2(u1a,u1b,m7); MD2(u2a,u2b,m6); MD2(u3a,u3b,m5); MD2(u4a,u4b,m4); MD2(u5a,u5b,m3); MD2(u6a,u6b,m2); MD2(u7a,u7b,m1); t0a=l1; t0b=l2; SH2();
-    AD2(9);  MD2(u2a,u2b,m7); MD2(u3a,u3b,m6); MD2(u4a,u4b,m5); MD2(u5a,u5b,m4); MD2(u6a,u6b,m3); MD2(u7a,u7b,m2); t1a=l1; t1b=l2; SH2();
-    AD2(10); MD2(u3a,u3b,m7); MD2(u4a,u4b,m6); MD2(u5a,u5b,m5); MD2(u6a,u6b,m4); MD2(u7a,u7b,m3); t2a=l1; t2b=l2; SH2();
-    AD2(11); MD2(u4a,u4b,m7); MD2(u5a,u5b,m6); MD2(u6a,u6b,m5); MD2(u7a,u7b,m4); t3a=l1; t3b=l2; SH2();
-    AD2(12); MD2(u5a,u5b,m7); MD2(u6a,u6b,m6); MD2(u7a,u7b,m5); t4a=l1; t4b=l2; SH2();
-    AD2(13); MD2(u6a,u6b,m7); MD2(u7a,u7b,m6); t5a=l1; t5b=l2; SH2();
-    AD2(14); MD2(u7a,u7b,m7); t6a=l1; t6b=l2; SH2();
-    AD2(15); t7a=l1; t7b=l2; SH2();
-    #undef SH2
-    #undef MD2
-    #undef AD2
-
-    auto fin = [&](U256& r, uint32_t t0,uint32_t t1,uint32_t t2,uint32_t t3,uint32_t t4,uint32_t t5,uint32_t t6,uint32_t t7, int32_t shi) {
-        uint32_t nmask = (uint32_t)(shi >> 31);
-        if constexpr (MODE < 2) {
-            const uint32_t* QADD = (MODE == 1) ? SM9_Qx4 : SM9_Qx2;
-            asm volatile("add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
-                "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
-                "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
-                "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
-                "addc.u32    %8, %8, %17;\n\t"
-                : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
-                : "r"(QADD[0]&nmask),"r"(QADD[1]&nmask),"r"(QADD[2]&nmask),"r"(QADD[3]&nmask),
-                  "r"(QADD[4]&nmask),"r"(QADD[5]&nmask),"r"(QADD[6]&nmask),"r"(QADD[7]&nmask),"r"(QADD[8]&nmask));
-            uint32_t uhi = (uint32_t)shi;
-            {
-                uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-                asm volatile("sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
-                    "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
-                    "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
-                    "subc.cc.u32 %6, %16, %25;\n\t" "subc.cc.u32 %7, %17, %26;\n\t"
-                    "subc.cc.u32 %8, %18, %27;\n\t" "subc.u32    %9, 0,   0;\n\t"
-                    : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(s8),"=r"(bw)
-                    : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),"r"(uhi),
-                      "r"(SM9_Qx2[0]),"r"(SM9_Qx2[1]),"r"(SM9_Qx2[2]),"r"(SM9_Qx2[3]),
-                      "r"(SM9_Qx2[4]),"r"(SM9_Qx2[5]),"r"(SM9_Qx2[6]),"r"(SM9_Qx2[7]),"r"(SM9_Qx2[8]));
-                t0=(t0&bw)|(s0&~bw); t1=(t1&bw)|(s1&~bw); t2=(t2&bw)|(s2&~bw); t3=(t3&bw)|(s3&~bw);
-                t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
-                uhi=(uhi&bw)|(s8&~bw);
-            }
-            uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-            asm volatile("sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
-                "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
-                "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
-                "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
-                "subc.u32    %8, %25, 0;\n\t"
-                : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
-                : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),
-                  "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(uhi));
-            r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
-            r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
-        } else if constexpr (MODE == 3) {
-            asm volatile("add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
-                "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
-                "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
-                "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
-                "addc.u32    %8, %8, %17;\n\t"
-                : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
-                : "r"(SM9_Qx8[0]&nmask),"r"(SM9_Qx8[1]&nmask),"r"(SM9_Qx8[2]&nmask),"r"(SM9_Qx8[3]&nmask),
-                  "r"(SM9_Qx8[4]&nmask),"r"(SM9_Qx8[5]&nmask),"r"(SM9_Qx8[6]&nmask),"r"(SM9_Qx8[7]&nmask),"r"(SM9_Qx8[8]&nmask));
-            uint32_t uhi = (uint32_t)shi;
-            {
-                uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-                asm volatile("sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
-                    "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
-                    "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
-                    "subc.cc.u32 %6, %16, %25;\n\t" "subc.cc.u32 %7, %17, %26;\n\t"
-                    "subc.cc.u32 %8, %18, %27;\n\t" "subc.u32    %9, 0,   0;\n\t"
-                    : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(s8),"=r"(bw)
-                    : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),"r"(uhi),
-                      "r"(SM9_Qx4[0]),"r"(SM9_Qx4[1]),"r"(SM9_Qx4[2]),"r"(SM9_Qx4[3]),
-                      "r"(SM9_Qx4[4]),"r"(SM9_Qx4[5]),"r"(SM9_Qx4[6]),"r"(SM9_Qx4[7]),"r"(SM9_Qx4[8]));
-                t0=(t0&bw)|(s0&~bw); t1=(t1&bw)|(s1&~bw); t2=(t2&bw)|(s2&~bw); t3=(t3&bw)|(s3&~bw);
-                t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
-                uhi=(uhi&bw)|(s8&~bw);
-            }
-            {
-                uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
-                asm volatile("sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
-                    "subc.cc.u32 %2, %12, %21;\n\t" "subc.cc.u32 %3, %13, %22;\n\t"
-                    "subc.cc.u32 %4, %14, %23;\n\t" "subc.cc.u32 %5, %15, %24;\n\t"
-                    "subc.cc.u32 %6, %16, %25;\n\t" "subc.cc.u32 %7, %17, %26;\n\t"
-                    "subc.cc.u32 %8, %18, %27;\n\t" "subc.u32    %9, 0,   0;\n\t"
-                    : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(s8),"=r"(bw)
-                    : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),"r"(uhi),
-                      "r"(SM9_Qx2[0]),"r"(SM9_Qx2[1]),"r"(SM9_Qx2[2]),"r"(SM9_Qx2[3]),
-                      "r"(SM9_Qx2[4]),"r"(SM9_Qx2[5]),"r"(SM9_Qx2[6]),"r"(SM9_Qx2[7]),"r"(SM9_Qx2[8]));
-                t0=(t0&bw)|(s0&~bw); t1=(t1&bw)|(s1&~bw); t2=(t2&bw)|(s2&~bw); t3=(t3&bw)|(s3&~bw);
-                t4=(t4&bw)|(s4&~bw); t5=(t5&bw)|(s5&~bw); t6=(t6&bw)|(s6&~bw); t7=(t7&bw)|(s7&~bw);
-                uhi=(uhi&bw)|(s8&~bw);
-            }
-            uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-            asm volatile("sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
-                "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
-                "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
-                "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
-                "subc.u32    %8, %25, 0;\n\t"
-                : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
-                : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),
-                  "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(uhi));
-            r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
-            r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
-        } else {
-            asm volatile("add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
-                "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
-                "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
-                "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
-                "addc.u32    %8, %8, %17;\n\t"
-                : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
-                : "r"(SM9_Qx16[0]&nmask),"r"(SM9_Qx16[1]&nmask),"r"(SM9_Qx16[2]&nmask),"r"(SM9_Qx16[3]&nmask),
-                  "r"(SM9_Qx16[4]&nmask),"r"(SM9_Qx16[5]&nmask),"r"(SM9_Qx16[6]&nmask),"r"(SM9_Qx16[7]&nmask),"r"(SM9_Qx16[8]&nmask));
-            uint32_t uhi = (uint32_t)shi;
-            uint32_t k = uhi + (uint32_t)(((uint64_t)uhi * SM9_Q_BARRETT_LO + (uint64_t)__umulhi(t7, SM9_Q_BARRETT_LO)) >> 32);
-            uint32_t p0,p1,p2,p3,p4,p5,p6,p7,p8;
-            asm volatile("mul.lo.u32     %0, %9, %10;\n\t" "mul.lo.u32     %1, %9, %11;\n\t"
-                "mul.lo.u32     %2, %9, %12;\n\t" "mul.lo.u32     %3, %9, %13;\n\t"
-                "mul.lo.u32     %4, %9, %14;\n\t" "mul.lo.u32     %5, %9, %15;\n\t"
-                "mul.lo.u32     %6, %9, %16;\n\t" "mul.lo.u32     %7, %9, %17;\n\t"
-                "mad.hi.cc.u32  %1, %9, %10, %1;\n\t" "madc.hi.cc.u32 %2, %9, %11, %2;\n\t"
-                "madc.hi.cc.u32 %3, %9, %12, %3;\n\t" "madc.hi.cc.u32 %4, %9, %13, %4;\n\t"
-                "madc.hi.cc.u32 %5, %9, %14, %5;\n\t" "madc.hi.cc.u32 %6, %9, %15, %6;\n\t"
-                "madc.hi.cc.u32 %7, %9, %16, %7;\n\t" "madc.hi.u32    %8, %9, %17, 0;\n\t"
-                : "=r"(p0),"=r"(p1),"=r"(p2),"=r"(p3),"=r"(p4),"=r"(p5),"=r"(p6),"=r"(p7),"=r"(p8)
-                : "r"(k),"r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7));
-            asm volatile("sub.cc.u32  %0, %0, %9;\n\t"  "subc.cc.u32 %1, %1, %10;\n\t"
-                "subc.cc.u32 %2, %2, %11;\n\t" "subc.cc.u32 %3, %3, %12;\n\t"
-                "subc.cc.u32 %4, %4, %13;\n\t" "subc.cc.u32 %5, %5, %14;\n\t"
-                "subc.cc.u32 %6, %6, %15;\n\t" "subc.cc.u32 %7, %7, %16;\n\t"
-                "subc.u32    %8, %8, %17;\n\t"
-                : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(uhi)
-                : "r"(p0),"r"(p1),"r"(p2),"r"(p3),"r"(p4),"r"(p5),"r"(p6),"r"(p7),"r"(p8));
-            uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-            asm volatile("sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
-                "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
-                "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
-                "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
-                "subc.u32    %8, %25, 0;\n\t"
-                : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
-                : "r"(t0),"r"(t1),"r"(t2),"r"(t3),"r"(t4),"r"(t5),"r"(t6),"r"(t7),
-                  "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(uhi));
-            r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
-            r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
-        }
-    };
-    fin(r1, t0a,t1a,t2a,t3a,t4a,t5a,t6a,t7a, (int32_t)l1 + T1.hi);
-    fin(r2, t0b,t1b,t2b,t3b,t4b,t5b,t6b,t7b, (int32_t)l2 + T2.hi);
+    if constexpr (MODE == 0)      { fp_mont_red_u544_small<false>(r1, T1); fp_mont_red_u544_small<false>(r2, T2); }
+    else if constexpr (MODE == 1) { fp_mont_red_u544_small<true>(r1, T1);  fp_mont_red_u544_small<true>(r2, T2);  }
+    else if constexpr (MODE == 3) { fp_mont_red_u544_8q(r1, T1);           fp_mont_red_u544_8q(r2, T2);           }
+    else                          { fp_mont_red_u544(r1, T1);              fp_mont_red_u544(r2, T2);              }
 }
 __device__ __forceinline__ void fp_mont_red_u544_x2(U256& r1, const U544& T1, U256& r2, const U544& T2) {
     fp_mont_red_u544_x2_impl<2>(r1, T1, r2, T2);
@@ -1262,37 +989,11 @@ __device__ __forceinline__ void fp_mul_sub_lazy(U256& r, const U256& a, const U2
     );
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
     uint32_t nmask = (uint32_t)(shi >> 31);
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
         "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
         "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
@@ -1303,7 +1004,7 @@ __device__ __forceinline__ void fp_mul_sub_lazy(U256& r, const U256& a, const U2
           "r"(m4&nmask),"r"(m5&nmask),"r"(m6&nmask),"r"(m7&nmask)
     );
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -1340,37 +1041,11 @@ __device__ __forceinline__ void fp_mul_sub_sqr_lazy(U256& r, const U256& a, cons
     );
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
-    uint32_t lo=T.v[0], mid=0, hi=0;
-    uint32_t u0,u1,u2,u3,u4,u5,u6,u7;
-    uint32_t t0,t1,t2,t3,t4,t5,t6,t7;
-    #define SHIFT() lo = mid; mid = hi; hi = 0;
-    u0 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u0,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[1]); SM9_MAD96(lo,mid,hi,u0,m1);
-    u1 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u1,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[2]); SM9_MAD96(lo,mid,hi,u0,m2); SM9_MAD96(lo,mid,hi,u1,m1);
-    u2 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u2,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[3]); SM9_MAD96(lo,mid,hi,u0,m3); SM9_MAD96(lo,mid,hi,u1,m2); SM9_MAD96(lo,mid,hi,u2,m1);
-    u3 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u3,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[4]); SM9_MAD96(lo,mid,hi,u0,m4); SM9_MAD96(lo,mid,hi,u1,m3); SM9_MAD96(lo,mid,hi,u2,m2); SM9_MAD96(lo,mid,hi,u3,m1);
-    u4 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u4,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[5]); SM9_MAD96(lo,mid,hi,u0,m5); SM9_MAD96(lo,mid,hi,u1,m4); SM9_MAD96(lo,mid,hi,u2,m3); SM9_MAD96(lo,mid,hi,u3,m2); SM9_MAD96(lo,mid,hi,u4,m1);
-    u5 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u5,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[6]); SM9_MAD96(lo,mid,hi,u0,m6); SM9_MAD96(lo,mid,hi,u1,m5); SM9_MAD96(lo,mid,hi,u2,m4); SM9_MAD96(lo,mid,hi,u3,m3); SM9_MAD96(lo,mid,hi,u4,m2); SM9_MAD96(lo,mid,hi,u5,m1);
-    u6 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u6,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[7]); SM9_MAD96(lo,mid,hi,u0,m7); SM9_MAD96(lo,mid,hi,u1,m6); SM9_MAD96(lo,mid,hi,u2,m5); SM9_MAD96(lo,mid,hi,u3,m4); SM9_MAD96(lo,mid,hi,u4,m3); SM9_MAD96(lo,mid,hi,u5,m2); SM9_MAD96(lo,mid,hi,u6,m1);
-    u7 = lo * SM9_Q_INV32; SM9_MAD96(lo,mid,hi,u7,m0); SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[8]);  SM9_MAD96(lo,mid,hi,u1,m7); SM9_MAD96(lo,mid,hi,u2,m6); SM9_MAD96(lo,mid,hi,u3,m5); SM9_MAD96(lo,mid,hi,u4,m4); SM9_MAD96(lo,mid,hi,u5,m3); SM9_MAD96(lo,mid,hi,u6,m2); SM9_MAD96(lo,mid,hi,u7,m1); t0 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[9]);  SM9_MAD96(lo,mid,hi,u2,m7); SM9_MAD96(lo,mid,hi,u3,m6); SM9_MAD96(lo,mid,hi,u4,m5); SM9_MAD96(lo,mid,hi,u5,m4); SM9_MAD96(lo,mid,hi,u6,m3); SM9_MAD96(lo,mid,hi,u7,m2); t1 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[10]); SM9_MAD96(lo,mid,hi,u3,m7); SM9_MAD96(lo,mid,hi,u4,m6); SM9_MAD96(lo,mid,hi,u5,m5); SM9_MAD96(lo,mid,hi,u6,m4); SM9_MAD96(lo,mid,hi,u7,m3); t2 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[11]); SM9_MAD96(lo,mid,hi,u4,m7); SM9_MAD96(lo,mid,hi,u5,m6); SM9_MAD96(lo,mid,hi,u6,m5); SM9_MAD96(lo,mid,hi,u7,m4); t3 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[12]); SM9_MAD96(lo,mid,hi,u5,m7); SM9_MAD96(lo,mid,hi,u6,m6); SM9_MAD96(lo,mid,hi,u7,m5); t4 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[13]); SM9_MAD96(lo,mid,hi,u6,m7); SM9_MAD96(lo,mid,hi,u7,m6); t5 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[14]); SM9_MAD96(lo,mid,hi,u7,m7); t6 = lo; SHIFT();
-    SM9_ADD96(lo,mid,hi,T.v[15]); t7 = lo; SHIFT();
-    #undef SHIFT
+    uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
+    mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
     uint32_t nmask = (uint32_t)(shi >> 31);
-    asm volatile(
+    asm(
         "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
         "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
         "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
@@ -1381,7 +1056,7 @@ __device__ __forceinline__ void fp_mul_sub_sqr_lazy(U256& r, const U256& a, cons
           "r"(m4&nmask),"r"(m5&nmask),"r"(m6&nmask),"r"(m7&nmask)
     );
     uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
-    asm volatile(
+    asm(
         "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
         "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
         "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
@@ -1431,8 +1106,10 @@ __device__ __forceinline__ void fp_to_mont(U256& r, const U256& a) {
     fp_mul(r, a, r2);
 }
 __device__ __forceinline__ void fp_from_mont(U256& r, const U256& a) {
-    U256 one = {{1u,0u,0u,0u,0u,0u,0u,0u}};
-    fp_mul(r, a, one);
+    U512 s;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { s.v[i] = a.v[i]; s.v[i + 8] = 0u; }
+    mont_red_u512_comba<false>(r, s);
 }
 
 // Modular addition/subtraction mod N (order of SM9 curve)

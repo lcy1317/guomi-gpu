@@ -8,6 +8,7 @@ namespace guomi {
 namespace sm3 {
 
 __device__ __constant__ uint32_t DC_SM3_ONE = 1u;
+__device__ __constant__ uint32_t DC_SM3_ONE_IMM = 1u;
 
 __device__ __forceinline__ uint32_t rotl32(uint32_t x, int n) {
     return __funnelshift_l(x, x, n);
@@ -16,11 +17,17 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
     return __byte_perm(x, 0u, 0x0123u);
 }
 
-// Blackwell sm_120 1-for-1 FMA-pipe integer addition (non-volatile so ptxas dual-issues freely!):
-// Offloads TT1/TT2 adds onto the FMA pipe while SS1 uses 1x 3-input IADD3 to halve critical-path latency!
+// v12.0 Dual-DC UR-Pure FMA-pipe integer addition:
+// - fma_add(a, b): keeps DC_SM3_ONE strictly in a Uniform Register (UR) -> IMAD R, R, UR, R (only 2 vector reg reads!)
+// - fma_add_imm(a, imm): uses separate DC_SM3_ONE_IMM so immediate-operand SS1 IMADs NEVER demote DC_SM3_ONE out of UR!
 __device__ __forceinline__ uint32_t fma_add(uint32_t a, uint32_t b) {
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
+    return r;
+}
+__device__ __forceinline__ uint32_t fma_add_imm(uint32_t a, uint32_t imm) {
+    uint32_t r;
+    asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE_IMM), "r"(imm));
     return r;
 }
 
@@ -31,7 +38,7 @@ __device__ __forceinline__ uint32_t sm3_lop3(uint32_t a, uint32_t b, uint32_t c)
     return r;
 }
 
-// Fully-in-register 16-word rolling message schedule SM3 compression (v9.0: Dual-Pipe FMA-TT + IADD3-SS1 + LOP3.LUT!)
+// Fully-in-register 16-word rolling message schedule SM3 compression (v12.0: 0-IADD3 Dual-DC FMA-SS1 + Critical-Path Reassoc + Early-2 EXP!)
 __device__ __forceinline__ void sm3_compress_reg(
     uint32_t& V0, uint32_t& V1, uint32_t& V2, uint32_t& V3,
     uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
@@ -48,16 +55,43 @@ __device__ __forceinline__ void sm3_compress_reg(
         W[(k) & 15] = sm3_lop3<0x96>(SM3_P1(_x), rotl32(W[((k) - 13) & 15], 7), W[((k) - 6) & 15]); \
     } while (0)
 
+    #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    // Blackwell sm_100/sm_120: offload ALL 64 SS1 adds onto FMA pipe (0 IADD3 on ALU Heavy!)
+    // + reassociate TT1/TT2 so only 1 IMAD sits after SS1/SS2 on the critical path!
+    #define SM3_ROUND_0_15(j, a, b, c, d, e, f, g, h, Tconst) do { \
+        uint32_t _wj = W[(j) & 15]; \
+        uint32_t _w1 = _wj ^ W[((j) + 4) & 15]; \
+        uint32_t _a12 = rotl32((a), 12); \
+        uint32_t _ss1 = rotl32(fma_add(fma_add_imm(_a12, (Tconst)), (e)), 7); \
+        uint32_t _ss2 = _ss1 ^ _a12; \
+        uint32_t _p1 = fma_add(fma_add(sm3_lop3<0x96>((a), (b), (c)), (d)), _w1); \
+        uint32_t _p2 = fma_add(fma_add(sm3_lop3<0x96>((e), (f), (g)), (h)), _wj); \
+        (d) = fma_add(_p1, _ss2); (b) = rotl32((b), 9); \
+        (h) = SM3_P0(fma_add(_p2, _ss1)); (f) = rotl32((f), 19); \
+    } while (0)
+
+    #define SM3_ROUND_16_63(j, a, b, c, d, e, f, g, h, Tconst) do { \
+        uint32_t _wj = W[(j) & 15]; \
+        uint32_t _w1 = _wj ^ W[((j) + 4) & 15]; \
+        uint32_t _a12 = rotl32((a), 12); \
+        uint32_t _ss1 = rotl32(fma_add(fma_add_imm(_a12, (Tconst)), (e)), 7); \
+        uint32_t _ss2 = _ss1 ^ _a12; \
+        uint32_t _p1 = fma_add(fma_add(sm3_lop3<0xE8>((a), (b), (c)), (d)), _w1); \
+        uint32_t _p2 = fma_add(fma_add(sm3_lop3<0xCA>((e), (f), (g)), (h)), _wj); \
+        (d) = fma_add(_p1, _ss2); (b) = rotl32((b), 9); \
+        (h) = SM3_P0(fma_add(_p2, _ss1)); (f) = rotl32((f), 19); \
+    } while (0)
+    #else
     #define SM3_ROUND_0_15(j, a, b, c, d, e, f, g, h, Tconst) do { \
         uint32_t _wj = W[(j) & 15]; \
         uint32_t _w1 = _wj ^ W[((j) + 4) & 15]; \
         uint32_t _a12 = rotl32((a), 12); \
         uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
-        uint32_t _tt1 = fma_add(fma_add(sm3_lop3<0x96>((a), (b), (c)), (d)), fma_add(_ss2, _w1)); \
-        uint32_t _tt2 = fma_add(fma_add(sm3_lop3<0x96>((e), (f), (g)), (h)), fma_add(_ss1, _wj)); \
-        (d) = _tt1; (b) = rotl32((b), 9); \
-        (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
+        uint32_t _p1 = fma_add(fma_add(sm3_lop3<0x96>((a), (b), (c)), (d)), _w1); \
+        uint32_t _p2 = fma_add(fma_add(sm3_lop3<0x96>((e), (f), (g)), (h)), _wj); \
+        (d) = fma_add(_p1, _ss2); (b) = rotl32((b), 9); \
+        (h) = SM3_P0(fma_add(_p2, _ss1)); (f) = rotl32((f), 19); \
     } while (0)
 
     #define SM3_ROUND_16_63(j, a, b, c, d, e, f, g, h, Tconst) do { \
@@ -66,11 +100,12 @@ __device__ __forceinline__ void sm3_compress_reg(
         uint32_t _a12 = rotl32((a), 12); \
         uint32_t _ss1 = rotl32(_a12 + (e) + (Tconst), 7); \
         uint32_t _ss2 = _ss1 ^ _a12; \
-        uint32_t _tt1 = fma_add(fma_add(sm3_lop3<0xE8>((a), (b), (c)), (d)), fma_add(_ss2, _w1)); \
-        uint32_t _tt2 = fma_add(fma_add(sm3_lop3<0xCA>((e), (f), (g)), (h)), fma_add(_ss1, _wj)); \
-        (d) = _tt1; (b) = rotl32((b), 9); \
-        (h) = SM3_P0(_tt2); (f) = rotl32((f), 19); \
+        uint32_t _p1 = fma_add(fma_add(sm3_lop3<0xE8>((a), (b), (c)), (d)), _w1); \
+        uint32_t _p2 = fma_add(fma_add(sm3_lop3<0xCA>((e), (f), (g)), (h)), _wj); \
+        (d) = fma_add(_p1, _ss2); (b) = rotl32((b), 9); \
+        (h) = SM3_P0(fma_add(_p2, _ss1)); (f) = rotl32((f), 19); \
     } while (0)
+    #endif
 
     // Precomputed rotated constants T_j <<< (j mod 32)
     static constexpr uint32_t TJ[64] = {
@@ -84,28 +119,35 @@ __device__ __forceinline__ void sm3_compress_reg(
         0x8a7a879du,0x14f50f3bu,0x29ea1e76u,0x53d43cecu,0xa7a879d8u,0x4f50f3b1u,0x9ea1e762u,0x3d43cec5u
     };
 
-    // Rounds 0..11 (no expansion needed yet)
+    // Rounds 0..9 (no expansion needed yet; expand 2 rounds ahead starting at round 10 to hide EXP->W1 latency!)
     #pragma unroll
-    for (int j = 0; j < 12; j += 4) {
+    for (int j = 0; j < 8; j += 4) {
         SM3_ROUND_0_15(j + 0, A, B, C, D, E, F, G, H, TJ[j + 0]);
         SM3_ROUND_0_15(j + 1, D, A, B, C, H, E, F, G, TJ[j + 1]);
         SM3_ROUND_0_15(j + 2, C, D, A, B, G, H, E, F, TJ[j + 2]);
         SM3_ROUND_0_15(j + 3, B, C, D, A, F, G, H, E, TJ[j + 3]);
     }
-    // Rounds 12..15 (expand W[16..19])
-    SM3_EXPAND(16); SM3_ROUND_0_15(12, A, B, C, D, E, F, G, H, TJ[12]);
-    SM3_EXPAND(17); SM3_ROUND_0_15(13, D, A, B, C, H, E, F, G, TJ[13]);
-    SM3_EXPAND(18); SM3_ROUND_0_15(14, C, D, A, B, G, H, E, F, TJ[14]);
-    SM3_EXPAND(19); SM3_ROUND_0_15(15, B, C, D, A, F, G, H, E, TJ[15]);
+    SM3_ROUND_0_15(8, A, B, C, D, E, F, G, H, TJ[8]);
+    SM3_ROUND_0_15(9, D, A, B, C, H, E, F, G, TJ[9]);
+    SM3_EXPAND(16); SM3_ROUND_0_15(10, C, D, A, B, G, H, E, F, TJ[10]);
+    SM3_EXPAND(17); SM3_ROUND_0_15(11, B, C, D, A, F, G, H, E, TJ[11]);
+    SM3_EXPAND(18); SM3_ROUND_0_15(12, A, B, C, D, E, F, G, H, TJ[12]);
+    SM3_EXPAND(19); SM3_ROUND_0_15(13, D, A, B, C, H, E, F, G, TJ[13]);
+    SM3_EXPAND(20); SM3_ROUND_0_15(14, C, D, A, B, G, H, E, F, TJ[14]);
+    SM3_EXPAND(21); SM3_ROUND_0_15(15, B, C, D, A, F, G, H, E, TJ[15]);
 
-    // Rounds 16..63
+    // Rounds 16..59 (EXP 2 rounds ahead -> W[j+6] ready before round j+2 reads W[j+6]!)
     #pragma unroll
-    for (int j = 16; j < 64; j += 4) {
-        SM3_EXPAND(j + 4); SM3_ROUND_16_63(j + 0, A, B, C, D, E, F, G, H, TJ[j + 0]);
-        SM3_EXPAND(j + 5); SM3_ROUND_16_63(j + 1, D, A, B, C, H, E, F, G, TJ[j + 1]);
-        SM3_EXPAND(j + 6); SM3_ROUND_16_63(j + 2, C, D, A, B, G, H, E, F, TJ[j + 2]);
-        SM3_EXPAND(j + 7); SM3_ROUND_16_63(j + 3, B, C, D, A, F, G, H, E, TJ[j + 3]);
+    for (int j = 16; j < 60; j += 4) {
+        SM3_EXPAND(j + 6); SM3_ROUND_16_63(j + 0, A, B, C, D, E, F, G, H, TJ[j + 0]);
+        SM3_EXPAND(j + 7); SM3_ROUND_16_63(j + 1, D, A, B, C, H, E, F, G, TJ[j + 1]);
+        SM3_EXPAND(j + 8); SM3_ROUND_16_63(j + 2, C, D, A, B, G, H, E, F, TJ[j + 2]);
+        SM3_EXPAND(j + 9); SM3_ROUND_16_63(j + 3, B, C, D, A, F, G, H, E, TJ[j + 3]);
     }
+    SM3_EXPAND(66); SM3_ROUND_16_63(60, A, B, C, D, E, F, G, H, TJ[60]);
+    SM3_EXPAND(67); SM3_ROUND_16_63(61, D, A, B, C, H, E, F, G, TJ[61]);
+    SM3_ROUND_16_63(62, C, D, A, B, G, H, E, F, TJ[62]);
+    SM3_ROUND_16_63(63, B, C, D, A, F, G, H, E, TJ[63]);
 
     V0 ^= A; V1 ^= B; V2 ^= C; V3 ^= D;
     V4 ^= E; V5 ^= F; V6 ^= G; V7 ^= H;
@@ -117,7 +159,9 @@ __device__ __forceinline__ void sm3_compress_reg(
     #undef SM3_ROUND_16_63
 }
 
-// v9.0 High-occupancy batch SM3 kernel (16 KiB/block x 5 = 80 KiB/SM + 100% carveout!)
+__device__ __forceinline__ int sm3_swiz4(int i) { return i ^ ((i >> 2) & 7); }
+
+// v12.0 High-occupancy batch SM3 kernel: Blackwell 256-bit L2::evict_first loads + 0-BC swizzled SMEM + direct 256-bit STG!
 __global__ __launch_bounds__(256, 5)
 void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
     __shared__ uint4 s_blk[8][128]; // 16 KiB/block x 5 = 80 KiB/SM
@@ -129,6 +173,23 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
         uint4 v0, v1, v2, v3;
         if (base + 32 <= n_msgs) {
             const uint4* wsrc = in_blocks + (size_t)base * 4;
+            #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+            const uint64_t* s64 = reinterpret_cast<const uint64_t*>(wsrc) + lane * 4;
+            uint64_t a0, a1, a2, a3, b0, b1, b2, b3;
+            asm("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4];"
+                : "=l"(a0), "=l"(a1), "=l"(a2), "=l"(a3) : "l"(s64));
+            asm("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4];"
+                : "=l"(b0), "=l"(b1), "=l"(b2), "=l"(b3) : "l"(s64 + 128));
+            s_blk[wid][sm3_swiz4(lane * 2 + 0)]      = make_uint4((uint32_t)a0, (uint32_t)(a0 >> 32), (uint32_t)a1, (uint32_t)(a1 >> 32));
+            s_blk[wid][sm3_swiz4(lane * 2 + 1)]      = make_uint4((uint32_t)a2, (uint32_t)(a2 >> 32), (uint32_t)a3, (uint32_t)(a3 >> 32));
+            s_blk[wid][sm3_swiz4(64 + lane * 2 + 0)] = make_uint4((uint32_t)b0, (uint32_t)(b0 >> 32), (uint32_t)b1, (uint32_t)(b1 >> 32));
+            s_blk[wid][sm3_swiz4(64 + lane * 2 + 1)] = make_uint4((uint32_t)b2, (uint32_t)(b2 >> 32), (uint32_t)b3, (uint32_t)(b3 >> 32));
+            __syncwarp(0xFFFFFFFFu);
+            v0 = s_blk[wid][sm3_swiz4(lane * 4 + 0)];
+            v1 = s_blk[wid][sm3_swiz4(lane * 4 + 1)];
+            v2 = s_blk[wid][sm3_swiz4(lane * 4 + 2)];
+            v3 = s_blk[wid][sm3_swiz4(lane * 4 + 3)];
+            #else
             s_blk[wid][0 * 32 + lane] = __ldcs(wsrc + 0 * 32 + lane);
             s_blk[wid][1 * 32 + lane] = __ldcs(wsrc + 1 * 32 + lane);
             s_blk[wid][2 * 32 + lane] = __ldcs(wsrc + 2 * 32 + lane);
@@ -138,6 +199,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
             v1 = s_blk[wid][lane * 4 + 1];
             v2 = s_blk[wid][lane * 4 + 2];
             v3 = s_blk[wid][lane * 4 + 3];
+            #endif
         } else {
             const uint4* src = in_blocks + (size_t)idx * 4;
             v0 = src[0]; v1 = src[1]; v2 = src[2]; v3 = src[3];
@@ -151,6 +213,15 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
         uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
         uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
         sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+        #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+        // 32B/thread contiguous 256-bit STG is 100% coalesced (32B sector/thread) with zero SMEM / __syncwarp!
+        uint64_t o0 = ((uint64_t)bswap32(V1) << 32) | bswap32(V0);
+        uint64_t o1 = ((uint64_t)bswap32(V3) << 32) | bswap32(V2);
+        uint64_t o2 = ((uint64_t)bswap32(V5) << 32) | bswap32(V4);
+        uint64_t o3 = ((uint64_t)bswap32(V7) << 32) | bswap32(V6);
+        uint64_t* d64 = reinterpret_cast<uint64_t*>(out_digests + (size_t)idx * 2);
+        asm("st.global.L1::no_allocate.v4.b64 [%0], {%1,%2,%3,%4};" :: "l"(d64), "l"(o0), "l"(o1), "l"(o2), "l"(o3));
+        #else
         if (base + 32 <= n_msgs) {
             __syncwarp(0xFFFFFFFFu);
             s_blk[wid][lane * 2 + 0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
@@ -164,6 +235,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
             dst[0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
             dst[1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
         }
+        #endif
     }
 }
 
@@ -530,9 +602,8 @@ void run_sm3_benchmark(int runs) {
     k_sm3_fill_random_u4<<<sms * 16, 256>>>(d_in, bytes64 / 16, 0x534D3331ULL);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
-    // Align grid to exact multiple of sms * 5 blocks/SM (zero tail -> >99% SM active on any SM count!)
-    int waves64 = std::max(8, (36 * 32 + sms - 1) / sms);
-    int grid64 = sms * 5 * waves64;
+    // Exact block count (zero empty tail blocks on 1M msgs!)
+    int grid64 = (n_msgs + 255) / 256;
     // Datacenter GPUs (H100 sm_90 / B200 sm_100) need ~2s sustained load to ramp from P8 idle to P0 boost!
     int warm64 = (hw.cc_major == 9 || hw.cc_major == 10) ? 2500 : 250;
     for (int w = 0; w < warm64; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);

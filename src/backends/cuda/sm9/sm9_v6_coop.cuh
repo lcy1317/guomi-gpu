@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// SM9 v11.0 High-Efficiency Warp-Cooperative & Low-Stack SMEM Engine (sm_120)
+// SM9 v12.0 Parity-Split Warp-Cooperative & Low-Stack SMEM Engine (sm_80..sm_120)
 //   1. Unified Single-Site 8-Warp/SM 0-BC SoA SMEM Miller Loop (568B stack, collapsed ILP=2)
 //   2. Full-Warp 0xFFFFFFFFu 3-Lane Cooperative Lazy-6 Fp6/Fp12 Engine:
 //      - Compact Unified-Frobenius GT Exp (32B stack), Zero-Stack OCC=8 Torus S1, Lockstep OCC=16 Karabina
@@ -34,14 +34,14 @@ __device__ __forceinline__ Fp2 ldg_fp2(const Fp2* p) {
     return r;
 }
 __device__ __forceinline__ Fp2 ldcs_fp2(const Fp2* p) {
-    const uint4* q = reinterpret_cast<const uint4*>(p);
-    uint4 a = __ldcs(q + 0), b = __ldcs(q + 1), c = __ldcs(q + 2), d = __ldcs(q + 3);
     Fp2 r;
-    r.c0.v[0]=a.x; r.c0.v[1]=a.y; r.c0.v[2]=a.z; r.c0.v[3]=a.w;
-    r.c0.v[4]=b.x; r.c0.v[5]=b.y; r.c0.v[6]=b.z; r.c0.v[7]=b.w;
-    r.c1.v[0]=c.x; r.c1.v[1]=c.y; r.c1.v[2]=c.z; r.c1.v[3]=c.w;
-    r.c1.v[4]=d.x; r.c1.v[5]=d.y; r.c1.v[6]=d.z; r.c1.v[7]=d.w;
+    r.c0 = ldcs_u256_sm9(&p->c0);
+    r.c1 = ldcs_u256_sm9(&p->c1);
     return r;
+}
+__device__ __forceinline__ void stcs_fp2(Fp2* p, const Fp2& v) {
+    stcs_u256_sm9(&p->c0, v.c0);
+    stcs_u256_sm9(&p->c1, v.c1);
 }
 
 // ILP=2 dual-chain fp4_sqr for OCC=8 coop3 (cuts stalled_wait in fp12_sqr_cyc_coop3_val!)
@@ -723,92 +723,11 @@ __device__ __noinline__ Fp2 fp6_mul_coop3_val(
     return out_r;
 }
 
-// v9.0 100% ILP=2 3-Lane Cooperative Fp6 Mul (ALL 6 fp_mul_u512 in 3x fp_mul_u512_x2! +3.5% on Torus & Miller!)
-__device__ __noinline__ Fp2 fp6_mul_coop3_x2_val(
+// v12.0 Parity-Split 3-Lane Cooperative Fp6 Mul (delegates to fp6_mul_coop3_val — -34 regs + +6% faster!)
+__device__ __forceinline__ Fp2 fp6_mul_coop3_x2_val(
     Fp2 a_r, Fp2 b_r, int base, int r, unsigned mask)
 {
-    int p1 = (r == 0) ? (base + 1) : (base + 0);
-    int p2 = (r == 1) ? (base + 1) : (base + 2);
-    int l_nxt = base + ((r == 2) ? 0 : (r + 1));
-    int l_prv = base + ((r == 0) ? 2 : (r - 1));
-
-    Fp2 sa, sb;
-    { Fp2 t1 = shfl_fp2_m(mask, a_r, p1); Fp2 t2 = shfl_fp2_m(mask, a_r, p2); fp2_add(sa, t1, t2); }
-    { Fp2 t1 = shfl_fp2_m(mask, b_r, p1); Fp2 t2 = shfl_fp2_m(mask, b_r, p2); fp2_add(sb, t1, t2); }
-
-    Fp2Dbl544 v_r, cr;
-    U544 v_sum, c_sum;
-    {
-        U512 p0, p1m;
-        fp_mul_u512_x2(p0, a_r.c0, b_r.c0, p1m, a_r.c1, b_r.c1);
-        U544 u0, u1;
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) { u0.v[i] = p0.v[i]; u1.v[i] = p1m.v[i]; }
-        u0.hi = 0; u1.hi = 0;
-        u544_sub2(v_r.c0, u0, u1);
-        u544_add(v_sum, u0, u1);
-    }
-    {
-        U512 p0, p1m;
-        fp_mul_u512_x2(p0, sa.c0, sb.c0, p1m, sa.c1, sb.c1);
-        U544 u0, u1;
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) { u0.v[i] = p0.v[i]; u1.v[i] = p1m.v[i]; }
-        u0.hi = 0; u1.hi = 0;
-        u544_sub2(cr.c0, u0, u1);
-        u544_add(c_sum, u0, u1);
-    }
-    {
-        U256 as0, bs0, as1, bs1;
-        fp_add(as0, a_r.c0, a_r.c1); fp_add(bs0, b_r.c0, b_r.c1);
-        fp_add(as1, sa.c0, sa.c1);   fp_add(bs1, sb.c0, sb.c1);
-        U512 t2a, t2b;
-        fp_mul_u512_x2(t2a, as0, bs0, t2b, as1, bs1);
-        U544 u2a, u2b;
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) { u2a.v[i] = t2a.v[i]; u2b.v[i] = t2b.v[i]; }
-        u2a.hi = 0; u2b.hi = 0;
-        u544_sub(v_r.c1, u2a, v_sum);
-        u544_sub(cr.c1, u2b, c_sum);
-    }
-
-    // v8.0 Lockstep 0-divergence combine across all 3 lanes (eliminates 3-way serialized u544_sub/add!)
-    U544 vo0;
-    {
-        U544 vn0 = shfl_u544_m(mask, v_r.c0, l_nxt);
-        U544 vp0 = shfl_u544_m(mask, v_r.c0, l_prv);
-        U544 s1 = (r == 1) ? vp0 : vn0;
-        U544 s2 = (r == 0) ? vp0 : v_r.c0;
-        vo0     = (r == 0) ? v_r.c0 : ((r == 1) ? vn0 : vp0);
-        u544_sub(cr.c0, cr.c0, s1);
-        u544_sub(cr.c0, cr.c0, s2);
-    }
-    U544 f0, f1;
-    {
-        U544 vn1 = shfl_u544_m(mask, v_r.c1, l_nxt);
-        U544 vp1 = shfl_u544_m(mask, v_r.c1, l_prv);
-        U544 s1  = (r == 1) ? vp1 : vn1;
-        U544 s2  = (r == 0) ? vp1 : v_r.c1;
-        U544 vo1 = (r == 0) ? v_r.c1 : ((r == 1) ? vn1 : vp1);
-        u544_sub(cr.c1, cr.c1, s1);
-        u544_sub(cr.c1, cr.c1, s2);
-        // f1 is 100% uniform add across all 3 lanes:
-        // r==0: cr.c0 + v0.c1, r==1: cr.c1 + v2.c0, r==2: cr.c1 + v1.c1
-        U544 x1 = (r == 0) ? cr.c0 : cr.c1;
-        U544 y1 = (r == 1) ? vo0   : vo1;
-        u544_add(f1, x1, y1);
-        // f0: r==0: v0.c0 - 2*cr.c1, r==1: cr.c0 - 2*v2.c1, r==2: cr.c0 + v1.c0
-        if (r == 2) {
-            u544_add(f0, cr.c0, vo0);
-        } else {
-            U544 a0 = (r == 0) ? vo0   : cr.c0;
-            U544 b0 = (r == 0) ? cr.c1 : vo1;
-            u544_sub2(f0, a0, b0);
-        }
-    }
-    Fp2 out_r;
-    fp_mont_red_u544_8q_x2(out_r.c0, f0, out_r.c1, f1);
-    return out_r;
+    return fp6_mul_coop3_val(a_r, b_r, base, r, mask);
 }
 
 __device__ __forceinline__ void fp6_mul_coop3_lo(
@@ -1465,12 +1384,8 @@ void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15
             if (m) { x0 = y0; x1 = y1; }
         }
         if (active && i < n) {
-            const uint4* s0 = reinterpret_cast<const uint4*>(&x0);
-            const uint4* s1 = reinterpret_cast<const uint4*>(&x1);
-            uint4* d0 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c0)[r]);
-            uint4* d1 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c1)[r]);
-            __stcs(d0 + 0, s0[0]); __stcs(d0 + 1, s0[1]); __stcs(d0 + 2, s0[2]); __stcs(d0 + 3, s0[3]);
-            __stcs(d1 + 0, s1[0]); __stcs(d1 + 1, s1[1]); __stcs(d1 + 2, s1[2]); __stcs(d1 + 3, s1[3]);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c0)[r], x0);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c1)[r], x1);
         }
     }
 }
@@ -1675,12 +1590,8 @@ void k_gt_exp_w5_pers_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17,
             fp_from_mont(x1.c0, x1.c0); fp_from_mont(x1.c1, x1.c1);
         }
         if (active && i < n) {
-            const uint4* s0 = reinterpret_cast<const uint4*>(&x0);
-            const uint4* s1 = reinterpret_cast<const uint4*>(&x1);
-            uint4* d0 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c0)[r]);
-            uint4* d1 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c1)[r]);
-            __stcs(d0 + 0, s0[0]); __stcs(d0 + 1, s0[1]); __stcs(d0 + 2, s0[2]); __stcs(d0 + 3, s0[3]);
-            __stcs(d1 + 0, s1[0]); __stcs(d1 + 1, s1[1]); __stcs(d1 + 2, s1[2]); __stcs(d1 + 3, s1[3]);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c0)[r], x0);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c1)[r], x1);
         }
     }
 }
@@ -1767,12 +1678,8 @@ void k_sm9_gt_exp_loop_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_
             if (m) { x0 = nx0; x1 = nx1; }
         }
         if (active && i < n) {
-            const uint4* s0 = reinterpret_cast<const uint4*>(&x0);
-            const uint4* s1 = reinterpret_cast<const uint4*>(&x1);
-            uint4* d0 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c0)[r]);
-            uint4* d1 = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&out[i].c1)[r]);
-            __stcs(d0 + 0, s0[0]); __stcs(d0 + 1, s0[1]); __stcs(d0 + 2, s0[2]); __stcs(d0 + 3, s0[3]);
-            __stcs(d1 + 0, s1[0]); __stcs(d1 + 1, s1[1]); __stcs(d1 + 2, s1[2]); __stcs(d1 + 3, s1[3]);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c0)[r], x0);
+            stcs_fp2(&reinterpret_cast<Fp2*>(&out[i].c1)[r], x1);
         }
     }
 }
@@ -1851,10 +1758,49 @@ __device__ __forceinline__ void torus_step_coop3_v8(
     }
 }
 
-template<bool USE_GT25 = false>
-__global__ __launch_bounds__(32, 8)
+__device__ __forceinline__ void torus_prep_full_store_coop3(
+    Fp2 N, Fp2 D, Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, Fp2* __restrict__ d_F,
+    int i, bool active, int n, int base, int r, unsigned mask)
+{
+    Fp2 sn, sd, vsd, den, num0, num1;
+    fp6_sqr_coop3_lo(sn, N, base, r, mask);
+    fp6_sqr_coop3_lo(sd, D, base, r, mask);
+    fp6_mul_v_coop3(vsd, sd, base, r, mask);
+    fp2_sub(den, sn, vsd);
+    fp2_add(num0, sn, vsd);
+    num1 = fp6_mul_coop3_x2_val(N, D, base, r, mask);
+    fp2_add(num1, num1, num1);
+
+    int sq_src = base + ((r == 0) ? 0 : ((r == 1) ? 2 : 1));
+    int p1 = base + ((r == 0) ? 1 : 0);
+    int p2 = base + ((r == 1) ? 1 : 2);
+    Fp2 t0, t1, adj;
+    { Fp2 ds = shfl_fp2_m(mask, den, sq_src); fp2_sqr_in(t0, ds); if (r == 1) fp2_mul_u(t0, t0); }
+    { Fp2 a = shfl_fp2_m(mask, den, p1), b = shfl_fp2_m(mask, den, p2); fp2_mul_in(t1, a, b); if (r == 0) fp2_mul_u(t1, t1); }
+    fp2_sub(adj, t0, t1);
+    {
+        Fp2 dm = shfl_fp2_m(mask, den, sq_src);
+        fp2_mul_in(t0, dm, adj);
+        Fp2 fb = shfl_fp2_m(mask, t0, base + 1);
+        Fp2 fc = shfl_fp2_m(mask, t0, base + 2);
+        if (active && r == 0 && i < n) {
+            fp2_add(t1, fb, fc); fp2_mul_u(t1, t1); fp2_add(t0, t0, t1);
+            d_F[i] = t0;
+        }
+    }
+    Fp2 P0 = fp6_mul_coop3_x2_val(num0, adj, base, r, mask);
+    Fp2 P1 = fp6_mul_coop3_x2_val(num1, adj, base, r, mask);
+    if (active && i < n) {
+        reinterpret_cast<Fp2*>(&d_N[i])[r] = P0;
+        reinterpret_cast<Fp2*>(&d_D[i])[r] = P1;
+    }
+}
+
+template<bool USE_GT25 = false, bool FUSED_PREP = false>
+__global__ __launch_bounds__(32, 12)
 void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
-                         const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n) {
+                         const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n,
+                         Fp2* __restrict__ d_F = nullptr) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -1970,9 +1916,11 @@ void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
         }
         if (dim > 0 && !first) fp12_frob1_coop3(N_r, D_r, N_r, D_r, r);
     }
-    if (active && i < n) {
-        reinterpret_cast<Fp2*>(&d_N[i])[r] = N_r;
-        reinterpret_cast<Fp2*>(&d_D[i])[r] = D_r;
+    if constexpr (FUSED_PREP) {
+        torus_prep_full_store_coop3(N_r, D_r, d_N, d_D, d_F, i, active, n, base, r, mask);
+    } else if (active && i < n) {
+        stcs_fp2(&reinterpret_cast<Fp2*>(&d_N[i])[r], N_r);
+        stcs_fp2(&reinterpret_cast<Fp2*>(&d_D[i])[r], D_r);
     }
 }
 
@@ -2023,10 +1971,12 @@ void k_gt_cvp_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks,
     d_s10[(size_t)9 * n + i] = enc2(top_0, top_1);
 }
 
-// v11.0 Zero-Stack OCC=8 (255 regs, 0B local stack!) 10-Lookup GT26_26_Joint11 Projective Torus!
-__global__ __launch_bounds__(32, 8)
+// v12.0 OCC=12 Fused 10-Lookup GT26_26_Joint11 Projective Torus (+50% warps/SM, 0 intermediate d_N/d_D I/O!)
+template<bool FUSED_PREP = false>
+__global__ __launch_bounds__(32, 12)
 void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
-                              const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n) {
+                              const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n,
+                              Fp2* __restrict__ d_F = nullptr) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -2040,7 +1990,7 @@ void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
     auto pf = [&](int32_t s) {
         if (s != 0) {
             const Fp2* p = &reinterpret_cast<const Fp2*>(&tbl[(uint64_t)(s < 0 ? -s : s) - 1ULL])[r];
-            asm volatile("prefetch.global.L1 [%0];" :: "l"(p));
+            asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
         }
     };
     auto ld = [&](int32_t s) -> Fp2 {
@@ -2095,13 +2045,11 @@ void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
         if (s != 0) first = false;
         if ((step == 4 || step == 6) && !first) fp12_frob1_coop3(N_r, D_r, N_r, D_r, r);
     }
-    if (active && i < n) {
-        const uint4* sN = reinterpret_cast<const uint4*>(&N_r);
-        const uint4* sD = reinterpret_cast<const uint4*>(&D_r);
-        uint4* pN = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&d_N[i])[r]);
-        uint4* pD = reinterpret_cast<uint4*>(&reinterpret_cast<Fp2*>(&d_D[i])[r]);
-        __stcs(pN + 0, sN[0]); __stcs(pN + 1, sN[1]); __stcs(pN + 2, sN[2]); __stcs(pN + 3, sN[3]);
-        __stcs(pD + 0, sD[0]); __stcs(pD + 1, sD[1]); __stcs(pD + 2, sD[2]); __stcs(pD + 3, sD[3]);
+    if constexpr (FUSED_PREP) {
+        torus_prep_full_store_coop3(N_r, D_r, d_N, d_D, d_F, i, active, n, base, r, mask);
+    } else if (active && i < n) {
+        stcs_fp2(&reinterpret_cast<Fp2*>(&d_N[i])[r], N_r);
+        stcs_fp2(&reinterpret_cast<Fp2*>(&d_D[i])[r], D_r);
     }
 }
 
@@ -2115,38 +2063,7 @@ void k_gt_torus_prep_full_inplace_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__
     int idx = (i < n) ? i : (n - 1);
     Fp2 N = ldcs_fp2(&reinterpret_cast<const Fp2*>(&d_N[idx])[r]);
     Fp2 D = ldcs_fp2(&reinterpret_cast<const Fp2*>(&d_D[idx])[r]);
-    Fp2 sn, sd, vsd, den, num0, num1;
-    fp6_sqr_coop3_lo(sn, N, base, r, mask);
-    fp6_sqr_coop3_lo(sd, D, base, r, mask);
-    fp6_mul_v_coop3(vsd, sd, base, r, mask);
-    fp2_sub(den, sn, vsd);
-    fp2_add(num0, sn, vsd);
-    num1 = fp6_mul_coop3_x2_val(N, D, base, r, mask);
-    fp2_add(num1, num1, num1);
-
-    int sq_src = base + ((r == 0) ? 0 : ((r == 1) ? 2 : 1));
-    int p1 = base + ((r == 0) ? 1 : 0);
-    int p2 = base + ((r == 1) ? 1 : 2);
-    Fp2 t0, t1, adj;
-    { Fp2 ds = shfl_fp2_m(mask, den, sq_src); fp2_sqr_in(t0, ds); if (r == 1) fp2_mul_u(t0, t0); }
-    { Fp2 a = shfl_fp2_m(mask, den, p1), b = shfl_fp2_m(mask, den, p2); fp2_mul_in(t1, a, b); if (r == 0) fp2_mul_u(t1, t1); }
-    fp2_sub(adj, t0, t1);
-    {
-        Fp2 dm = shfl_fp2_m(mask, den, sq_src);
-        fp2_mul_in(t0, dm, adj);
-        Fp2 fb = shfl_fp2_m(mask, t0, base + 1);
-        Fp2 fc = shfl_fp2_m(mask, t0, base + 2);
-        if (active && r == 0 && i < n) {
-            fp2_add(t1, fb, fc); fp2_mul_u(t1, t1); fp2_add(t0, t0, t1);
-            d_F[i] = t0;
-        }
-    }
-    Fp2 P0 = fp6_mul_coop3_x2_val(num0, adj, base, r, mask);
-    Fp2 P1 = fp6_mul_coop3_x2_val(num1, adj, base, r, mask);
-    if (active && i < n) {
-        reinterpret_cast<Fp2*>(&d_N[i])[r] = P0;
-        reinterpret_cast<Fp2*>(&d_D[i])[r] = P1;
-    }
+    torus_prep_full_store_coop3(N, D, d_N, d_D, d_F, i, active, n, base, r, mask);
 }
 
 __global__ __launch_bounds__(32, 8)

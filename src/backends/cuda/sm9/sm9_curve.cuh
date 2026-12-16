@@ -2409,11 +2409,48 @@ __device__ __forceinline__ G1Affine ldg_g1(const G1Affine* p) {
     d[0] = __ldg(q + 0); d[1] = __ldg(q + 1); d[2] = __ldg(q + 2); d[3] = __ldg(q + 3);
     return r;
 }
-__device__ __forceinline__ G1Affine ldcs_g1(const G1Affine* p) {
+__device__ __forceinline__ U256 ldcs_u256_sm9(const U256* p) {
+    U256 r;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    uint64_t a0, a1, a2, a3;
+    asm volatile("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4];"
+                 : "=l"(a0), "=l"(a1), "=l"(a2), "=l"(a3) : "l"(p));
+    r.v[0] = (uint32_t)a0; r.v[1] = (uint32_t)(a0 >> 32);
+    r.v[2] = (uint32_t)a1; r.v[3] = (uint32_t)(a1 >> 32);
+    r.v[4] = (uint32_t)a2; r.v[5] = (uint32_t)(a2 >> 32);
+    r.v[6] = (uint32_t)a3; r.v[7] = (uint32_t)(a3 >> 32);
+#else
     const uint4* q = reinterpret_cast<const uint4*>(p);
-    G1Affine r; uint4* d = reinterpret_cast<uint4*>(&r);
-    d[0] = __ldcs(q + 0); d[1] = __ldcs(q + 1); d[2] = __ldcs(q + 2); d[3] = __ldcs(q + 3);
+    uint4 lo = __ldcs(q + 0), hi = __ldcs(q + 1);
+    r.v[0]=lo.x; r.v[1]=lo.y; r.v[2]=lo.z; r.v[3]=lo.w;
+    r.v[4]=hi.x; r.v[5]=hi.y; r.v[6]=hi.z; r.v[7]=hi.w;
+#endif
     return r;
+}
+__device__ __forceinline__ void stcs_u256_sm9(U256* p, const U256& v) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    uint64_t a0 = (uint64_t)v.v[0] | ((uint64_t)v.v[1] << 32);
+    uint64_t a1 = (uint64_t)v.v[2] | ((uint64_t)v.v[3] << 32);
+    uint64_t a2 = (uint64_t)v.v[4] | ((uint64_t)v.v[5] << 32);
+    uint64_t a3 = (uint64_t)v.v[6] | ((uint64_t)v.v[7] << 32);
+    asm volatile("st.global.L1::no_allocate.v4.b64 [%0], {%1,%2,%3,%4};"
+                 :: "l"(p), "l"(a0), "l"(a1), "l"(a2), "l"(a3) : "memory");
+#else
+    uint4 lo = make_uint4(v.v[0], v.v[1], v.v[2], v.v[3]);
+    uint4 hi = make_uint4(v.v[4], v.v[5], v.v[6], v.v[7]);
+    uint4* d = reinterpret_cast<uint4*>(p);
+    __stcs(d + 0, lo); __stcs(d + 1, hi);
+#endif
+}
+__device__ __forceinline__ G1Affine ldcs_g1(const G1Affine* p) {
+    G1Affine r;
+    r.x = ldcs_u256_sm9(&p->x);
+    r.y = ldcs_u256_sm9(&p->y);
+    return r;
+}
+__device__ __forceinline__ void stcs_g1(G1Affine* p, const G1Affine& v) {
+    stcs_u256_sm9(&p->x, v.x);
+    stcs_u256_sm9(&p->y, v.y);
 }
 __device__ __forceinline__ G2Affine ldg_g2(const G2Affine* p) {
     const uint4* q = reinterpret_cast<const uint4*>(p);
@@ -2423,10 +2460,11 @@ __device__ __forceinline__ G2Affine ldg_g2(const G2Affine* p) {
     return r;
 }
 __device__ __forceinline__ G2Affine ldcs_g2(const G2Affine* p) {
-    const uint4* q = reinterpret_cast<const uint4*>(p);
-    G2Affine r; uint4* d = reinterpret_cast<uint4*>(&r);
-    #pragma unroll
-    for (int i = 0; i < 8; ++i) d[i] = __ldcs(q + i);
+    G2Affine r;
+    r.x.c0 = ldcs_u256_sm9(&p->x.c0);
+    r.x.c1 = ldcs_u256_sm9(&p->x.c1);
+    r.y.c0 = ldcs_u256_sm9(&p->y.c0);
+    r.y.c1 = ldcs_u256_sm9(&p->y.c1);
     return r;
 }
 __device__ __forceinline__ Fp6 ldg_fp6(const Fp6* p) {

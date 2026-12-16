@@ -7,32 +7,32 @@ namespace guomi {
 namespace sm9 {
 
 // 256-bit little-endian limb representation (8 x uint32_t)
-struct alignas(16) U256 {
+struct alignas(32) U256 {
     uint32_t v[8];
 };
 
 // Fp2 element: c0 + c1 * u  (u^2 = -2)
-struct alignas(16) Fp2 {
+struct alignas(32) Fp2 {
     U256 c0, c1;
 };
 
 // Fp6 element: c0 + c1 * v + c2 * v^2  (v^3 = u)
-struct alignas(16) Fp6 {
+struct alignas(32) Fp6 {
     Fp2 c0, c1, c2;
 };
 
 // Fp12 element: c0 + c1 * w  (w^2 = v)
-struct alignas(16) Fp12 {
+struct alignas(32) Fp12 {
     Fp6 c0, c1;
 };
 
 // Affine G1 point on E(Fp): y^2 = x^3 + 5
-struct alignas(16) G1Affine {
+struct alignas(32) G1Affine {
     U256 x, y;
 };
 
 // Affine G2 point on E'(Fp2): y^2 = x^3 + 5*u (M-type sextic twist)
-struct alignas(16) G2Affine {
+struct alignas(32) G2Affine {
     Fp2 x, y;
 };
 
