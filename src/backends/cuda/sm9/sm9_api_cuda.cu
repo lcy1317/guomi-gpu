@@ -1,6 +1,9 @@
 #include "guomi_gpu/sm9.h"
+#ifndef GUOMI_KUDA_HOST_ONLY
 #include "sm9_curve.cuh"
+#endif
 #include "core/bench_utils.h"
+#include "core/gpu_launch.h"
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -8,8 +11,16 @@
 #include <limits>
 #include <vector>
 
-namespace guomi {
+GUOMI_IMPL_NS_BEGIN
 namespace sm9 {
+
+using namespace ::guomi::sm9;
+
+static constexpr int API_GT_TBL_LEN = 13 * 16; // 208
+static constexpr int API_P2_TBL_LEN = 13 * 16; // 208
+static constexpr int API_P1_TBL_LEN = 64 * 8 + 1; // 513
+
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 // ============================================================================
 // Device Serialization, Subgroup Checks, Constant-Time Affine & Fast Tier-3 Tables
@@ -179,9 +190,6 @@ __device__ __forceinline__ void g2_jac_frob1(G2Jac& P) {
 //   - G2 P2:     13 x 16 = 208 G2Affine (26 KiB) -> 0 dbls, 3 frob1, ~48 mixed adds
 //   - G1 P1:     64 x 8 + 1 = 513 G1Affine (32 KiB) -> 0 dbls, ~56 mixed adds
 // ============================================================================
-static constexpr int API_GT_TBL_LEN = 13 * 16; // 208
-static constexpr int API_P2_TBL_LEN = 13 * 16; // 208
-static constexpr int API_P1_TBL_LEN = 64 * 8 + 1; // 513
 
 __device__ __noinline__ void fp12_pow_gls_w5_tbl(Fp12& out, const Fp12* __restrict__ tbl, const U256& e) {
     uint32_t digits[13];
@@ -278,7 +286,7 @@ __device__ __forceinline__ void fill_gt_w5_tbl_block(Fp12* __restrict__ d_tbl, c
     row[15] = e;
 }
 
-__global__ void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
+GUOMI_KERNEL void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
                                    G2Affine* __restrict__ ppubs_aff_out,
                                    Fp12* __restrict__ g_out,
                                    Fp12* __restrict__ d_gt_tbl,
@@ -304,7 +312,7 @@ __global__ void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
     fill_gt_w5_tbl_block(d_gt_tbl, s_g, s_ok);
 }
 
-__global__ void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
+GUOMI_KERNEL void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
                                    G1Affine* __restrict__ ppube_aff_out,
                                    Fp12* __restrict__ g_out,
                                    Fp12* __restrict__ d_gt_tbl,
@@ -333,7 +341,7 @@ __global__ void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
 }
 
 // Build 13 x 16 G2Affine table for P2 (launched <<<1, 13>>>)
-__global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
+GUOMI_KERNEL void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
     __shared__ G2Affine s_base[13];
     if (threadIdx.x == 0) {
         G2Affine P2;
@@ -371,7 +379,7 @@ __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
 }
 
 // Build 64 x 8 + 1 G1Affine table for P1 (launched <<<1, 64>>>)
-__global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
+GUOMI_KERNEL void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
     __shared__ G1Affine s_base[64];
     if (threadIdx.x == 0) {
         G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
@@ -416,7 +424,7 @@ __global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
 // ============================================================================
 // Standard GB/T 38635.2 Public API Kernels (Grid-Stride, Hardened)
 // ============================================================================
-__global__ void k_api_sm9_h1(const uint8_t* __restrict__ ids,
+GUOMI_KERNEL void k_api_sm9_h1(const uint8_t* __restrict__ ids,
                              const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                              uint8_t hid, uint8_t* __restrict__ out32, size_t n) {
     size_t stride = (size_t)gridDim.x * blockDim.x;
@@ -428,7 +436,7 @@ __global__ void k_api_sm9_h1(const uint8_t* __restrict__ ids,
     }
 }
 
-__global__ void k_api_sm9_ibs_mpk(const uint8_t* __restrict__ ks32, uint8_t* __restrict__ ppubs129, int* __restrict__ ok) {
+GUOMI_KERNEL void k_api_sm9_ibs_mpk(const uint8_t* __restrict__ ks32, uint8_t* __restrict__ ppubs129, int* __restrict__ ok) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     U256 ks; sm9_u256_from_be(ks, ks32);
     if (u256_is_zero(ks) || !sm9_u256_lt_const(ks, DC_N)) { *ok = 0; return; }
@@ -442,7 +450,7 @@ __global__ void k_api_sm9_ibs_mpk(const uint8_t* __restrict__ ks32, uint8_t* __r
     *ok = 1;
 }
 
-__global__ void k_api_sm9_ibe_mpk(const uint8_t* __restrict__ ke32, uint8_t* __restrict__ ppube65, int* __restrict__ ok) {
+GUOMI_KERNEL void k_api_sm9_ibe_mpk(const uint8_t* __restrict__ ke32, uint8_t* __restrict__ ppube65, int* __restrict__ ok) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     U256 ke; sm9_u256_from_be(ke, ke32);
     if (u256_is_zero(ke) || !sm9_u256_lt_const(ke, DC_N)) { *ok = 0; return; }
@@ -454,7 +462,7 @@ __global__ void k_api_sm9_ibe_mpk(const uint8_t* __restrict__ ke32, uint8_t* __r
     *ok = 1;
 }
 
-__global__ void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
+GUOMI_KERNEL void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
                                      const G1Affine* __restrict__ p1_tbl,
                                      const uint8_t* __restrict__ ids,
                                      const size_t* __restrict__ offs, const size_t* __restrict__ lens,
@@ -483,7 +491,7 @@ __global__ void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
     }
 }
 
-__global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hid,
+GUOMI_KERNEL void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hid,
                                     const G2Affine* __restrict__ p2_tbl,
                                     const uint8_t* __restrict__ ids,
                                     const size_t* __restrict__ offs, const size_t* __restrict__ lens,
@@ -514,7 +522,7 @@ __global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hi
     }
 }
 
-__global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
+GUOMI_KERNEL void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
                                    const Fp12* __restrict__ gt_tbl,
                                    const uint8_t* __restrict__ dsa65_list,
                                    const uint8_t* __restrict__ msgs,
@@ -546,7 +554,7 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
     }
 }
 
-__global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
+GUOMI_KERNEL void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
                                      const Fp12* __restrict__ g_base,
                                      const Fp12* __restrict__ gt_tbl,
                                      const G2Affine* __restrict__ p2_tbl,
@@ -597,7 +605,7 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
     }
 }
 
-__global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
+GUOMI_KERNEL void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
                                         const Fp12* __restrict__ g_base,
                                         const Fp12* __restrict__ gt_tbl,
                                         const G1Affine* __restrict__ p1_tbl,
@@ -648,7 +656,7 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
     }
 }
 
-__global__ void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
+GUOMI_KERNEL void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
                                         const uint8_t* __restrict__ ids,
                                         const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                         const uint8_t* __restrict__ c65_list,
@@ -679,7 +687,7 @@ __global__ void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
     }
 }
 
-__global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
+GUOMI_KERNEL void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
                                       const G1Affine* __restrict__ p1_tbl,
                                       const uint8_t* __restrict__ peer_ids,
                                       const size_t* __restrict__ offs, const size_t* __restrict__ lens,
@@ -713,7 +721,7 @@ __global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
     }
 }
 
-__global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_base,
+GUOMI_KERNEL void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_base,
                                   const Fp12* __restrict__ gt_tbl,
                                   const uint8_t* __restrict__ self_de129,
                                   const uint8_t* __restrict__ self_r32,
@@ -774,6 +782,28 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
         ok_out[i] = (nz != 0u) ? 1u : 0u;
     }
 }
+
+#else // GUOMI_KUDA_HOST_ONLY
+extern "C" {
+void k_api_sm9_prep_ibs(const uint8_t*, G2Affine*, Fp12*, Fp12*, int*);
+void k_api_sm9_prep_ibe(const uint8_t*, G1Affine*, Fp12*, Fp12*, int*);
+void k_api_sm9_build_p2_tbl(G2Affine*);
+void k_api_sm9_build_p1_tbl(G1Affine*);
+void k_api_sm9_h1(const uint8_t*, const size_t*, const size_t*, uint8_t, uint8_t*, size_t);
+void k_api_sm9_ibs_mpk(const uint8_t*, uint8_t*, int*);
+void k_api_sm9_ibe_mpk(const uint8_t*, uint8_t*, int*);
+void k_api_sm9_ibs_keygen(const uint8_t*, const G1Affine*, const uint8_t*, const size_t*, const size_t*, uint8_t*, int*, size_t);
+void k_api_sm9_g2_keygen(const uint8_t*, uint8_t, const G2Affine*, const uint8_t*, const size_t*, const size_t*, uint8_t*, int*, size_t);
+void k_api_sm9_ibs_sign(const Fp12*, const Fp12*, const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, uint8_t*, uint8_t*, uint8_t*, size_t);
+void k_api_sm9_ibs_verify(const G2Affine*, const Fp12*, const Fp12*, const G2Affine*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const uint8_t*, uint8_t*, size_t);
+void k_api_sm9_ibe_kem_encap(const G1Affine*, const Fp12*, const Fp12*, const G1Affine*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, int, uint8_t*, uint8_t*, uint8_t*, size_t);
+void k_api_sm9_ibe_kem_decap(const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, int, uint8_t*, uint8_t*, size_t);
+void k_api_sm9_ka_msg_exch(const uint8_t*, const G1Affine*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, uint8_t*, uint8_t*, size_t);
+void k_api_sm9_ka_skey(int, const Fp12*, const Fp12*, const uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const size_t*, const size_t*, int, uint8_t*, uint8_t*, size_t);
+}
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 
 // ============================================================================
 // Host Validation, Unbiased CSPRNG Sampling, and Safe RAII Wrappers
@@ -849,7 +879,7 @@ bool sm9_h1_batch_cuda(const uint8_t* ids, const size_t* id_offsets, const size_
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
 
-    k_api_sm9_h1<<<sm9_grid_dim(n, 64), 64>>>(d_ids.get(), d_off.get(), d_len.get(), hid, d_out.get(), n);
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_h1, sm9_grid_dim(n, 64), 64, 0, nullptr, d_ids.get(), d_off.get(), d_len.get(), hid, d_out.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(h1_32_out, d_out.get(), n * 32, cudaMemcpyDeviceToHost));
@@ -863,7 +893,7 @@ bool sm9_ibs_master_pubkey_cuda(const uint8_t ks32[32], uint8_t ppubs129_out[129
     CudaBuffer<int> d_ok;
     if ((d_k.alloc(32) != cudaSuccess) || (d_p.alloc(129) != cudaSuccess) || (d_ok.alloc(1) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k.get(), ks32, 32, cudaMemcpyHostToDevice));
-    k_api_sm9_ibs_mpk<<<1, 1>>>(d_k.get(), d_p.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibs_mpk, 1, 1, 0, nullptr, d_k.get(), d_p.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_ok = 0;
@@ -880,7 +910,7 @@ bool sm9_ibe_master_pubkey_cuda(const uint8_t ke32[32], uint8_t ppube65_out[65])
     CudaBuffer<int> d_ok;
     if ((d_k.alloc(32) != cudaSuccess) || (d_p.alloc(65) != cudaSuccess) || (d_ok.alloc(1) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k.get(), ke32, 32, cudaMemcpyHostToDevice));
-    k_api_sm9_ibe_mpk<<<1, 1>>>(d_k.get(), d_p.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibe_mpk, 1, 1, 0, nullptr, d_k.get(), d_p.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_ok = 0;
@@ -917,10 +947,10 @@ bool sm9_ibs_keygen_batch_cuda(const uint8_t ks32[32],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     if (n >= 32) {
         if ((d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_build_p1_tbl, 1, 64, 0, nullptr, d_p1_tbl.get());
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
-    k_api_sm9_ibs_keygen<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibs_keygen, sm9_grid_dim(n, 32), 32, 0, nullptr,
         d_k.get(), d_p1_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
@@ -958,10 +988,10 @@ static bool sm9_g2_keygen_common(const uint8_t ke32[32], uint8_t hid,
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     if (n >= 32) {
         if ((d_p2_tbl.alloc(API_P2_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p2_tbl<<<1, 13>>>(d_p2_tbl.get());
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_build_p2_tbl, 1, 13, 0, nullptr, d_p2_tbl.get());
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
-    k_api_sm9_g2_keygen<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_g2_keygen, sm9_grid_dim(n, 32), 32, 0, nullptr,
         d_k.get(), hid, d_p2_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
@@ -1003,7 +1033,7 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
     bool use_gt_tbl = (n >= 16);
     if (use_gt_tbl && (d_gt_tbl.alloc(API_GT_TBL_LEN) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppubs129, 129, cudaMemcpyHostToDevice));
-    k_api_sm9_prep_ibs<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), nullptr, d_g.get(), d_gt_tbl.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_prep_ibs, 1, use_gt_tbl ? 13 : 1, 0, nullptr, d_mpk.get(), nullptr, d_g.get(), d_gt_tbl.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
@@ -1040,7 +1070,7 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
     int max_attempts = optional_r32 ? 1 : 8;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (cudaMemcpyAsync(d_r.get(), h_r.data(), n * 32, cudaMemcpyHostToDevice) != cudaSuccess) break;
-        k_api_sm9_ibs_sign<<<sm9_grid_dim(n, 32), 32>>>(
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibs_sign, sm9_grid_dim(n, 32), 32, 0, nullptr,
             d_g.get(), d_gt_tbl.get(), d_dsa.get(), d_msgs.get(), d_off.get(), d_len.get(),
             d_r.get(), d_h.get(), d_s.get(), d_ret.get(), n);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) break;
@@ -1091,13 +1121,13 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
     if (use_p2_tbl && (d_p2_tbl.alloc(API_P2_TBL_LEN) != cudaSuccess)) return false;
 
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppubs129, 129, cudaMemcpyHostToDevice));
-    k_api_sm9_prep_ibs<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_prep_ibs, 1, use_gt_tbl ? 13 : 1, 0, nullptr, d_mpk.get(), d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (!h_ok) return false;
     if (use_p2_tbl) {
-        k_api_sm9_build_p2_tbl<<<1, 13>>>(d_p2_tbl.get());
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_build_p2_tbl, 1, 13, 0, nullptr, d_p2_tbl.get());
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
 
@@ -1120,7 +1150,7 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_h.get(),    h32_list,    n * 32,             cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_s.get(),    s65_list,    n * 65,             cudaMemcpyHostToDevice));
 
-    k_api_sm9_ibs_verify<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibs_verify, sm9_grid_dim(n, 32), 32, 0, nullptr,
         d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(), d_p2_tbl.get(),
         d_ids.get(), d_ioff.get(), d_ilen.get(),
         d_msgs.get(), d_moff.get(), d_mlen.get(),
@@ -1156,13 +1186,13 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     if (use_p1_tbl && (d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
 
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65, 65, cudaMemcpyHostToDevice));
-    k_api_sm9_prep_ibe<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_prep_ibe, 1, use_gt_tbl ? 13 : 1, 0, nullptr, d_mpk.get(), d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (!h_ok) return false;
     if (use_p1_tbl) {
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_build_p1_tbl, 1, 64, 0, nullptr, d_p1_tbl.get());
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
 
@@ -1196,7 +1226,7 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     int max_attempts = optional_r32 ? 1 : 8;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (cudaMemcpyAsync(d_r.get(), h_r.data(), n * 32, cudaMemcpyHostToDevice) != cudaSuccess) break;
-        k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, 32), 32>>>(
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibe_kem_encap, sm9_grid_dim(n, 32), 32, 0, nullptr,
             d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(), d_p1_tbl.get(),
             d_ids.get(), d_off.get(), d_len.get(), d_r.get(), (int)klen,
             d_c.get(), d_k.get(), d_ret.get(), n);
@@ -1248,7 +1278,7 @@ bool sm9_ibe_kem_decap_batch_cuda(const uint8_t* deb129_list,
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths,  n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_c.get(),   c65_list,    n * 65,             cudaMemcpyHostToDevice));
 
-    k_api_sm9_ibe_kem_decap<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ibe_kem_decap, sm9_grid_dim(n, 32), 32, 0, nullptr,
         d_de.get(), d_ids.get(), d_off.get(), d_len.get(), d_c.get(), (int)klen, d_k.get(), d_ok.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
@@ -1286,11 +1316,11 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_r.get(),   r32_list,        n * 32,             cudaMemcpyHostToDevice));
     if (n >= 32) {
         if ((d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
+        GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_build_p1_tbl, 1, 64, 0, nullptr, d_p1_tbl.get());
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
 
-    k_api_sm9_ka_msg_exch<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ka_msg_exch, sm9_grid_dim(n, 32), 32, 0, nullptr,
         d_mpk.get(), d_p1_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
@@ -1328,7 +1358,7 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     bool use_gt_tbl = (n >= 16);
     if (use_gt_tbl && (d_gt_tbl.alloc(API_GT_TBL_LEN) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65, 65, cudaMemcpyHostToDevice));
-    k_api_sm9_prep_ibe<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), nullptr, d_g.get(), d_gt_tbl.get(), d_ok.get());
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_prep_ibe, 1, use_gt_tbl ? 13 : 1, 0, nullptr, d_mpk.get(), nullptr, d_g.get(), d_gt_tbl.get(), d_ok.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
@@ -1356,7 +1386,7 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_poff.get(), peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_plen.get(), peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
 
-    k_api_sm9_ka_skey<<<sm9_grid_dim(n, 32), 32>>>(
+    GUOMI_LAUNCH(MOD_SM9_API, k_api_sm9_ka_skey, sm9_grid_dim(n, 32), 32, 0, nullptr,
         is_initiator ? 1 : 0, d_g.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
         d_sids.get(), d_soff.get(), d_slen.get(), d_pids.get(), d_poff.get(), d_plen.get(),
         (int)klen, d_sk.get(), d_res.get(), n);
@@ -1370,5 +1400,7 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     return all_ok;
 }
 
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
 } // namespace sm9
-} // namespace guomi
+GUOMI_IMPL_NS_END

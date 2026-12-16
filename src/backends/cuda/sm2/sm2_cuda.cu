@@ -1,20 +1,61 @@
 #include "guomi_gpu/sm2.h"
 #include "guomi_gpu/sm3.h"
 #include "core/bench_utils.h"
+#include "core/gpu_launch.h"
+#ifndef GUOMI_KUDA_HOST_ONLY
 #include "sm2_g_comb.cuh"
+#endif
 #include <cstdio>
 #include <cstring>
 #include <vector>
 #include <chrono>
 
-namespace guomi {
+GUOMI_IMPL_NS_BEGIN
 namespace sm2 {
+
+using ::guomi::sm2::compute_msg_digest_cpu;
+using ::guomi::sm2::compute_za_cpu;
+using ::guomi::sm2::sig_der_to_raw_cpu;
+using ::guomi::sm2::sig_raw_to_der_cpu;
 
 struct alignas(32) U256 { uint32_t v[8]; };
 struct U512 { uint32_t v[16]; };
 struct alignas(32) Affine { U256 x, y; };
 struct Jac { U256 X, Y, Z; bool inf; };
 struct XYZZ { U256 X, Y, ZZ, ZZZ; bool inf; };
+
+static constexpr int      SM2_FIX_W         = 24;
+static constexpr uint64_t SM2_FIX_HALF      = 1ULL << (SM2_FIX_W - 1); // 8,388,608 (512 MiB/win)
+static constexpr int      SM2_FIX_FULL_WINS = 10;                      // 10 * 24 = 240 bits
+static constexpr uint64_t SM2_FIX_TOP_ENT   = 1ULL << 16;              // 65,536 (4 MiB for bits 240..255 + carry)
+static constexpr uint64_t SM2_TBL_ENTRIES   = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF + SM2_FIX_TOP_ENT;
+
+#ifdef GUOMI_KUDA_HOST_ONLY
+extern "C" {
+void k_sm2_init_steps(Affine*);
+void k_sm2_build_win_w24(Affine*, Affine, uint64_t, int);
+void k_sm2_fixed_s1(U256*, const U256*, const Affine*, int);
+void ku_k_sm2_fixed_s2_16(Affine*, const U256*, int, int);
+void k_sm2_sign_s1(U256*, U256*, const U256*, const Affine*, int);
+void ku_k_sm2_sign_s2_32(U256*, U256*, const U256*, const U256*, const U256*, const U256*, const U256*, const U256*, int);
+void ku_k_sm2_precomp_w5_v8_1_64_8(Affine*, const Affine*, int);
+void k_sm2_unk_loop_w5_jac(U256*, U256*, U256*, const Affine*, const U256*, int);
+void ku_k_sm2_unk_to_aff_v5_32(Affine*, const U256*, const U256*, const U256*, int);
+void k_sm2_verify_s1(U256*, U256*, U256*, uint8_t*, const U256*, const U256*, const Affine*, int);
+void k_sm2_verify_s2(uint8_t*, const U256*, const U256*, const U256*, const U256*, const U256*, const U256*, const Affine*, int);
+void k_sm2_verify_loop_w5(uint8_t*, const U256*, const U256*, const U256*, const Affine*, const Affine*, int);
+void k_verify_sm2_tv(int*, const Affine*);
+void k_sm2_fill_scalars(U256*, int, uint64_t, bool);
+void k_sm2_prep_sign_params(U256*, U256*, const U256*, int);
+void k_sm2_msg_digest_gpu(const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t);
+void k_sm2_pubkey_api(const uint8_t*, uint8_t*, int*, size_t);
+void k_sm2_sign_api(const uint8_t*, const uint8_t*, const uint8_t*, uint8_t*, uint8_t*, size_t);
+void k_sm2_verify_api(const uint8_t*, const uint8_t*, const uint8_t*, uint8_t*, size_t);
+}
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_HOST_ONLY
+using ::guomi::sm2::DC_SM2_G_COMB;
 
 // ============================================================================
 // GM/T 0003-2012 SM2 Curve Constants (R = 2^256 Montgomery Form)
@@ -1224,11 +1265,6 @@ __device__ __forceinline__ void xyzz_add_mixed_xonly(U256& X3, U256& ZZ3, const 
 // 10 full 24-bit signed windows (w0..w9: 2^23 = 8,388,608 each = 512 MiB/win)
 // + w10 unsigned 16-bit (65,536 entries = 4 MiB, 100% L2-resident, 0.000% carry!)
 // ============================================================================
-static constexpr int      SM2_FIX_W         = 24;
-static constexpr uint64_t SM2_FIX_HALF      = 1ULL << (SM2_FIX_W - 1); // 8,388,608 (512 MiB/win)
-static constexpr int      SM2_FIX_FULL_WINS = 10;                      // 10 * 24 = 240 bits
-static constexpr uint64_t SM2_FIX_TOP_ENT   = 1ULL << 16;              // 65,536 (4 MiB for bits 240..255 + carry)
-static constexpr uint64_t SM2_TBL_ENTRIES   = (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF + SM2_FIX_TOP_ENT;
 
 __device__ __forceinline__ uint32_t get_bits(const U256& k, int bit_pos, int width) {
     if (bit_pos >= 256) return 0u;
@@ -1238,7 +1274,7 @@ __device__ __forceinline__ uint32_t get_bits(const U256& k, int bit_pos, int wid
     return (lo | hi) & ((1u << width) - 1u);
 }
 
-__global__ void k_sm2_init_steps(Affine* steps) {
+GUOMI_KERNEL void k_sm2_init_steps(Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     U256 gx_u, gy_u; u256_load(gx_u, DC_SM2_GX); u256_load(gy_u, DC_SM2_GY);
     Affine G; fp_to_mont(G.x, gx_u); fp_to_mont(G.y, gy_u);
@@ -1255,7 +1291,7 @@ __global__ void k_sm2_init_steps(Affine* steps) {
     }
 }
 
-__global__ __launch_bounds__(64, 8)
+GUOMI_KERNEL __launch_bounds__(64, 8)
 void k_sm2_build_win_w24(Affine* __restrict__ dst, Affine base_aff, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
@@ -1293,23 +1329,28 @@ void k_sm2_build_win_w24(Affine* __restrict__ dst, Affine base_aff, uint64_t n_e
         }
     }
 }
+#endif // GUOMI_KUDA_HOST_ONLY
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 static void build_sm2_table_w24(Affine* d_tbl) {
     Affine* d_steps;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_steps, (SM2_FIX_FULL_WINS + 1) * sizeof(Affine)));
-    k_sm2_init_steps<<<1, 1>>>(d_steps);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_init_steps, 1, 1, 0, nullptr, d_steps);
     Affine h_steps[SM2_FIX_FULL_WINS + 1];
     GUOMI_CUDA_CHECK(cudaMemcpy(h_steps, d_steps, sizeof(h_steps), cudaMemcpyDeviceToHost));
     constexpr int PER_T = 256;
     int blks_full = (int)((SM2_FIX_HALF / PER_T) / 64);
     for (int w = 0; w < SM2_FIX_FULL_WINS; ++w) {
-        k_sm2_build_win_w24<<<blks_full, 64>>>(d_tbl + (uint64_t)w * SM2_FIX_HALF, h_steps[w], SM2_FIX_HALF, PER_T);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_build_win_w24, blks_full, 64, 0, nullptr, d_tbl + (uint64_t)w * SM2_FIX_HALF, h_steps[w], SM2_FIX_HALF, PER_T);
     }
     int blks_top = (int)((SM2_FIX_TOP_ENT / 64) / 64);
-    k_sm2_build_win_w24<<<blks_top, 64>>>(d_tbl + (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF, h_steps[SM2_FIX_FULL_WINS], SM2_FIX_TOP_ENT, 64);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_build_win_w24, blks_top, 64, 0, nullptr, d_tbl + (uint64_t)SM2_FIX_FULL_WINS * SM2_FIX_HALF, h_steps[SM2_FIX_FULL_WINS], SM2_FIX_TOP_ENT, 64);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     cudaFree(d_steps);
 }
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 // v8.0 Software-Pipelined w=24 XYZZ Fixed-Base Mul (aff+aff 4M+2S first add + __ldcs on 5 GiB w0..w9!)
 __device__ __forceinline__ void sm2_fixed_mul_xyzz(XYZZ& acc, const U256& k, const Affine* __restrict__ tbl) {
@@ -1536,7 +1577,7 @@ __device__ void sm2_unknown_mul_jac(Jac& acc, const Affine& P, const U256& k) {
 // ============================================================================
 
 // 1. SM2 Fixed PMul (Zero-Spill 2-Kernel L2-Tiled w=24 XYZZ + Solinas divsteps-30)
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_fixed_s1(U256* __restrict__ d_xyzz, const U256* __restrict__ ks,
                     const Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1583,8 +1624,8 @@ __device__ __forceinline__ void stcs_u256(U256* dst, const U256& v) {
 }
 
 template<int K = 32>
-__global__ __launch_bounds__(32, 16)
-void k_sm2_fixed_s2(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, int stride, int n) {
+__device__ __forceinline__
+void k_sm2_fixed_s2_body(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, int stride, int n) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     const U256* Xs   = d_xyzz;
@@ -1621,8 +1662,21 @@ void k_sm2_fixed_s2(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, i
     }
 }
 
-// 2. SM2 Sign (GM/T 0003.2) — Zero-Stack 2-Kernel L2-Tiled x-only XYZZ + Solinas Divsteps-30!
+template<int K = 32>
 __global__ __launch_bounds__(32, 16)
+void k_sm2_fixed_s2(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, int stride, int n) {
+    k_sm2_fixed_s2_body<K>(out, d_xyzz, stride, n);
+}
+
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 16)
+void ku_k_sm2_fixed_s2_16(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, int stride, int n) {
+    k_sm2_fixed_s2_body<16>(out, d_xyzz, stride, n);
+}
+#endif
+
+// 2. SM2 Sign (GM/T 0003.2) — Zero-Stack 2-Kernel L2-Tiled x-only XYZZ + Solinas Divsteps-30!
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_sign_s1(U256* __restrict__ Xs, U256* __restrict__ ZZs,
                    const U256* __restrict__ ks, const Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1635,8 +1689,8 @@ void k_sm2_sign_s1(U256* __restrict__ Xs, U256* __restrict__ ZZs,
 }
 
 template<int K = 32>
-__global__ __launch_bounds__(32, 16)
-void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
+__device__ __forceinline__
+void k_sm2_sign_s2_body(U256* __restrict__ r_out, U256* __restrict__ s_out,
                    const U256* __restrict__ Xs, const U256* __restrict__ ZZs,
                    const U256* __restrict__ es, const U256* __restrict__ ks,
                    const U256* __restrict__ inv1d_R, const U256* __restrict__ dA_inv1d_R, int stride) {
@@ -1674,10 +1728,29 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
     }
 }
 
+template<int K = 32>
+__global__ __launch_bounds__(32, 16)
+void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
+                   const U256* __restrict__ Xs, const U256* __restrict__ ZZs,
+                   const U256* __restrict__ es, const U256* __restrict__ ks,
+                   const U256* __restrict__ inv1d_R, const U256* __restrict__ dA_inv1d_R, int stride) {
+    k_sm2_sign_s2_body<K>(r_out, s_out, Xs, ZZs, es, ks, inv1d_R, dA_inv1d_R, stride);
+}
+
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 16)
+void ku_k_sm2_sign_s2_32(U256* __restrict__ r_out, U256* __restrict__ s_out,
+                         const U256* __restrict__ Xs, const U256* __restrict__ ZZs,
+                         const U256* __restrict__ es, const U256* __restrict__ ks,
+                         const U256* __restrict__ inv1d_R, const U256* __restrict__ dA_inv1d_R, int stride) {
+    k_sm2_sign_s2_body<32>(r_out, s_out, Xs, ZZs, es, ks, inv1d_R, dA_inv1d_R, stride);
+}
+#endif
+
 // 3. SM2 v11.0 Scaled-Y (W=2Y) 8-Dbl+7-Add Precomp + L2-Pinned Unknown PMul & Verify!
 template<int K = 1, int BS = 64, int MB = 8>
-__global__ __launch_bounds__(BS, MB)
-void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
+__device__ __forceinline__
+void k_sm2_precomp_w5_v8_body(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     const int n = stride * K;
@@ -1733,6 +1806,19 @@ void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ 
     }
 }
 
+template<int K = 1, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB)
+void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
+    k_sm2_precomp_w5_v8_body<K, BS, MB>(d_t16, Ps, stride);
+}
+
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8)
+void ku_k_sm2_precomp_w5_v8_1_64_8(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
+    k_sm2_precomp_w5_v8_body<1, 64, 8>(d_t16, Ps, stride);
+}
+#endif
+
 __device__ __forceinline__ int sm2_booth_w5(const U256& k, int w) {
     int bit = w * 5;
     int raw = (int)get_bits(k, bit, 5);
@@ -1766,7 +1852,7 @@ __device__ __forceinline__ void sm2_unknown_mul_from_t16(
     }
 }
 
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* __restrict__ Zs,
                            const Affine* __restrict__ d_t16, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1781,8 +1867,8 @@ void k_sm2_unk_loop_w5_jac(U256* __restrict__ Xs, U256* __restrict__ Ys, U256* _
 }
 
 template<int K = 32>
-__global__ __launch_bounds__(64, 8)
-void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
+__device__ __forceinline__
+void k_sm2_unk_to_aff_v5_body(Affine* __restrict__ out,
                          const U256* __restrict__ Xs, const U256* __restrict__ Ys,
                          const U256* __restrict__ Zs, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1810,8 +1896,25 @@ void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
     }
 }
 
+template<int K = 32>
+__global__ __launch_bounds__(64, 8)
+void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
+                         const U256* __restrict__ Xs, const U256* __restrict__ Ys,
+                         const U256* __restrict__ Zs, int stride) {
+    k_sm2_unk_to_aff_v5_body<K>(out, Xs, Ys, Zs, stride);
+}
+
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8)
+void ku_k_sm2_unk_to_aff_v5_32(Affine* __restrict__ out,
+                               const U256* __restrict__ Xs, const U256* __restrict__ Ys,
+                               const U256* __restrict__ Zs, int stride) {
+    k_sm2_unk_to_aff_v5_body<32>(out, Xs, Ys, Zs, stride);
+}
+#endif
+
 // 4b. v11.0 Zero-Spill Split 2-Stage SM2 Verify (STACK: 0 on Stage 1's 255 dbls + 51 adds, L2-hot 6.75 MiB handoff!)
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_verify_s1(U256* __restrict__ d_VX, U256* __restrict__ d_VW, U256* __restrict__ d_VZ,
                      uint8_t* __restrict__ ok_out,
                      const U256* __restrict__ rs, const U256* __restrict__ ss,
@@ -1836,7 +1939,7 @@ void k_sm2_verify_s1(U256* __restrict__ d_VX, U256* __restrict__ d_VW, U256* __r
     d_VZ[i] = vz;
 }
 
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_verify_s2(uint8_t* __restrict__ ok_out,
                      const U256* __restrict__ d_VX, const U256* __restrict__ d_VW, const U256* __restrict__ d_VZ,
                      const U256* __restrict__ rs, const U256* __restrict__ ss, const U256* __restrict__ es,
@@ -1877,7 +1980,7 @@ void k_sm2_verify_s2(uint8_t* __restrict__ ok_out,
 }
 
 // 4. SM2 Verify v8.0 — Zero-Spill Scaled-Y W=2Y Software-Pipelined + x-only Final Add + Zero Inversion!
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
                           const U256* __restrict__ rs, const U256* __restrict__ ss,
                           const U256* __restrict__ es, const Affine* __restrict__ d_t16,
@@ -1930,7 +2033,7 @@ void k_sm2_verify_loop_w5(uint8_t* __restrict__ ok_out,
 // ============================================================================
 // GM/T 0003.2-2012 Appendix A.2 Standard Compliance Verification Kernel
 // ============================================================================
-__global__ void k_verify_sm2_tv(int* flags, const Affine* tbl) {
+GUOMI_KERNEL void k_verify_sm2_tv(int* flags, const Affine* tbl) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     const U256 dA = {{0x15897263u,0x0C23661Du,0x171B1B65u,0x2A519A55u,0x3DFF7979u,0x068C8D80u,0xBD433C6Cu,0x128B2FA8u}};
     const U256 k  = {{0x1FB2F96Fu,0x260DBAAEu,0xDD72B727u,0xC176D925u,0x4817663Fu,0x94F94E93u,0x385C175Cu,0x6CB28D99u}};
@@ -2204,7 +2307,7 @@ __device__ __forceinline__ void sm2_add_jac_w_xonly(U256& X3, U256& Z3, bool& in
 // ============================================================================
 // Tier-1 Benchmark Helpers: Unbiased Full-Range SplitMix64 Scalars & Distinct Multi-Keypairs
 // ============================================================================
-__global__ void k_sm2_fill_scalars(U256* out, int n, uint64_t salt, bool for_privkey) {
+GUOMI_KERNEL void k_sm2_fill_scalars(U256* out, int n, uint64_t salt, bool for_privkey) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint64_t st = ((uint64_t)(uint32_t)i + 1ULL) * 0x9E3779B97F4A7C15ULL ^ salt;
@@ -2229,7 +2332,7 @@ __global__ void k_sm2_fill_scalars(U256* out, int n, uint64_t salt, bool for_pri
 }
 
 // Precompute distinct (1+d_i)^-1*R and d_i*(1+d_i)^-1*R mod n for N_UNK distinct private keys!
-__global__ void k_sm2_prep_sign_params(U256* inv1d_R_out, U256* dA_inv1d_R_out, const U256* ds, int n) {
+GUOMI_KERNEL void k_sm2_prep_sign_params(U256* inv1d_R_out, U256* dA_inv1d_R_out, const U256* ds, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     U256 d = ds[i], one = {{1u,0,0,0,0,0,0,0}}, d1, inv_r2, inv_r, d_inv_r;
@@ -2240,6 +2343,22 @@ __global__ void k_sm2_prep_sign_params(U256* inv1d_R_out, U256* dA_inv1d_R_out, 
     inv1d_R_out[i] = inv_r;
     dA_inv1d_R_out[i] = d_inv_r;
 }
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out, size_t n);
+bool sign_digests_batch_cuda(const uint8_t* privkeys32, const uint8_t* digests32,
+                             uint8_t* sigs64_out, size_t n, const uint8_t* optional_k32 = nullptr);
+bool verify_digests_batch_cuda(const uint8_t* pubkeys64, const uint8_t* digests32,
+                               const uint8_t* sigs64, uint8_t* valid_out, size_t n);
+bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys64,
+                              const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                              const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                              uint8_t* sigs64_out, size_t n);
+bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
+                                const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                                const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                const uint8_t* sigs64, uint8_t* valid_out, size_t n);
 
 bool verify_sm2_cuda(bool verbose) {
     size_t tbl_bytes = (size_t)SM2_TBL_ENTRIES * sizeof(Affine);
@@ -2247,7 +2366,7 @@ bool verify_sm2_cuda(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_tbl, tbl_bytes));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_flags, 5 * sizeof(int)));
     build_sm2_table_w24(d_tbl);
-    k_verify_sm2_tv<<<1, 1>>>(d_flags, d_tbl);
+    GUOMI_LAUNCH(MOD_SM2, k_verify_sm2_tv, 1, 1, 0, nullptr, d_flags, d_tbl);
     int flags[5] = {0};
     GUOMI_CUDA_CHECK(cudaMemcpy(flags, d_flags, 5 * sizeof(int), cudaMemcpyDeviceToHost));
 
@@ -2289,14 +2408,14 @@ bool verify_sm2_cuda(bool verbose) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_r_t, h_r, sizeof(h_r), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_s_t, h_s, sizeof(h_s), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_e_t, h_e, sizeof(h_e), cudaMemcpyHostToDevice));
-        k_sm2_precomp_w5_v8<1><<<1, 64>>>(d_t16_t, d_pa_t, 2);
-        k_sm2_verify_loop_w5<<<1, 32>>>(d_ok_t, d_r_t, d_s_t, d_e_t, d_t16_t, d_tbl, 2);
+        GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_precomp_w5_v8<1, 64, 8>), ku_k_sm2_precomp_w5_v8_1_64_8, 1, 64, 0, nullptr, d_t16_t, d_pa_t, 2);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_loop_w5, 1, 32, 0, nullptr, d_ok_t, d_r_t, d_s_t, d_e_t, d_t16_t, d_tbl, 2);
         uint8_t h_ok_t[2] = {0, 1}, h_ok_s[2] = {0, 1};
         GUOMI_CUDA_CHECK(cudaMemcpy(h_ok_t, d_ok_t, 2, cudaMemcpyDeviceToHost));
         U256* d_vtmp;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_vtmp, 6 * sizeof(U256)));
-        k_sm2_verify_s1<<<1, 32>>>(d_vtmp, d_vtmp + 2, d_vtmp + 4, d_ok_t, d_r_t, d_s_t, d_t16_t, 2);
-        k_sm2_verify_s2<<<1, 32>>>(d_ok_t, d_vtmp, d_vtmp + 2, d_vtmp + 4, d_r_t, d_s_t, d_e_t, d_tbl, 2);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_s1, 1, 32, 0, nullptr, d_vtmp, d_vtmp + 2, d_vtmp + 4, d_ok_t, d_r_t, d_s_t, d_t16_t, 2);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_s2, 1, 32, 0, nullptr, d_ok_t, d_vtmp, d_vtmp + 2, d_vtmp + 4, d_r_t, d_s_t, d_e_t, d_tbl, 2);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_ok_s, d_ok_t, 2, cudaMemcpyDeviceToHost));
         cudaFree(d_vtmp);
         cudaFree(d_pa_t); cudaFree(d_t16_t); cudaFree(d_r_t); cudaFree(d_s_t); cudaFree(d_e_t); cudaFree(d_ok_t);
@@ -2464,8 +2583,8 @@ void run_sm2_benchmark(int runs) {
     auto run_sign_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_SIGN) {
             int cur = (n - off < TILE_SIGN) ? (n - off) : TILE_SIGN;
-            k_sm2_sign_s1<<<cur / 32, 32>>>(d_ZZZ, d_ZZZ + cur, d_k + off, d_tbl, cur);
-            k_sm2_sign_s2<32><<<(cur / 32) / 32, 32>>>(
+            GUOMI_LAUNCH(MOD_SM2, k_sm2_sign_s1, cur / 32, 32, 0, nullptr, d_ZZZ, d_ZZZ + cur, d_k + off, d_tbl, cur);
+            GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_sign_s2<32>), ku_k_sm2_sign_s2_32, (cur / 32) / 32, 32, 0, nullptr,
                 d_r + off, d_s + off, d_ZZZ, d_ZZZ + cur, d_e + off, d_k + off,
                 d_inv1d_R + off, d_dA_inv1d_R + off, cur / 32);
         }
@@ -2473,37 +2592,37 @@ void run_sm2_benchmark(int runs) {
     auto run_fixed_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_FIX) {
             int cur = (n - off < TILE_FIX) ? (n - off) : TILE_FIX;
-            k_sm2_fixed_s1<<<cur / 32, 32>>>(d_ZZZ, d_k + off, d_tbl, cur);
-            k_sm2_fixed_s2<16><<<(cur / 16) / 32, 32>>>(d_out + off, d_ZZZ, cur / 16, cur);
+            GUOMI_LAUNCH(MOD_SM2, k_sm2_fixed_s1, cur / 32, 32, 0, nullptr, d_ZZZ, d_k + off, d_tbl, cur);
+            GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_fixed_s2<16>), ku_k_sm2_fixed_s2_16, (cur / 16) / 32, 32, 0, nullptr, d_out + off, d_ZZZ, cur / 16, cur);
         }
     };
     auto run_verify_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_U) {
             int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
-            k_sm2_precomp_w5_v8<1, 64, 8><<<(cur + 63) / 64, 64>>>(d_t16, d_PA + off, cur);
-            k_sm2_verify_s1<<<cur / 32, 32>>>(d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_ok + off, d_r + off, d_s + off, d_t16, cur);
-            k_sm2_verify_s2<<<cur / 32, 32>>>(d_ok + off, d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_r + off, d_s + off, d_e + off, d_tbl, cur);
+            GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_precomp_w5_v8<1, 64, 8>), ku_k_sm2_precomp_w5_v8_1_64_8, (cur + 63) / 64, 64, 0, nullptr, d_t16, d_PA + off, cur);
+            GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_s1, cur / 32, 32, 0, nullptr, d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_ok + off, d_r + off, d_s + off, d_t16, cur);
+            GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_s2, cur / 32, 32, 0, nullptr, d_ok + off, d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_r + off, d_s + off, d_e + off, d_tbl, cur);
         }
     };
     auto run_unk_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_U) {
             int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
-            k_sm2_precomp_w5_v8<1, 64, 8><<<(cur + 63) / 64, 64>>>(d_t16, d_PA + off, cur);
-            k_sm2_unk_loop_w5_jac<<<cur / 32, 32>>>(d_X + off, d_Y + off, d_ZZ + off, d_t16, d_k + off, cur);
+            GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_precomp_w5_v8<1, 64, 8>), ku_k_sm2_precomp_w5_v8_1_64_8, (cur + 63) / 64, 64, 0, nullptr, d_t16, d_PA + off, cur);
+            GUOMI_LAUNCH(MOD_SM2, k_sm2_unk_loop_w5_jac, cur / 32, 32, 0, nullptr, d_X + off, d_Y + off, d_ZZ + off, d_t16, d_k + off, cur);
         }
-        k_sm2_unk_to_aff_v5<32><<<((n / 32) + 63) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, n / 32);
+        GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_unk_to_aff_v5<32>), ku_k_sm2_unk_to_aff_v5_32, ((n / 32) + 63) / 64, 64, 0, nullptr, d_out, d_X, d_Y, d_ZZ, n / 32);
     };
 
     // Unbiased full-range [1, n-1] digests/nonces + N_UNK DISTINCT valid keypairs (d_i, PA_i = [d_i]G)!
-    k_sm2_fill_scalars<<<N_FAST / 256, 256>>>(d_e, N_FAST, 0x1111111122222222ULL, false);
-    k_sm2_fill_scalars<<<N_FAST / 256, 256>>>(d_k, N_FAST, 0x3333333344444444ULL, false);
-    k_sm2_fill_scalars<<<N_UNK  / 256, 256>>>(d_d, N_UNK,  0x5555555566666666ULL, true);
-    k_sm2_prep_sign_params<<<N_UNK / 64, 64>>>(d_inv1d_R, d_dA_inv1d_R, d_d, N_UNK);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_fill_scalars, N_FAST / 256, 256, 0, nullptr, d_e, N_FAST, 0x1111111122222222ULL, false);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_fill_scalars, N_FAST / 256, 256, 0, nullptr, d_k, N_FAST, 0x3333333344444444ULL, false);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_fill_scalars, N_UNK  / 256, 256, 0, nullptr, d_d, N_UNK,  0x5555555566666666ULL, true);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_prep_sign_params, N_UNK / 64, 64, 0, nullptr, d_inv1d_R, d_dA_inv1d_R, d_d, N_UNK);
     // Derive N_UNK distinct public keys PA_i = [d_i]G via fixed-base pipeline!
     for (int off = 0; off < N_UNK; off += TILE_FIX) {
         int cur = (N_UNK - off < TILE_FIX) ? (N_UNK - off) : TILE_FIX;
-        k_sm2_fixed_s1<<<cur / 32, 32>>>(d_ZZZ, d_d + off, d_tbl, cur);
-        k_sm2_fixed_s2<16><<<(cur / 16) / 32, 32>>>(d_PA + off, d_ZZZ, cur / 16, cur);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_fixed_s1, cur / 32, 32, 0, nullptr, d_ZZZ, d_d + off, d_tbl, cur);
+        GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_fixed_s2<16>), ku_k_sm2_fixed_s2_16, (cur / 16) / 32, 32, 0, nullptr, d_PA + off, d_ZZZ, cur / 16, cur);
     }
     for (int rep = 1; rep < N_FAST / N_UNK; ++rep) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_inv1d_R    + (size_t)rep * N_UNK, d_inv1d_R,    (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
@@ -2582,9 +2701,9 @@ void run_sm2_benchmark(int runs) {
         memcpy(h_G.x.v, gx, 32); memcpy(h_G.y.v, gy, 32);
         std::vector<Affine> h_Gs(TILE_U, h_G);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_PA, h_Gs.data(), (size_t)TILE_U * sizeof(Affine), cudaMemcpyHostToDevice));
-        k_sm2_precomp_w5_v8<1, 64, 8><<<(TILE_U + 63) / 64, 64>>>(d_t16, d_PA, TILE_U);
-        k_sm2_unk_loop_w5_jac<<<TILE_U / 32, 32>>>(d_X, d_Y, d_ZZ, d_t16, d_k, TILE_U);
-        k_sm2_unk_to_aff_v5<32><<<((TILE_U / 32) + 63) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, TILE_U / 32);
+        GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_precomp_w5_v8<1, 64, 8>), ku_k_sm2_precomp_w5_v8_1_64_8, (TILE_U + 63) / 64, 64, 0, nullptr, d_t16, d_PA, TILE_U);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_unk_loop_w5_jac, TILE_U / 32, 32, 0, nullptr, d_X, d_Y, d_ZZ, d_t16, d_k, TILE_U);
+        GUOMI_LAUNCH_T(MOD_SM2, (k_sm2_unk_to_aff_v5<32>), ku_k_sm2_unk_to_aff_v5_32, ((TILE_U / 32) + 63) / 64, 64, 0, nullptr, d_out, d_X, d_Y, d_ZZ, TILE_U / 32);
         std::vector<Affine> h_unk_g(16);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_unk_g.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
         for (int i = 0; i < 16; ++i)
@@ -2598,6 +2717,9 @@ void run_sm2_benchmark(int runs) {
     cudaFree(d_PA); cudaFree(d_out); cudaFree(d_t16); cudaFree(d_ok);
     cudaFree(d_tbl);
 }
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 // ============================================================================
 // Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v12.0 Hardened & Accelerated)
@@ -2722,7 +2844,7 @@ __device__ __constant__ uint8_t DC_SM2_ZA_PARAMS[128] = {
     0xD0,0xA9,0x87,0x7C,0xC6,0x2A,0x47,0x40,0x02,0xDF,0x32,0xE5,0x21,0x39,0xF0,0xA0
 };
 
-__global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
+GUOMI_KERNEL void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
                                      const uint8_t* __restrict__ ids,
                                      const size_t* __restrict__ id_offs, const size_t* __restrict__ id_lens,
                                      const uint8_t* __restrict__ msgs,
@@ -2751,7 +2873,7 @@ __global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
     }
 }
 
-__global__ void k_sm2_pubkey_api(const uint8_t* __restrict__ priv32, uint8_t* __restrict__ pub64,
+GUOMI_KERNEL void k_sm2_pubkey_api(const uint8_t* __restrict__ priv32, uint8_t* __restrict__ pub64,
                                  int* __restrict__ err_flag, size_t n) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
@@ -2774,7 +2896,7 @@ __global__ void k_sm2_pubkey_api(const uint8_t* __restrict__ priv32, uint8_t* __
     }
 }
 
-__global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
+GUOMI_KERNEL void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
                                const uint8_t* __restrict__ dgst32,
                                const uint8_t* __restrict__ k32,
                                uint8_t* __restrict__ sig64,
@@ -2820,7 +2942,7 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
     }
 }
 
-__global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
+GUOMI_KERNEL void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
                                  const uint8_t* __restrict__ dgst32,
                                  const uint8_t* __restrict__ sig64,
                                  uint8_t* __restrict__ valid_out, size_t n) {
@@ -2874,6 +2996,9 @@ __global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
         }
     }
 }
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 
 // Host unbiased CSPRNG scalar sampler in [1, SM2_N - 1] via rejection sampling (ZERO bit bias!)
 static bool sm2_sample_csprng_scalars(uint8_t* dst, size_t count) {
@@ -2927,122 +3052,13 @@ bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out,
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
     if (grid == 0) grid = 1;
-    k_sm2_pubkey_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_pub.get(), d_err.get(), n);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_pubkey_api, (unsigned)grid, 32, 0, nullptr, d_priv.get(), d_pub.get(), d_err.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_err = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_err, d_err.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (h_err != 0) return false;
     GUOMI_CUDA_TRY(cudaMemcpy(pubkeys64_out, d_pub.get(), n * 64u, cudaMemcpyDeviceToHost));
-    return true;
-}
-
-void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]) {
-    if (!pubkey64 || !za32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id)) { memset(za32_out, 0, 32); return; }
-    static const uint8_t SM2_A[32] = {
-        0xFF,0xFF,0xFF,0xFE,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
-        0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFC
-    };
-    static const uint8_t SM2_B[32] = {
-        0x28,0xE9,0xFA,0x9E,0x9D,0x9F,0x5E,0x34,0x4D,0x5A,0x9E,0x4B,0xCF,0x65,0x09,0xA7,
-        0xF3,0x97,0x89,0xF5,0x15,0xAB,0x8F,0x92,0xDD,0xBC,0xBD,0x41,0x4D,0x94,0x0E,0x93
-    };
-    static const uint8_t SM2_GX[32] = {
-        0x32,0xC4,0xAE,0x2C,0x1F,0x19,0x81,0x19,0x5F,0x99,0x04,0x46,0x6A,0x39,0xC9,0x94,
-        0x8F,0xE3,0x0B,0xBF,0xF2,0x66,0x0B,0xE1,0x71,0x5A,0x45,0x89,0x33,0x4C,0x74,0xC7
-    };
-    static const uint8_t SM2_GY[32] = {
-        0xBC,0x37,0x36,0xA2,0xF4,0xF6,0x77,0x9C,0x59,0xBD,0xCE,0xE3,0x6B,0x69,0x21,0x53,
-        0xD0,0xA9,0x87,0x7C,0xC6,0x2A,0x47,0x40,0x02,0xDF,0x32,0xE5,0x21,0x39,0xF0,0xA0
-    };
-    uint16_t entla = (uint16_t)(id_len * 8u);
-    std::vector<uint8_t> buf;
-    buf.reserve(2 + id_len + 192);
-    buf.push_back((uint8_t)(entla >> 8));
-    buf.push_back((uint8_t)(entla & 0xFF));
-    if (id_len > 0) buf.insert(buf.end(), id, id + id_len);
-    buf.insert(buf.end(), SM2_A, SM2_A + 32);
-    buf.insert(buf.end(), SM2_B, SM2_B + 32);
-    buf.insert(buf.end(), SM2_GX, SM2_GX + 32);
-    buf.insert(buf.end(), SM2_GY, SM2_GY + 32);
-    buf.insert(buf.end(), pubkey64, pubkey64 + 64);
-    guomi::sm3::sm3_cpu(buf.data(), buf.size(), za32_out);
-}
-
-void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
-                            const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]) {
-    if (!pubkey64 || !digest32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg)) { memset(digest32_out, 0, 32); return; }
-    uint8_t za[32];
-    compute_za_cpu(pubkey64, id, id_len, za);
-    std::vector<uint8_t> buf(32 + msg_len);
-    memcpy(buf.data(), za, 32);
-    if (msg_len > 0) memcpy(buf.data() + 32, msg, msg_len);
-    guomi::sm3::sm3_cpu(buf.data(), buf.size(), digest32_out);
-}
-
-bool sig_raw_to_der_cpu(const uint8_t sig64[64], uint8_t* der_out, size_t* der_len_io) {
-    if (!sig64 || !der_len_io) return false;
-    auto is_zero32 = [](const uint8_t p[32]) -> bool {
-        uint8_t nz = 0; for (int i = 0; i < 32; ++i) nz |= p[i]; return nz == 0u;
-    };
-    if (is_zero32(sig64) || is_zero32(sig64 + 32)) return false;
-    auto enc_int = [](const uint8_t raw[32], uint8_t* dst, size_t& pos) {
-        size_t off = 0;
-        while (off < 31 && raw[off] == 0) ++off;
-        bool pad = (raw[off] & 0x80u) != 0;
-        size_t len = (32 - off) + (pad ? 1 : 0);
-        dst[pos++] = 0x02u;
-        dst[pos++] = (uint8_t)len;
-        if (pad) dst[pos++] = 0x00u;
-        memcpy(dst + pos, raw + off, 32 - off);
-        pos += (32 - off);
-    };
-    uint8_t body[70];
-    size_t bpos = 0;
-    enc_int(sig64, body, bpos);
-    enc_int(sig64 + 32, body, bpos);
-    size_t total = 2 + bpos;
-    if (!der_out || *der_len_io < total) {
-        *der_len_io = total;
-        return false;
-    }
-    der_out[0] = 0x30u;
-    der_out[1] = (uint8_t)bpos;
-    memcpy(der_out + 2, body, bpos);
-    *der_len_io = total;
-    return true;
-}
-
-// Strict ITU-T X.690 ASN.1 DER decoder for positive non-zero 256-bit (r, s) integers!
-bool sig_der_to_raw_cpu(const uint8_t* der, size_t der_len, uint8_t sig64_out[64]) {
-    if (!der || !sig64_out || der_len < 8 || der_len > 72 || der[0] != 0x30u) return false;
-    if ((der[1] & 0x80u) != 0u) return false; // reject long-form / indefinite length
-    size_t seq_len = der[1];
-    if (seq_len < 6 || seq_len > 70 || 2 + seq_len != der_len) return false;
-    size_t pos = 2;
-    auto dec_int = [&](uint8_t out[32]) -> bool {
-        if (pos + 2 > der_len || der[pos] != 0x02u) return false;
-        if ((der[pos + 1] & 0x80u) != 0u) return false; // reject long-form integer length
-        size_t len = der[pos + 1];
-        pos += 2;
-        if (len == 0 || len > 33 || pos + len > der_len) return false;
-        const uint8_t* p = der + pos;
-        pos += len;
-        // Reject negative ASN.1 INTEGER (MSB=1 without leading 0x00 sign byte)
-        if ((p[0] & 0x80u) != 0u) return false;
-        // Handle canonical leading 0x00: ONLY valid when len > 1 AND (p[1] & 0x80) != 0!
-        if (p[0] == 0x00u) {
-            if (len == 1 || (p[1] & 0x80u) == 0u) return false; // rejects 0, non-minimal 00 01, and 00 00 ...
-            ++p; --len;
-        }
-        if (len == 0 || len > 32) return false;
-        memset(out, 0, 32);
-        memcpy(out + (32 - len), p, len);
-        return true;
-    };
-    if (!dec_int(sig64_out) || !dec_int(sig64_out + 32) || pos != der_len) return false;
     return true;
 }
 
@@ -3074,7 +3090,7 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     bool all_ok = false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         if (cudaMemcpy(d_k.get(), h_k.data(), n * 32u, cudaMemcpyHostToDevice) != cudaSuccess) { wipe_k(); return false; }
-        k_sm2_sign_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
+        GUOMI_LAUNCH(MOD_SM2, k_sm2_sign_api, (unsigned)grid, 32, 0, nullptr, d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
             cudaMemcpy(h_retry.data(), d_retry.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) {
             wipe_k(); return false;
@@ -3126,7 +3142,7 @@ bool verify_digests_batch_cuda(const uint8_t* pubkeys64, const uint8_t* digests3
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
     if (grid == 0) grid = 1;
-    k_sm2_verify_api<<<(unsigned)grid, 32>>>(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_api, (unsigned)grid, 32, 0, nullptr, d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_ok.get(), n, cudaMemcpyDeviceToHost));
@@ -3161,7 +3177,7 @@ bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys6
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n + 127) / 128, (size_t)sms * 32);
     if (grid == 0) grid = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid, 128>>>(
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_msg_digest_gpu, (unsigned)grid, 128, 0, nullptr,
         d_pub.get(), d_ids.get(), d_ioff.get(), d_ilen.get(),
         d_msgs.get(), d_moff.get(), d_mlen.get(), d_dgst.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
@@ -3199,18 +3215,20 @@ bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
     int sms = query_gpu_hw_info().num_sms;
     size_t grid_m = std::min<size_t>((n + 127) / 128, (size_t)sms * 32);
     if (grid_m == 0) grid_m = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128>>>(
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_msg_digest_gpu, (unsigned)grid_m, 128, 0, nullptr,
         d_pub.get(), d_ids.get(), d_ioff.get(), d_ilen.get(),
         d_msgs.get(), d_moff.get(), d_mlen.get(), d_dgst.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     size_t grid_v = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
     if (grid_v == 0) grid_v = 1;
-    k_sm2_verify_api<<<(unsigned)grid_v, 32>>>(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
+    GUOMI_LAUNCH(MOD_SM2, k_sm2_verify_api, (unsigned)grid_v, 32, 0, nullptr, d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_ok.get(), n, cudaMemcpyDeviceToHost));
     return true;
 }
 
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
 } // namespace sm2
-} // namespace guomi
+GUOMI_IMPL_NS_END

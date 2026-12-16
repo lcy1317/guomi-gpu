@@ -1,20 +1,22 @@
 #include "guomi_gpu/sm4.h"
 #include "core/bench_utils.h"
+#include "core/gpu_launch.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-namespace guomi {
+GUOMI_IMPL_NS_BEGIN
 namespace sm4 {
+
+using ::guomi::sm4::CtrMode;
+using ::guomi::sm4::Sm4CtrState;
+using ::guomi::sm4::sm4_ctr_init;
+using ::guomi::sm4::sm4_ecb_block_cpu;
+using ::guomi::sm4::sm4_set_key_cpu;
 
 struct Sm4Rk { uint32_t rk[32]; };
 
-__device__ __constant__ uint32_t DC_SM4_RK[32];
-__device__ __constant__ uint32_t DC_SM4_U_MASK[32][32];
-__device__ __constant__ uint32_t DC_SM4_T0[256];
-__device__ __constant__ uint32_t DC_SM4_T1[256];
-__device__ __constant__ uint32_t DC_SM4_T2[256];
-__device__ __constant__ uint32_t DC_SM4_T3[256];
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 // Compile-time immutable GM/T 0002-2016 T0 table (zero cudaMemcpyToSymbol overhead, 100% thread-safe!)
 __device__ __constant__ uint32_t DC_SM4_T0_CONST[256] = {
@@ -93,7 +95,7 @@ __device__ __forceinline__ void gf16_mul_lop3(uint32_t& r3, uint32_t& r2, uint32
     r0 = lop3<0x96>(q0, t1, t0);
 }
 
-__device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t um[8]) {
+__device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t* __restrict__ um) {
     uint32_t x0 = b[0], x1 = b[1], x2 = b[2], x3 = b[3];
     uint32_t x4 = b[4], x5 = b[5], x6 = b[6], x7 = b[7];
 
@@ -213,17 +215,25 @@ __device__ __forceinline__ void transpose32(uint32_t a[32]) {
 
 __device__ __forceinline__ void sm4_round_bs32(
     uint32_t X0[32], const uint32_t X1[32], const uint32_t X2[32], const uint32_t X3[32],
-    const uint32_t um[32])
+    const uint4* um4)
 {
     uint32_t t[32];
     #pragma unroll
     for (int i = 0; i < 32; ++i) {
         t[i] = lop3<0x96>(X1[i], X2[i], X3[i]);
     }
-    sm4_sbox_bs32_rk(t + 0,  um + 0);
-    sm4_sbox_bs32_rk(t + 8,  um + 8);
-    sm4_sbox_bs32_rk(t + 16, um + 16);
-    sm4_sbox_bs32_rk(t + 24, um + 24);
+    uint4 u0 = um4[0], u1 = um4[1];
+    uint32_t m0[8] = {u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w};
+    sm4_sbox_bs32_rk(t + 0,  m0);
+    uint4 u2 = um4[2], u3 = um4[3];
+    uint32_t m1[8] = {u2.x, u2.y, u2.z, u2.w, u3.x, u3.y, u3.z, u3.w};
+    sm4_sbox_bs32_rk(t + 8,  m1);
+    uint4 u4 = um4[4], u5 = um4[5];
+    uint32_t m2[8] = {u4.x, u4.y, u4.z, u4.w, u5.x, u5.y, u5.z, u5.w};
+    sm4_sbox_bs32_rk(t + 16, m2);
+    uint4 u6 = um4[6], u7 = um4[7];
+    uint32_t m3[8] = {u6.x, u6.y, u6.z, u6.w, u7.x, u7.y, u7.z, u7.w};
+    sm4_sbox_bs32_rk(t + 24, m3);
     // L1(B ^ 0xd3d3d3d3) = L1(B) ^ L1(0xd3d3d3d3) = L1(B) ^ 0x4f4f4f4f!
     // Fold constant bit flip (0x4f = bits 0,1,2,3,6) directly into lop3<0x69> at ZERO cost!
     #pragma unroll
@@ -237,23 +247,33 @@ __device__ __forceinline__ void sm4_round_bs32(
 }
 
 __device__ __forceinline__ void sm4_32rounds_bs32(
-    uint32_t X0[32], uint32_t X1[32], uint32_t X2[32], uint32_t X3[32])
+    uint32_t X0[32], uint32_t X1[32], uint32_t X2[32], uint32_t X3[32],
+    const uint4 s_um[32][8])
 {
     #pragma unroll 1
     for (int r = 0; r < 32; r += 4) {
-        sm4_round_bs32(X0, X1, X2, X3, DC_SM4_U_MASK[r + 0]);
-        sm4_round_bs32(X1, X2, X3, X0, DC_SM4_U_MASK[r + 1]);
-        sm4_round_bs32(X2, X3, X0, X1, DC_SM4_U_MASK[r + 2]);
-        sm4_round_bs32(X3, X0, X1, X2, DC_SM4_U_MASK[r + 3]);
+        sm4_round_bs32(X0, X1, X2, X3, s_um[r + 0]);
+        sm4_round_bs32(X1, X2, X3, X0, s_um[r + 1]);
+        sm4_round_bs32(X2, X3, X0, X1, s_um[r + 2]);
+        sm4_round_bs32(X3, X0, X1, X2, s_um[r + 3]);
     }
 }
 
 // 1-Thread = 32-Block Coalesced Pure-Register Bitsliced SM4-CTR!
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
+                         const uint32_t* __restrict__ d_umask,
                          uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, int n_blocks)
 {
+    __shared__ uint4 s_um[32][8];
     int tid = threadIdx.x;
+    {
+        const uint4* g_um4 = reinterpret_cast<const uint4*>(d_umask);
+        uint4* s_flat = &s_um[0][0];
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) s_flat[i * 64 + tid] = __ldg(g_um4 + i * 64 + tid);
+    }
+    __syncthreads();
     int tile_base = blockIdx.x * (64 * 32);
     if (tile_base + tid >= n_blocks) return;
 
@@ -275,7 +295,7 @@ void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
         carry = lop3<0xE8>(a, b, carry);
     }
 
-    sm4_32rounds_bs32(X0, X1, X2, X3);
+    sm4_32rounds_bs32(X0, X1, X2, X3, s_um);
 
     transpose32(X3);
     transpose32(X2);
@@ -304,10 +324,19 @@ void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
 }
 
 // 1-Thread = 32-Block Coalesced Pure-Register Bitsliced SM4-ECB (0 bank conflicts on random data!)
-__global__ __launch_bounds__(64, 4)
-void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks)
+GUOMI_KERNEL __launch_bounds__(64, 4)
+void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
+                         const uint32_t* __restrict__ d_umask, int n_blocks)
 {
+    __shared__ uint4 s_um[32][8];
     int tid = threadIdx.x;
+    {
+        const uint4* g_um4 = reinterpret_cast<const uint4*>(d_umask);
+        uint4* s_flat = &s_um[0][0];
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) s_flat[i * 64 + tid] = __ldg(g_um4 + i * 64 + tid);
+    }
+    __syncthreads();
     int tile_base = blockIdx.x * (64 * 32);
     if (tile_base + tid >= n_blocks) return;
 
@@ -334,7 +363,7 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
     transpose32(X2);
     transpose32(X3);
 
-    sm4_32rounds_bs32(X0, X1, X2, X3);
+    sm4_32rounds_bs32(X0, X1, X2, X3, s_um);
 
     transpose32(X3);
     transpose32(X2);
@@ -362,8 +391,8 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
 // ============================================================================
 // 3. Bank-Conflict-Reduced 4-Table Shared-Memory SM4-CTR / SM4-ECB (ILP-2)
 // ============================================================================
-__global__ __launch_bounds__(256, 6)
-void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
+GUOMI_KERNEL __launch_bounds__(256, 6)
+void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
                        uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
 {
     __shared__ uint32_t sT0[256];
@@ -371,10 +400,11 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
     __shared__ uint32_t sT2[256];
     __shared__ uint32_t sT3[256];
     int tid = threadIdx.x;
-    sT0[tid] = DC_SM4_T0[tid];
-    sT1[tid] = DC_SM4_T1[tid];
-    sT2[tid] = DC_SM4_T2[tid];
-    sT3[tid] = DC_SM4_T3[tid];
+    uint32_t t0v = DC_SM4_T0_CONST[tid];
+    sT0[tid] = t0v;
+    sT1[tid] = __byte_perm(t0v, 0u, 0x0321u);
+    sT2[tid] = __byte_perm(t0v, 0u, 0x1032u);
+    sT3[tid] = __byte_perm(t0v, 0u, 0x2103u);
     __syncthreads();
 
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
@@ -387,7 +417,7 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
         uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3 + (uint32_t)base2;
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
             a0 ^= T4(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T4(b1 ^ b2 ^ b3 ^ rk0);
             a1 ^= T4(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T4(b2 ^ b3 ^ b0 ^ rk1);
             a2 ^= T4(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T4(b3 ^ b0 ^ b1 ^ rk2);
@@ -403,17 +433,18 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
     #undef T4
 }
 
-__global__ __launch_bounds__(256, 6)
-void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks) {
+GUOMI_KERNEL __launch_bounds__(256, 6)
+void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg, int n_blocks) {
     __shared__ uint32_t sT0[256];
     __shared__ uint32_t sT1[256];
     __shared__ uint32_t sT2[256];
     __shared__ uint32_t sT3[256];
     int tid = threadIdx.x;
-    sT0[tid] = DC_SM4_T0[tid];
-    sT1[tid] = DC_SM4_T1[tid];
-    sT2[tid] = DC_SM4_T2[tid];
-    sT3[tid] = DC_SM4_T3[tid];
+    uint32_t t0v = DC_SM4_T0_CONST[tid];
+    sT0[tid] = t0v;
+    sT1[tid] = __byte_perm(t0v, 0u, 0x0321u);
+    sT2[tid] = __byte_perm(t0v, 0u, 0x1032u);
+    sT3[tid] = __byte_perm(t0v, 0u, 0x2103u);
     __syncthreads();
 
     int gid = blockIdx.x * blockDim.x + tid;
@@ -427,7 +458,7 @@ void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, in
         uint32_t b0 = bswap32(p1.x), b1 = bswap32(p1.y), b2 = bswap32(p1.z), b3 = bswap32(p1.w);
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
             a0 ^= T4(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T4(b1 ^ b2 ^ b3 ^ rk0);
             a1 ^= T4(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T4(b2 ^ b3 ^ b0 ^ rk1);
             a2 ^= T4(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T4(b3 ^ b0 ^ b1 ^ rk2);
@@ -447,15 +478,15 @@ void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, in
 //    - Exploits L1(S[b] << 24-8k) == rotl32(T0[b], 32-8k) via single-cycle PRMT (__byte_perm)!
 //    - Reaches ~1,507 Gbps (97.5% of raw GDDR7 memcpy speed-of-light on RTX 5060 Ti)!
 // ============================================================================
-__global__ __launch_bounds__(256, 3)
-void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
+GUOMI_KERNEL __launch_bounds__(256, 3)
+void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
                    uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
 {
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
     for (int i = tid; i < 256 * 32; i += 256) {
-        sT[i >> 5][i & 31] = DC_SM4_T0[i >> 5];
+        sT[i >> 5][i & 31] = DC_SM4_T0_CONST[i >> 5];
     }
     __syncthreads();
     int lane = tid & 31;
@@ -473,7 +504,7 @@ void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
         uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3 + (uint32_t)base2;
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
             a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
             a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
             a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
@@ -521,15 +552,15 @@ __device__ __forceinline__ void stcs_u4x2(U4x2* p, const U4x2& v) {
 #endif
 }
 
-__global__ __launch_bounds__(512, 3)
-void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks)
+GUOMI_KERNEL __launch_bounds__(512, 3)
+void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg, int n_blocks)
 {
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     uint4* sT4 = reinterpret_cast<uint4*>(sT);
     #pragma unroll
     for (int i = tid; i < 256 * 8; i += 512) {
-        uint32_t v = DC_SM4_T0[i >> 3];
+        uint32_t v = DC_SM4_T0_CONST[i >> 3];
         sT4[i] = make_uint4(v, v, v, v);
     }
     __syncthreads();
@@ -554,7 +585,7 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
             uint32_t b0 = bswap32(cur.b.x), b1 = bswap32(cur.b.y), b2 = bswap32(cur.b.z), b3 = bswap32(cur.b.w);
             #pragma unroll
             for (int r = 0; r < 16; r += 4) {
-                uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+                uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
                 a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
                 a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
                 a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
@@ -563,7 +594,7 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
             if (nxt_idx < n_pairs) cur = ldcs_u4x2(in2 + nxt_idx);
             #pragma unroll
             for (int r = 16; r < 32; r += 4) {
-                uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+                uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
                 a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
                 a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
                 a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
@@ -580,10 +611,10 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
         uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ DC_SM4_RK[r]);
-            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ DC_SM4_RK[r+1]);
-            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ DC_SM4_RK[r+2]);
-            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ DC_SM4_RK[r+3]);
+            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk_arg.rk[r]);
+            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk_arg.rk[r+1]);
+            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk_arg.rk[r+2]);
+            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk_arg.rk[r+3]);
         }
         __stcs(out + (n_blocks - 1), make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
     }
@@ -591,17 +622,21 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
 }
 
 // 1,000,000-iteration test kernel for GM/T 0002-2016 Appendix A.2
-__global__ void k_sm4_ecb_1m(uint4* blk) {
+GUOMI_KERNEL void k_sm4_ecb_1m(uint4* blk, Sm4Rk rk_arg) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     uint4 p = blk[0];
     uint32_t x0 = bswap32(p.x), x1 = bswap32(p.y), x2 = bswap32(p.z), x3 = bswap32(p.w);
-    #define T4C(t) (DC_SM4_T0[(t) >> 24] ^ DC_SM4_T1[((t) >> 16) & 0xffu] ^ DC_SM4_T2[((t) >> 8) & 0xffu] ^ DC_SM4_T3[(t) & 0xffu])
+    #define T4C(t) ( \
+        DC_SM4_T0_CONST[(t) >> 24] ^ \
+        __byte_perm(DC_SM4_T0_CONST[((t) >> 16) & 0xffu], 0u, 0x0321u) ^ \
+        __byte_perm(DC_SM4_T0_CONST[((t) >> 8)  & 0xffu], 0u, 0x1032u) ^ \
+        __byte_perm(DC_SM4_T0_CONST[(t) & 0xffu],         0u, 0x2103u) )
     for (int iter = 0; iter < 1000000; ++iter) {
         for (int r = 0; r < 32; r += 4) {
-            x0 ^= T4C(x1 ^ x2 ^ x3 ^ DC_SM4_RK[r]);
-            x1 ^= T4C(x2 ^ x3 ^ x0 ^ DC_SM4_RK[r+1]);
-            x2 ^= T4C(x3 ^ x0 ^ x1 ^ DC_SM4_RK[r+2]);
-            x3 ^= T4C(x0 ^ x1 ^ x2 ^ DC_SM4_RK[r+3]);
+            x0 ^= T4C(x1 ^ x2 ^ x3 ^ rk_arg.rk[r]);
+            x1 ^= T4C(x2 ^ x3 ^ x0 ^ rk_arg.rk[r+1]);
+            x2 ^= T4C(x3 ^ x0 ^ x1 ^ rk_arg.rk[r+2]);
+            x3 ^= T4C(x0 ^ x1 ^ x2 ^ rk_arg.rk[r+3]);
         }
         uint32_t y0 = x3, y1 = x2, y2 = x1, y3 = x0;
         x0 = y0; x1 = y1; x2 = y2; x3 = y3;
@@ -611,7 +646,7 @@ __global__ void k_sm4_ecb_1m(uint4* blk) {
 }
 
 // Fill pseudo-random plaintext on GPU (ensures 100% honest non-uniform bank-conflict benchmark!)
-__global__ void k_fill_random_u4(uint4* dst, int n) {
+GUOMI_KERNEL void k_fill_random_u4(uint4* dst, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint32_t s = (uint32_t)i * 2654435761u + 0x9E3779B9u;
@@ -619,78 +654,12 @@ __global__ void k_fill_random_u4(uint4* dst, int n) {
     dst[i] = make_uint4(nxt(), nxt(), nxt(), nxt());
 }
 
-static void upload_sm4_tables(const uint32_t rk[32]) {
-    static const uint8_t SBOX[256] = {
-        0xd6,0x90,0xe9,0xfe,0xcc,0xe1,0x3d,0xb7,0x16,0xb6,0x14,0xc2,0x28,0xfb,0x2c,0x05,
-        0x2b,0x67,0x9a,0x76,0x2a,0xbe,0x04,0xc3,0xaa,0x44,0x13,0x26,0x49,0x86,0x06,0x99,
-        0x9c,0x42,0x50,0xf4,0x91,0xef,0x98,0x7a,0x33,0x54,0x0b,0x43,0xed,0xcf,0xac,0x62,
-        0xe4,0xb3,0x1c,0xa9,0xc9,0x08,0xe8,0x95,0x80,0xdf,0x94,0xfa,0x75,0x8f,0x3f,0xa6,
-        0x47,0x07,0xa7,0xfc,0xf3,0x73,0x17,0xba,0x83,0x59,0x3c,0x19,0xe6,0x85,0x4f,0xa8,
-        0x68,0x6b,0x81,0xb2,0x71,0x64,0xda,0x8b,0xf8,0xeb,0x0f,0x4b,0x70,0x56,0x9d,0x35,
-        0x1e,0x24,0x0e,0x5e,0x63,0x58,0xd1,0xa2,0x25,0x22,0x7c,0x3b,0x01,0x21,0x78,0x87,
-        0xd4,0x00,0x46,0x57,0x9f,0xd3,0x27,0x52,0x4c,0x36,0x02,0xe7,0xa0,0xc4,0xc8,0x9e,
-        0xea,0xbf,0x8a,0xd2,0x40,0xc7,0x38,0xb5,0xa3,0xf7,0xf2,0xce,0xf9,0x61,0x15,0xa1,
-        0xe0,0xae,0x5d,0xa4,0x9b,0x34,0x1a,0x55,0xad,0x93,0x32,0x30,0xf5,0x8c,0xb1,0xe3,
-        0x1d,0xf6,0xe2,0x2e,0x82,0x66,0xca,0x60,0xc0,0x29,0x23,0xab,0x0d,0x53,0x4e,0x6f,
-        0xd5,0xdb,0x37,0x45,0xde,0xfd,0x8e,0x2f,0x03,0xff,0x6a,0x72,0x6d,0x6c,0x5b,0x51,
-        0x8d,0x1b,0xaf,0x92,0xbb,0xdd,0xbc,0x7f,0x11,0xd9,0x5c,0x41,0x1f,0x10,0x5a,0xd8,
-        0x0a,0xc1,0x31,0x88,0xa5,0xcd,0x7b,0xbd,0x2d,0x74,0xd0,0x12,0xb8,0xe5,0xb4,0xb0,
-        0x89,0x69,0x97,0x4a,0x0c,0x96,0x77,0x7e,0x65,0xb9,0xf1,0x09,0xc5,0x6e,0xc6,0x84,
-        0x18,0xf0,0x7d,0xec,0x3a,0xdc,0x4d,0x20,0x79,0xee,0x5f,0x3e,0xd7,0xcb,0x39,0x48
-    };
-    auto rotl = [](uint32_t x, int n) { return (x << n) | (x >> (32 - n)); };
-    auto L1 = [&](uint32_t b) { return b ^ rotl(b, 2) ^ rotl(b, 10) ^ rotl(b, 18) ^ rotl(b, 24); };
-    uint32_t T0[256], T1[256], T2[256], T3[256];
-    for (int i = 0; i < 256; ++i) {
-        uint32_t s = SBOX[i];
-        T0[i] = L1(s << 24); T1[i] = L1(s << 16); T2[i] = L1(s << 8); T3[i] = L1(s);
-    }
-    uint32_t U_MASK[32][32];
-    for (int r = 0; r < 32; ++r) {
-        for (int byte_idx = 0; byte_idx < 4; ++byte_idx) {
-            uint8_t rb = (uint8_t)(rk[r] >> (byte_idx * 8));
-            uint8_t r0=(rb>>0)&1, r1=(rb>>1)&1, r2=(rb>>2)&1, r3=(rb>>3)&1;
-            uint8_t r4=(rb>>4)&1, r5=(rb>>5)&1, r6=(rb>>6)&1, r7=(rb>>7)&1;
-            uint8_t ub[8] = {
-                (uint8_t)(1u ^ r0 ^ r2 ^ r4 ^ r7),
-                (uint8_t)(1u ^ r3 ^ r5 ^ r7),
-                (uint8_t)(     r1 ^ r3 ^ r7),
-                (uint8_t)(1u ^ r2 ^ r4 ^ r3 ^ r5),
-                (uint8_t)(     r1 ^ r2 ^ r6),
-                (uint8_t)(     r2 ^ r6),
-                (uint8_t)(     r0 ^ r2 ^ r4 ^ r3 ^ r6 ^ r7),
-                (uint8_t)(     r0 ^ r1 ^ r3 ^ r5)
-            };
-            // Optimal 13-LOP3 host-folded mask layout:
-            // [um5, um4^um5, um1, um3^um1, um7^um1, um0^um7^um1, um6^um0, um2]
-            uint8_t opt[8] = {
-                ub[5],
-                (uint8_t)(ub[4] ^ ub[5]),
-                ub[1],
-                (uint8_t)(ub[3] ^ ub[1]),
-                (uint8_t)(ub[7] ^ ub[1]),
-                (uint8_t)(ub[0] ^ ub[7] ^ ub[1]),
-                (uint8_t)(ub[6] ^ ub[0]),
-                ub[2]
-            };
-            for (int j = 0; j < 8; ++j)
-                U_MASK[r][byte_idx * 8 + j] = opt[j] ? 0xFFFFFFFFu : 0u;
-        }
-    }
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_RK, rk, 32 * sizeof(uint32_t)));
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_U_MASK, U_MASK, sizeof(U_MASK)));
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_T0, T0, 256 * sizeof(uint32_t)));
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_T1, T1, 256 * sizeof(uint32_t)));
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_T2, T2, 256 * sizeof(uint32_t)));
-    GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_T3, T3, 256 * sizeof(uint32_t)));
-}
-
 // Thread-safe, zero-cudaMemcpyToSymbol, vectorized uint4 ILP-2 public SM4-CTR kernel!
 // Round keys are passed by value (Sm4Rk) in per-launch constant parameter space; T0 uses compile-time DC_SM4_T0_CONST.
 template<bool FULL128>
-__global__ __launch_bounds__(256, 3)
-void k_sm4_ctr_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
-                          uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
+__device__ __forceinline__
+void k_sm4_ctr_std_blocks_body(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
+                               uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
@@ -743,8 +712,28 @@ void k_sm4_ctr_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
     #undef T0BC
 }
 
-// Thread-safe, zero-cudaMemcpyToSymbol, vectorized uint4 ILP-2 public SM4-ECB kernel!
+template<bool FULL128>
 __global__ __launch_bounds__(256, 3)
+void k_sm4_ctr_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
+                          uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
+    k_sm4_ctr_std_blocks_body<FULL128>(in, out, rk_arg, c0, c1, c2, c3, n_blocks);
+}
+
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(256, 3)
+void ku_k_sm4_ctr_std_blocks_f(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
+                               uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
+    k_sm4_ctr_std_blocks_body<false>(in, out, rk_arg, c0, c1, c2, c3, n_blocks);
+}
+extern "C" __global__ __launch_bounds__(256, 3)
+void ku_k_sm4_ctr_std_blocks_t(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
+                               uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
+    k_sm4_ctr_std_blocks_body<true>(in, out, rk_arg, c0, c1, c2, c3, n_blocks);
+}
+#endif
+
+// Thread-safe, zero-cudaMemcpyToSymbol, vectorized uint4 ILP-2 public SM4-ECB kernel!
+GUOMI_KERNEL __launch_bounds__(256, 3)
 void k_sm4_ecb_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg, uint64_t n_blocks) {
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
@@ -782,6 +771,56 @@ void k_sm4_ecb_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
     #undef T0BC
 }
 
+#else // GUOMI_KUDA_HOST_ONLY
+extern "C" {
+void k_sm4_ctr_bitsliced(const uint4*, uint4*, const uint32_t*, uint32_t, uint32_t, uint32_t, uint32_t, int);
+void k_sm4_ecb_bitsliced(const uint4*, uint4*, const uint32_t*, int);
+void k_sm4_ctr_t4_ilp2(const uint4*, uint4*, Sm4Rk, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);
+void k_sm4_ecb_t4_ilp2(const uint4*, uint4*, Sm4Rk, int);
+void k_sm4_ctr_0bc(const uint4*, uint4*, Sm4Rk, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);
+void k_sm4_ecb_0bc(const uint4*, uint4*, Sm4Rk, int);
+void k_sm4_ecb_1m(uint4*, Sm4Rk);
+void k_fill_random_u4(uint4*, int);
+void ku_k_sm4_ctr_std_blocks_f(const uint4*, uint4*, Sm4Rk, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);
+void ku_k_sm4_ctr_std_blocks_t(const uint4*, uint4*, Sm4Rk, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);
+void k_sm4_ecb_std_blocks(const uint4*, uint4*, Sm4Rk, uint64_t);
+}
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+
+static void build_sm4_umask_host(const uint32_t rk[32], uint32_t out_umask[32][32]) {
+    for (int r = 0; r < 32; ++r) {
+        for (int byte_idx = 0; byte_idx < 4; ++byte_idx) {
+            uint8_t rb = (uint8_t)(rk[r] >> (byte_idx * 8));
+            uint8_t r0=(rb>>0)&1, r1=(rb>>1)&1, r2=(rb>>2)&1, r3=(rb>>3)&1;
+            uint8_t r4=(rb>>4)&1, r5=(rb>>5)&1, r6=(rb>>6)&1, r7=(rb>>7)&1;
+            uint8_t ub[8] = {
+                (uint8_t)(1u ^ r0 ^ r2 ^ r4 ^ r7),
+                (uint8_t)(1u ^ r3 ^ r5 ^ r7),
+                (uint8_t)(     r1 ^ r3 ^ r7),
+                (uint8_t)(1u ^ r2 ^ r4 ^ r3 ^ r5),
+                (uint8_t)(     r1 ^ r2 ^ r6),
+                (uint8_t)(     r2 ^ r6),
+                (uint8_t)(     r0 ^ r2 ^ r4 ^ r3 ^ r6 ^ r7),
+                (uint8_t)(     r0 ^ r1 ^ r3 ^ r5)
+            };
+            uint8_t opt[8] = {
+                ub[5],
+                (uint8_t)(ub[4] ^ ub[5]),
+                ub[1],
+                (uint8_t)(ub[3] ^ ub[1]),
+                (uint8_t)(ub[7] ^ ub[1]),
+                (uint8_t)(ub[0] ^ ub[7] ^ ub[1]),
+                (uint8_t)(ub[6] ^ ub[0]),
+                ub[2]
+            };
+            for (int j = 0; j < 8; ++j)
+                out_umask[r][byte_idx * 8 + j] = opt[j] ? 0xFFFFFFFFu : 0u;
+        }
+    }
+}
+
 static inline void ctr_read_u128_host(const uint8_t ctr[16], uint64_t& hi, uint64_t& lo) {
     hi = ((uint64_t)ctr[0]<<56)|((uint64_t)ctr[1]<<48)|((uint64_t)ctr[2]<<40)|((uint64_t)ctr[3]<<32)|
          ((uint64_t)ctr[4]<<24)|((uint64_t)ctr[5]<<16)|((uint64_t)ctr[6]<<8)|ctr[7];
@@ -812,19 +851,8 @@ static inline bool ctr_add_blocks_host(uint8_t ctr[16], uint64_t delta, CtrMode 
     }
 }
 
-void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16], CtrMode mode) {
-    if (!key || !iv) { memset(&st, 0, sizeof(st)); st.ks_used = 17; return; }
-    memcpy(st.key, key, 16);
-    memcpy(st.ctr, iv, 16);
-    memset(st.ks_buf, 0, 16);
-    st.ks_used = 16;
-    st.blocks_processed = 0;
-    st.mode = mode;
-    st.ctr128_wrapped = false;
-}
-
 bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
-                        size_t len_bytes, bool allow_ctr32_wrap) {
+                        size_t len_bytes, bool allow_ctr32_wrap = false) {
     if (len_bytes == 0) return true;
     if (!in || !out) return false;
     if (st.ks_used > 16) return false;
@@ -878,9 +906,9 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
         uint64_t grid = std::min<uint64_t>((full_blocks + 511) / 512, (uint64_t)sms * 3 * 16);
         if (grid == 0) grid = 1;
         if (st.mode == CtrMode::CTR128)
-            k_sm4_ctr_std_blocks<true><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            GUOMI_LAUNCH_T(MOD_SM4, (k_sm4_ctr_std_blocks<true>), ku_k_sm4_ctr_std_blocks_t, (unsigned)grid, 256, 0, nullptr, d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         else
-            k_sm4_ctr_std_blocks<false><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            GUOMI_LAUNCH_T(MOD_SM4, (k_sm4_ctr_std_blocks<false>), ku_k_sm4_ctr_std_blocks_f, (unsigned)grid, 256, 0, nullptr, d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         GUOMI_CUDA_TRY(cudaGetLastError());
         GUOMI_CUDA_TRY(cudaDeviceSynchronize());
         GUOMI_CUDA_TRY(cudaMemcpy(out + pos, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
@@ -913,7 +941,7 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     int sms = query_gpu_hw_info().num_sms;
     uint64_t grid = std::min<uint64_t>((n_blocks + 511) / 512, (uint64_t)sms * 3 * 16);
     if (grid == 0) grid = 1;
-    k_sm4_ecb_std_blocks<<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, n_blocks);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_std_blocks, (unsigned)grid, 256, 0, nullptr, d_in.get(), d_out.get(), rk_arg, n_blocks);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), len_bytes, cudaMemcpyDeviceToHost));
@@ -928,7 +956,13 @@ bool verify_sm4_cuda(bool verbose) {
     const uint8_t exp1m[16] = {0x59,0x52,0x98,0xc7,0xc6,0xfd,0x27,0x1f,0x04,0x02,0xf8,0x04,0xc3,0x3d,0x3f,0x66};
     uint32_t rk[32];
     sm4_set_key_cpu(key, rk, false);
-    upload_sm4_tables(rk);
+    Sm4Rk rk_arg{};
+    memcpy(rk_arg.rk, rk, sizeof(rk));
+    uint32_t h_umask[32][32];
+    build_sm4_umask_host(rk, h_umask);
+    uint32_t* d_umask = nullptr;
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_umask, sizeof(h_umask)));
+    GUOMI_CUDA_CHECK(cudaMemcpy(d_umask, h_umask, sizeof(h_umask), cudaMemcpyHostToDevice));
 
     uint8_t cpu_ct[16];
     sm4_ecb_block_cpu(pt, cpu_ct, rk);
@@ -938,12 +972,12 @@ bool verify_sm4_cuda(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, 64 * 16));
     GUOMI_CUDA_CHECK(cudaMemcpy(d_in, pt, 16, cudaMemcpyHostToDevice));
     GUOMI_CUDA_CHECK(cudaMemcpy((uint8_t*)d_in + 16, pt, 16, cudaMemcpyHostToDevice));
-    k_sm4_ecb_t4_ilp2<<<1, 256>>>(d_in, d_out, 2);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_t4_ilp2, 1, 256, 0, nullptr, d_in, d_out, rk_arg, 2);
     uint8_t gpu_ct[16];
     GUOMI_CUDA_CHECK(cudaMemcpy(gpu_ct, d_out, 16, cudaMemcpyDeviceToHost));
 
     // Verify 1,000,000-iteration GM/T 0002-2016 Appendix A.2
-    k_sm4_ecb_1m<<<1, 1>>>(d_in);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_1m, 1, 1, 0, nullptr, d_in, rk_arg);
     uint8_t gpu_1m[16];
     GUOMI_CUDA_CHECK(cudaMemcpy(gpu_1m, d_in, 16, cudaMemcpyDeviceToHost));
 
@@ -959,11 +993,11 @@ bool verify_sm4_cuda(bool verbose) {
     uint8_t h_pt[VBLKS * 16], h_c0[VBLKS * 16], h_cb[VBLKS * 16], h_ct[VBLKS * 16], h_e0[VBLKS * 16], h_eb[VBLKS * 16];
     for (int i = 0; i < VBLKS * 16; ++i) h_pt[i] = (uint8_t)((i * 37 + 13) & 0xFF);
     GUOMI_CUDA_CHECK(cudaMemcpy(d_in2, h_pt, sizeof(h_pt), cudaMemcpyHostToDevice));
-    k_sm4_ctr_0bc<<<1, 256>>>(d_in2, d_out_c0, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
-    k_sm4_ctr_bitsliced<<<1, 64>>>(d_in2, d_out_cb, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
-    k_sm4_ctr_t4_ilp2<<<1, 256>>>(d_in2, d_out_ct, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
-    k_sm4_ecb_0bc<<<1, 512>>>(d_in2, d_out_e0, VBLKS);
-    k_sm4_ecb_bitsliced<<<1, 64>>>(d_in2, d_out_eb, VBLKS);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_0bc, 1, 256, 0, nullptr, d_in2, d_out_c0, rk_arg, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)VBLKS);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_bitsliced, 1, 64, 0, nullptr, d_in2, d_out_cb, d_umask, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_t4_ilp2, 1, 256, 0, nullptr, d_in2, d_out_ct, rk_arg, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)VBLKS);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_0bc, 1, 512, 0, nullptr, d_in2, d_out_e0, rk_arg, VBLKS);
+    GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_bitsliced, 1, 64, 0, nullptr, d_in2, d_out_eb, d_umask, VBLKS);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_c0, d_out_c0, sizeof(h_c0), cudaMemcpyDeviceToHost));
     GUOMI_CUDA_CHECK(cudaMemcpy(h_cb, d_out_cb, sizeof(h_cb), cudaMemcpyDeviceToHost));
     GUOMI_CUDA_CHECK(cudaMemcpy(h_ct, d_out_ct, sizeof(h_ct), cudaMemcpyDeviceToHost));
@@ -990,7 +1024,7 @@ bool verify_sm4_cuda(bool verbose) {
     }
 
     cudaFree(d_in2); cudaFree(d_out_c0); cudaFree(d_out_cb); cudaFree(d_out_ct); cudaFree(d_out_e0); cudaFree(d_out_eb);
-    cudaFree(d_in); cudaFree(d_out);
+    cudaFree(d_in); cudaFree(d_out); cudaFree(d_umask);
     bool ok1  = (memcmp(gpu_ct, exp1, 16) == 0 && memcmp(cpu_ct, exp1, 16) == 0);
     bool ok1m = (memcmp(gpu_1m, exp1m, 16) == 0);
 
@@ -1018,15 +1052,15 @@ bool verify_sm4_cuda(bool verbose) {
                 sm4_ctr_init(s1, key, iv_wrap, mode);
                 sm4_ctr_init(s2, key, iv_wrap, mode);
                 sm4_ctr_init(sd, key, iv_wrap, mode);
-                ok_ctr_api &= sm4_ctr_crypt_cuda(s1, p.data(), ct1.data(), L);
+                ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(s1, p.data(), ct1.data(), L);
                 size_t pos = 0; const size_t cuts[] = {3, 14, 1, 100};
                 for (size_t c : cuts) {
                     if (pos >= L) break;
                     size_t take = std::min(c, L - pos);
-                    ok_ctr_api &= sm4_ctr_crypt_cuda(s2, p.data() + pos, ct2.data() + pos, take);
+                    ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(s2, p.data() + pos, ct2.data() + pos, take);
                     pos += take;
                 }
-                ok_ctr_api &= sm4_ctr_crypt_cuda(sd, ct1.data(), dec.data(), L);
+                ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(sd, ct1.data(), dec.data(), L);
                 if (L > 0) {
                     if (memcmp(ct1.data(), ref.data(), L) != 0) ok_ctr_api = false;
                     if (memcmp(ct1.data(), ct2.data(), L) != 0) ok_ctr_api = false;
@@ -1060,22 +1094,22 @@ bool verify_sm4_cuda(bool verbose) {
         Sm4CtrState sw;
         sm4_ctr_init(sw, key, iv_max, CtrMode::CTR128);
         // 17 bytes needs 2 blocks from 0xFF..FF -> must fail without mutating state!
-        ok_ctr_api &= !sm4_ctr_crypt_cuda(sw, buf32, out32, 17);
+        ok_ctr_api &= !sm4::sm4_ctr_crypt_cuda(sw, buf32, out32, 17);
         ok_ctr_api &= (sw.blocks_processed == 0 && !sw.ctr128_wrapped && sw.ks_used == 16);
         // 10 bytes uses block 0xFF..FF (1 block, succeeds) -> 6 bytes drains remaining ks_buf (succeeds) -> next 1 byte MUST fail!
-        ok_ctr_api &= sm4_ctr_crypt_cuda(sw, buf32, out32, 10);
-        ok_ctr_api &= sm4_ctr_crypt_cuda(sw, buf32 + 10, out32 + 10, 6);
-        ok_ctr_api &= !sm4_ctr_crypt_cuda(sw, buf32, out32, 1);
+        ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(sw, buf32, out32, 10);
+        ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(sw, buf32 + 10, out32 + 10, 6);
+        ok_ctr_api &= !sm4::sm4_ctr_crypt_cuda(sw, buf32, out32, 1);
 
         // CTR32 exhaustion check + state preservation when ks_used < 16
         Sm4CtrState s32;
         sm4_ctr_init(s32, key, iv_wrap, CtrMode::CTR32);
-        ok_ctr_api &= sm4_ctr_crypt_cuda(s32, buf32, out32, 5); // ks_used = 5, blocks_processed = 1
+        ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(s32, buf32, out32, 5); // ks_used = 5, blocks_processed = 1
         s32.blocks_processed = (1ULL << 32); // simulate counter space exhausted
         uint32_t saved_ks_used = s32.ks_used;
-        ok_ctr_api &= !sm4_ctr_crypt_cuda(s32, buf32, out32, 16, false); // needs 1 new block -> MUST fail!
+        ok_ctr_api &= !sm4::sm4_ctr_crypt_cuda(s32, buf32, out32, 16, false); // needs 1 new block -> MUST fail!
         ok_ctr_api &= (s32.ks_used == saved_ks_used); // state must NOT be mutated!
-        ok_ctr_api &= sm4_ctr_crypt_cuda(s32, buf32, out32, 11, false);  // fits in remaining 11B of ks_buf -> succeeds!
+        ok_ctr_api &= sm4::sm4_ctr_crypt_cuda(s32, buf32, out32, 11, false);  // fits in remaining 11B of ks_buf -> succeeds!
     }
 
     if (verbose) {
@@ -1097,7 +1131,13 @@ void run_sm4_benchmark(int runs) {
     const uint8_t key[16] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
     uint32_t rk[32];
     sm4_set_key_cpu(key, rk, false);
-    upload_sm4_tables(rk);
+    Sm4Rk rk_arg{};
+    memcpy(rk_arg.rk, rk, sizeof(rk));
+    uint32_t h_umask[32][32];
+    build_sm4_umask_host(rk, h_umask);
+    uint32_t* d_umask = nullptr;
+    GUOMI_CUDA_CHECK(cudaMalloc(&d_umask, sizeof(h_umask)));
+    GUOMI_CUDA_CHECK(cudaMemcpy(d_umask, h_umask, sizeof(h_umask), cudaMemcpyHostToDevice));
 
     // True pseudo-random plaintext >= max(108 MiB, 3x L2) -> ZERO L2 cache cheating on any GPU (36..188 SMs)!
     size_t wave_bytes = (size_t)sms * 4 * 2048 * 16; // 1 full wave of 4 BS32 blocks/SM
@@ -1108,7 +1148,7 @@ void run_sm4_benchmark(int runs) {
     uint4 *d_in, *d_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_in, bytes));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, bytes));
-    k_fill_random_u4<<<n_blk / 256, 256>>>(d_in, n_blk);
+    GUOMI_LAUNCH(MOD_SM4, k_fill_random_u4, n_blk / 256, 256, 0, nullptr, d_in, n_blk);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     auto verify_bench_out = [&](const char* label, bool is_ctr) {
@@ -1142,7 +1182,7 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR 0-BC 32KB (%zu MiB)", mib);
     auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_0bc, grid_0bc, 256, 0, nullptr, d_in, d_out, rk_arg, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 30, runs);
     verify_bench_out(lbl, true);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
@@ -1151,7 +1191,7 @@ void run_sm4_benchmark(int runs) {
     snprintf(lbl, sizeof(lbl), "SM4-ECB 0-BC 32KB rand (%zu MiB)", mib);
     int grid_0bc_ecb = sms * 3 * 4; // 4 full waves x 512 threads (48 warps/SM = 100% occ, 256-bit LDG/STG!)
     auto r_ecb_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ecb_0bc<<<grid_0bc_ecb, 512>>>(d_in, d_out, n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_0bc, grid_0bc_ecb, 512, 0, nullptr, d_in, d_out, rk_arg, n_blk);
     }, 30, runs);
     verify_bench_out(lbl, false);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
@@ -1159,8 +1199,8 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR Bitsliced-32 (%zu MiB)", mib);
     auto r_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ctr_bitsliced<<<grid_bs, 64>>>(d_in, d_out,
-                                             0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_bitsliced, grid_bs, 64, 0, nullptr, d_in, d_out, d_umask,
+                     0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, n_blk);
     }, 30, runs);
     verify_bench_out(lbl, true);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
@@ -1168,7 +1208,7 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB Bitsliced-32 rand (%zuMiB)", mib);
     auto r_ecb_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ecb_bitsliced<<<grid_bs, 64>>>(d_in, d_out, n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_bitsliced, grid_bs, 64, 0, nullptr, d_in, d_out, d_umask, n_blk);
     }, 10, runs);
     verify_bench_out(lbl, false);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
@@ -1176,7 +1216,7 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR T4-ILP2 (%zu MiB)", mib);
     auto r_ctr = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ctr_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ctr_t4_ilp2, grid_t4, 256, 0, nullptr, d_in, d_out, rk_arg, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 10, runs);
     verify_bench_out(lbl, true);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
@@ -1184,15 +1224,17 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB T4-ILP2 rand (%zu MiB)", mib);
     auto r_ecb = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ecb_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, n_blk);
+        GUOMI_LAUNCH(MOD_SM4, k_sm4_ecb_t4_ilp2, grid_t4, 256, 0, nullptr, d_in, d_out, rk_arg, n_blk);
     }, 10, runs);
     verify_bench_out(lbl, false);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
            r_ecb.name.c_str(), r_ecb.mean_ms, r_ecb.throughput_gbps, r_ecb.throughput_gbps / 8.0, r_ecb.cv_pct);
 
     printf("[SM4 Batch Check] All 6 CTR/ECB Tier-1 kernels post-bench GPU outputs == CPU (6/6 each): PASS\n");
-    cudaFree(d_in); cudaFree(d_out);
+    cudaFree(d_in); cudaFree(d_out); cudaFree(d_umask);
 }
 
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
 } // namespace sm4
-} // namespace guomi
+GUOMI_IMPL_NS_END

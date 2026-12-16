@@ -139,5 +139,16 @@ void sm4_ecb_block_cpu(const uint8_t in[16], uint8_t out[16], const uint32_t rk[
     }
 }
 
+void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16], CtrMode mode) {
+    if (!key || !iv) { memset(&st, 0, sizeof(st)); st.ks_used = 17; return; }
+    memcpy(st.key, key, 16);
+    memcpy(st.ctr, iv, 16);
+    memset(st.ks_buf, 0, 16);
+    st.ks_used = 16;
+    st.blocks_processed = 0;
+    st.mode = mode;
+    st.ctr128_wrapped = false;
+}
+
 } // namespace sm4
 } // namespace guomi

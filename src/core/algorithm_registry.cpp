@@ -49,14 +49,18 @@ void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
             sm2::run_benchmark(r);
             break;
         case AlgorithmType::Sm3: {
-            auto dev = BackendSelector::query_device(BackendType::Cuda);
-            printf("\n=== SM3 CUDA Benchmarks on %s ===\n", dev.name.c_str());
+            auto be = BackendSelector::select_best();
+            auto dev = BackendSelector::query_device(be);
+            printf("\n=== SM3 %s Benchmarks on %s ===\n",
+                   be == BackendType::Kuda ? "KUDA" : "CUDA", dev.name.c_str());
             sm3::run_benchmark(r);
             break;
         }
         case AlgorithmType::Sm4: {
-            auto dev = BackendSelector::query_device(BackendType::Cuda);
-            printf("\n=== SM4 CUDA Benchmarks on %s ===\n", dev.name.c_str());
+            auto be = BackendSelector::select_best();
+            auto dev = BackendSelector::query_device(be);
+            printf("\n=== SM4 %s Benchmarks on %s ===\n",
+                   be == BackendType::Kuda ? "KUDA" : "CUDA", dev.name.c_str());
             sm4::run_benchmark(r);
             break;
         }

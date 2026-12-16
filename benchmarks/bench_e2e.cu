@@ -1,5 +1,4 @@
 #include "guomi_gpu/guomi_all.h"
-#include "core/bench_utils.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -305,16 +304,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
-    if (!dev.available) {
-        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+    auto be = guomi::BackendSelector::select_best();
+    auto dev = guomi::BackendSelector::query_device(be);
+    if (!dev.available || be == guomi::BackendType::Cpu) {
+        fprintf(stderr, "ERROR: No GPU backend (CUDA/KUDA) available!\n");
         return 1;
     }
-    auto hw = guomi::query_gpu_hw_info(guomi::active_cuda_device());
     printf("===============================================================================================================\n");
-    printf("guomi-gpu v12.0 Tier-3 End-to-End Host-to-Host Benchmark (0-Warmup 1st-Call vs %d-Run Steady Mean & CV%%)\n", default_runs);
+    printf("guomi-gpu v12.0 Tier-3 End-to-End Host-to-Host Benchmark [%s] (0-Warmup 1st-Call vs %d-Run Steady Mean & CV%%)\n",
+           guomi::BackendSelector::backend_name(be), default_runs);
     printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB)\n",
-           hw.name, hw.cc_major, hw.cc_minor, hw.num_sms, hw.l2_bytes / 1048576.0);
+           dev.name.c_str(), dev.compute_major, dev.compute_minor, dev.sm_count, dev.l2_cache_bytes / 1048576.0);
     printf("Note: 1st = unwarmed 1st call of this API in-process (0 warmup); '(warm)' = API already warmed by prior row.\n");
     printf("      For fresh-process cold start (0 prior CUDA calls): ./bench_e2e --cold <op>\n");
     printf("===============================================================================================================\n\n");

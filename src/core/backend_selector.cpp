@@ -11,6 +11,9 @@ namespace guomi {
 
 extern bool opencl_backend_available();
 extern bool kuda_backend_available();
+#ifdef GUOMI_ENABLE_KUDA
+extern DeviceInfo kuda_query_device();
+#endif
 
 const char* BackendSelector::backend_name(BackendType type) {
     switch (type) {
@@ -100,8 +103,12 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
         info.name = "OpenCL Backend [待完成]";
         info.available = opencl_backend_available();
     } else if (type == BackendType::Kuda) {
-        info.name = "KUDA Cross-Hardware Backend [待完成]";
+#ifdef GUOMI_ENABLE_KUDA
+        info = kuda_query_device();
+#else
+        info.name = "KUDA Cross-Hardware Backend [未启用]";
         info.available = kuda_backend_available();
+#endif
     } else if (type == BackendType::Cpu) {
         info.name = "CPU Reference Fallback";
         info.available = true;

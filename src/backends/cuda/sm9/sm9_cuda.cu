@@ -1,7 +1,11 @@
 #include "guomi_gpu/sm9.h"
+#include "sm9_table_consts.h"
+#include "core/bench_utils.h"
+#include "core/gpu_launch.h"
+#ifndef GUOMI_KUDA_HOST_ONLY
 #include "sm9_curve.cuh"
 #include "sm9_v6_coop.cuh"
-#include "core/bench_utils.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -10,8 +14,109 @@
 #include <mutex>
 #include <vector>
 
-namespace guomi {
+GUOMI_IMPL_NS_BEGIN
 namespace sm9 {
+
+using namespace ::guomi::sm9;
+
+#ifdef GUOMI_KUDA_HOST_ONLY
+extern "C" {
+void k_build_g1_win_w26(G1Affine* dst, G1Affine step_p, uint64_t n_ent, int per_t);
+void k_build_g2_joint12(G2Affine* dst, G2Affine P52, G2Affine Q52, G2Affine negQ52, int max_a, int cols, int chunks_per_row, int per_t);
+void k_build_g2_win_w22(G2Affine* dst, G2Affine step_p, uint64_t n_ent, int per_t);
+void k_build_g2_win_w26(G2Affine* dst, G2Affine step_p, uint64_t n_ent, int per_t);
+void k_build_torus_joint11(Fp6* dst, Fp12 G52, Fp12 Q52, Fp12 negQ52, int max_a, int cols, int chunks_per_row, int per_t);
+void k_build_torus_win_w22(Fp6* dst, Fp12 step, uint64_t n_ent, int per_t);
+void k_check_fp12_one(int* ok, const Fp12* d_in, int n);
+void k_compare_u32(int* ok, const uint32_t* a, const uint32_t* b, size_t nwords);
+void k_exp_t_p1_v7_coop2(KaraComp* d_kc, int n, int* d_cnt);
+void k_extract_w0(U256* w0, const Fp12* gs, int n);
+void k_fe_easy_fin_coop3(Fp12* d_f, Fp12* d_P, Fp12* d_a7, KaraComp* d_kc, const Fp2* d_Finv, int n, int* d_cnt);
+void k_fe_easy_prep_coop3(Fp12* d_P, Fp2* d_F, const Fp12* d_f, int n, int* d_cnt);
+void k_fill_ids(uint8_t* ids, int n);
+void k_fill_ids_party_b(uint8_t* ids, int n);
+void k_fill_msgs(uint8_t* msgs, int n);
+void k_fill_scalars(U256* ks, int n, uint64_t salt);
+void k_g1_pm_loop_w5_v8(G1Affine* d_xy, U256* d_z, const G1Affine* d_t16, const U256* ks, int n);
+void k_g2_pack_s10(int32_t* d_s10, const U256* ks, int n);
+void k_g2_pm_loop_s1(G2Affine* d_xy, Fp2* d_z, const G2Affine* d_t15, const uint64_t* d_kabs, int n, int* _arg5);
+void k_g2_pm_pre_s1(G2Affine* d_t15, Fp2* d_z11, uint64_t* d_kabs, const G2Affine* Qs, const U256* ks, int n, int* d_cnt);
+void k_gt_cvp_pack_s10(int32_t* d_s10, const U256* ks, int n);
+void k_gt_gls_w5_decompose(uint32_t* d_digits, const U256* ks, int n);
+void k_gt_torus_prep_w0_coop3(Fp2* d_M0, Fp2* d_F, const Fp6* d_N, const Fp6* d_D, int n);
+void k_init_g1_steps_w22(G1Affine* steps);
+void k_init_g1_steps_w26(G1Affine* steps);
+void k_init_g2_steps_w22(G2Affine* steps);
+void k_init_g2_steps_w26j(G2Affine* steps);
+void k_init_generators(G1Affine* out_p1, G2Affine* out_p2, Fp12* out_g, G1Affine* out_ppube, G2Affine* out_ppubs);
+void k_init_gt_steps_w22(Fp12* steps, Fp12 g_base);
+void k_init_gt_steps_w25(Fp12* steps, Fp12 g_base);
+void k_init_gt_steps_w26j(Fp12* steps, Fp12 g_base);
+void k_init_karabina_det0(Fp12* d_a3, KaraComp* d_kc, int n);
+void k_ref_g1_pm(G1Affine* out, const G1Affine* Ps, const U256* ks, int n);
+void k_ref_g2_pm(G2Affine* out, const G2Affine* Qs, const U256* ks, int n);
+void k_ref_gt_exp(Fp12* out, const Fp12* gs, const U256* ks, int n);
+void k_ref_pairing(Fp12* out, const G1Affine* Ps, const G2Affine* Qs, int n);
+void k_sm9_g1_fb_fix(G1Affine* out, const U256* ks, const int* d_fb_cnt, const int* d_fb_idx, int max_fb, int n);
+void k_sm9_g1_w22_s1(G1Affine* d_xy, U256* d_ZZ, U256* d_ZZZ, const U256* ks, const G1Affine* tbl, int n);
+void k_sm9_g1_w26_s1(G1Affine* d_xy, U256* d_ZZ, U256* d_ZZZ, const U256* ks, const G1Affine* tbl, int n);
+void k_sm9_g2_fb_fix(G2Affine* out, const U256* ks, const int* d_fb_cnt, const int* d_fb_idx, int max_fb, int n);
+void k_sm9_g2_w22_s1(G2Affine* d_xy, Fp2* d_ZZ, Fp2* d_ZZZ, const U256* ks, const G2Affine* tbl, int n);
+void k_sm9_g2_w26j_s1(G2Affine* d_xy, Fp2* d_ZZ, Fp2* d_ZZZ, const int32_t* d_s10, const G2Affine* tbl, int n);
+void k_sm9_h1_only(U256* out, const uint8_t* ids, int id_len, int id_stride, uint8_t hid, int n);
+void k_sm9_h1_plus_k(U256* out, const uint8_t* ids, int id_len, int id_stride, uint8_t hid, U256 k_norm, int n);
+void k_sm9_ka_ephemeral_mul(U256* out, const U256* r_in, const uint8_t* peer_ids, int id_len, int id_stride, uint8_t hid, U256 ke_norm, int n);
+void k_sm9_ka_resp_g3_post(uint8_t* SK_out, const U256* d_Vmid, const Fp12* d_g3_norm, int n);
+void k_sm9_ka_resp_v1_mid(U256* d_Vmid, const G1Affine* d_RA, const G1Affine* d_RB, const uint8_t* idA, const uint8_t* idB, const Fp12* d_g1_mont, int n);
+void k_sm9_miller_v6(Fp12* d_f, const G1Affine* Ps, const G2Affine* Qs, int n, int* d_cnt);
+void k_verify_sm9_core(int* pass_flags, uint8_t* out_e1_384, uint8_t* out_g_384);
+void k_verify_sm9_h1(int* flag);
+void ku_k_exp_t_p2_16(Fp12* d_out, const KaraComp* d_kc, const Fp12* d_a3, int n, int stride);
+void ku_k_exp_t_p3_coop3_f(Fp12* d_r, Fp12* d_a3, Fp12* d_a7, KaraComp* d_kc_next, int n, int* d_cnt);
+void ku_k_exp_t_p3_coop3_t(Fp12* d_r, Fp12* d_a3, Fp12* d_a7, KaraComp* d_kc_next, int n, int* d_cnt);
+void ku_k_fe_combine_coop3_f(Fp12* out, const Fp12* d_f, const Fp12* d_ft1, const Fp12* d_ft2, const Fp12* d_ft3, int n);
+void ku_k_fe_combine_coop3_t(Fp12* out, const Fp12* d_f, const Fp12* d_ft1, const Fp12* d_ft2, const Fp12* d_ft3, int n);
+void ku_k_fe_easy_inv_16(Fp2* d_F, int n, int stride);
+void ku_k_g1_add_const_aff_16(G1Affine* inout, G1Affine Ppub, int n, int stride);
+void ku_k_g1_jac_to_aff_v5_32(G1Affine* out, const G1Affine* d_xy, const U256* d_z, int stride);
+void ku_k_g1_pm_pre_w5_v8_1(G1Affine* d_t16, const G1Affine* Ps, int n, int stride);
+void ku_k_g2_add_const_aff_16(G2Affine* inout, G2Affine Ppub, int n, int stride);
+void ku_k_g2_jac_to_aff_16(G2Affine* out, const G2Affine* d_xy, const Fp2* d_z, int stride);
+void ku_k_g2_pm_pre_s2_1(G2Affine* d_t15, const Fp2* d_z11, int n, int stride, int* d_cnt);
+void ku_k_g2_pm_pre_s2_4(G2Affine* d_t15, const Fp2* d_z11, int n, int stride, int* d_cnt);
+void ku_k_gt_exp_w5_pers_coop3_f(Fp12* out, Fp12* d_tbl17, const Fp12* gs, const uint32_t* d_digits, int n, int* d_cnt);
+void ku_k_gt_exp_w5_pers_coop3_t(Fp12* out, Fp12* d_tbl17, const Fp12* gs, const uint32_t* d_digits, int n, int* d_cnt);
+void ku_k_gt_torus_s1_coop3_f_f(Fp6* d_N, Fp6* d_D, const U256* ks, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_gt_torus_s1_coop3_f_t(Fp6* d_N, Fp6* d_D, const U256* ks, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_gt_torus_s1_coop3_t_f(Fp6* d_N, Fp6* d_D, const U256* ks, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_gt_torus_s1_coop3_t_t(Fp6* d_N, Fp6* d_D, const U256* ks, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_gt_torus_scale_16_f_64_8(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_scale_16_t_64_8(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_scale_4_f_32_12(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_scale_4_t_32_12(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_scale_8_f_32_12(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_scale_8_t_32_12(Fp12* out, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_gt_torus_w0_fin_16(U256* w0_out, const Fp2* d_M0, const Fp2* d_F, int stride);
+void ku_k_gt_torus_w26j_s1_coop3_f(Fp6* d_N, Fp6* d_D, const int32_t* d_s10, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_gt_torus_w26j_s1_coop3_t(Fp6* d_N, Fp6* d_D, const int32_t* d_s10, const Fp6* tbl, int n, Fp2* d_F);
+void ku_k_sm9_g1_xyzz_s2_16_32_16(G1Affine* out, const G1Affine* d_xy, const U256* d_ZZ, const U256* d_ZZZ, int n, int stride, int base_off, int* d_fb_cnt, int* d_fb_idx, int max_fb);
+void ku_k_sm9_g2_xyzz_s2_32_64_6(G2Affine* out, const G2Affine* d_xy, const Fp2* d_ZZ, const Fp2* d_ZZZ, int n, int stride, int base_off, int* d_fb_cnt, int* d_fb_idx, int max_fb);
+void ku_k_sm9_ibe_decap_kdf_post_t_t(uint8_t* K_out, int klen, const G1Affine* Cs, const uint8_t* ids, int id_len, int id_stride, const Fp12* d_w, int n);
+void ku_k_sm9_ibe_encap_full_fin_16_t_64_8(uint8_t* K_out, int klen, const G1Affine* Cs, const uint8_t* ids, int id_len, int id_stride, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ibe_encap_full_fin_4_t_32_12(uint8_t* K_out, int klen, const G1Affine* Cs, const uint8_t* ids, int id_len, int id_stride, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ibs_sign_full_fin_16_t_64_8(U256* h_out, U256* l_out, const uint8_t* msgs, int msg_len, int msg_stride, const U256* rs, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ibs_sign_full_fin_4_t_32_12(U256* h_out, U256* l_out, const uint8_t* msgs, int msg_len, int msg_stride, const U256* rs, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ibs_verify_h2_post_t_t(uint8_t* ok_out, const uint8_t* msgs, int msg_len, int msg_stride, const U256* hs, const Fp12* d_w, int n);
+void ku_k_sm9_ibs_verify_mul_coop3_t(Fp12* w_out, const Fp12* gt_h, const Fp12* d_f, const Fp12* d_ft1, const Fp12* d_ft2, const Fp12* d_ft3, int n);
+void ku_k_sm9_ka_g1_mid_fin_16_64_6(U256* d_Vmid, const G1Affine* d_RA, const G1Affine* d_RB, const uint8_t* idA, int idA_stride, const uint8_t* idB, int idB_stride, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ka_g1_mid_fin_4_32_12(U256* d_Vmid, const G1Affine* d_RA, const G1Affine* d_RB, const uint8_t* idA, int idA_stride, const uint8_t* idB, int idB_stride, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_ka_kdf_post_mid_t(uint8_t* SK_out, const U256* d_Vmid, const Fp12* d_g2, const Fp12* d_g3, int n);
+void ku_k_sm9_ka_resp_g2_torus_mid_16(U256* d_Vmid, const Fp6* d_P0, const Fp6* d_P1, const Fp2* d_F, int stride);
+void ku_k_sm9_keygen_scalars_64_t(U256* t2_out, const uint8_t* ids, int id_len, int id_stride, uint8_t hid, U256 k_norm, int n);
+}
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 // ============================================================================
 // Parallel GPU High-Radix Native 8x32 MAD96 Comba Precomputation Table Builders (v4.0):
@@ -19,7 +124,7 @@ namespace sm9 {
 // 2. G2 w=22 (8x32 R=2^256): 4D-GLS 2x22 + 21-bit top (0% carry, 11 adds) -> 0.750 GiB
 // 3. GT Torus T_2(Fp6) w=22: 4D-GLS 2x22 + 21-bit top (22 fp6_muls vs 33) -> 1.125 GiB
 // ============================================================================
-__global__ void k_init_g1_steps_w26(G1Affine* steps) {
+GUOMI_KERNEL void k_init_g1_steps_w26(G1Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G1Affine base; u256_load_const(base.x, DC_P1_X); u256_load_const(base.y, DC_P1_Y);
     G1Jac cur; g1_from_affine(cur, base);
@@ -32,7 +137,7 @@ __global__ void k_init_g1_steps_w26(G1Affine* steps) {
     }
 }
 
-__global__ __launch_bounds__(64, 8)
+GUOMI_KERNEL __launch_bounds__(64, 8)
 void k_build_g1_win_w26(G1Affine* __restrict__ dst, G1Affine step_p, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
@@ -70,7 +175,7 @@ void k_build_g1_win_w26(G1Affine* __restrict__ dst, G1Affine step_p, uint64_t n_
     }
 }
 
-__global__ void k_init_g2_steps_w26j(G2Affine* steps) {
+GUOMI_KERNEL void k_init_g2_steps_w26j(G2Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G2Affine base;
     u256_load_const(base.x.c0, DC_P2_X0); u256_load_const(base.x.c1, DC_P2_X1);
@@ -86,7 +191,7 @@ __global__ void k_init_g2_steps_w26j(G2Affine* steps) {
     g2_frob1(steps[3], steps[2]); // psi([2^52]P2)
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_build_g2_win_w26(G2Affine* __restrict__ dst, G2Affine step_p, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
@@ -129,7 +234,7 @@ void k_build_g2_win_w26(G2Affine* __restrict__ dst, G2Affine step_p, uint64_t n_
     }
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_build_g2_joint12(G2Affine* __restrict__ dst, G2Affine P52, G2Affine Q52, G2Affine negQ52,
                         int max_a, int cols, int chunks_per_row, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -191,7 +296,7 @@ void k_build_g2_joint12(G2Affine* __restrict__ dst, G2Affine P52, G2Affine Q52, 
     }
 }
 
-__global__ void k_init_g2_steps_w22(G2Affine* steps) {
+GUOMI_KERNEL void k_init_g2_steps_w22(G2Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G2Affine base;
     u256_load_const(base.x.c0, DC_P2_X0); u256_load_const(base.x.c1, DC_P2_X1);
@@ -206,7 +311,7 @@ __global__ void k_init_g2_steps_w22(G2Affine* steps) {
     }
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_build_g2_win_w22(G2Affine* __restrict__ dst, G2Affine step_p, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
@@ -249,7 +354,7 @@ void k_build_g2_win_w22(G2Affine* __restrict__ dst, G2Affine step_p, uint64_t n_
     }
 }
 
-__global__ void k_init_gt_steps_w22(Fp12* steps, Fp12 g_base) {
+GUOMI_KERNEL void k_init_gt_steps_w22(Fp12* steps, Fp12 g_base) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     Fp12 cur = g_base;
     steps[0] = cur;
@@ -261,7 +366,7 @@ __global__ void k_init_gt_steps_w22(Fp12* steps, Fp12 g_base) {
     steps[2] = cur;
 }
 
-__global__ void k_init_gt_steps_w25(Fp12* steps, Fp12 g_base) {
+GUOMI_KERNEL void k_init_gt_steps_w25(Fp12* steps, Fp12 g_base) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     Fp12 cur = g_base;
     steps[0] = cur;
@@ -273,7 +378,7 @@ __global__ void k_init_gt_steps_w25(Fp12* steps, Fp12 g_base) {
     steps[2] = cur;
 }
 
-__global__ void k_init_gt_steps_w26j(Fp12* steps, Fp12 g_base) {
+GUOMI_KERNEL void k_init_gt_steps_w26j(Fp12* steps, Fp12 g_base) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     Fp12 cur = g_base;
     steps[0] = cur; // g
@@ -287,7 +392,7 @@ __global__ void k_init_gt_steps_w26j(Fp12* steps, Fp12 g_base) {
     fp12_conj(steps[4], steps[3]); // conj(frob1(g^{2^52})) = frob1(g^{2^52})^{-1}
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_build_torus_win_w22(Fp6* __restrict__ dst, Fp12 step, uint64_t n_ent, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     uint64_t start_k = tid * (uint64_t)per_t;
@@ -349,7 +454,7 @@ void k_build_torus_win_w22(Fp6* __restrict__ dst, Fp12 step, uint64_t n_ent, int
     }
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_build_torus_joint11(Fp6* __restrict__ dst, Fp12 G52, Fp12 Q52, Fp12 negQ52,
                            int max_a, int cols, int chunks_per_row, int per_t) {
     uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -437,7 +542,7 @@ void k_build_torus_joint11(Fp6* __restrict__ dst, Fp12 G52, Fp12 Q52, Fp12 negQ5
 // ============================================================================
 // 1. G1 Fixed-Base w=26 Zero-Spill Absorbing-ZZZ==0 Exact SoA XYZZ (v10.0)
 // ============================================================================
-__global__ __launch_bounds__(64, 8)
+GUOMI_KERNEL __launch_bounds__(64, 8)
 void k_sm9_g1_w26_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256* __restrict__ d_ZZZ,
                      const U256* __restrict__ ks, const G1Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -520,7 +625,7 @@ void k_sm9_g1_w26_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256*
     }
 }
 
-__global__ void k_init_g1_steps_w22(G1Affine* steps) {
+GUOMI_KERNEL void k_init_g1_steps_w22(G1Affine* steps) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G1Affine base; u256_load_const(base.x, DC_P1_X); u256_load_const(base.y, DC_P1_Y);
     G1Jac cur; g1_from_affine(cur, base);
@@ -533,7 +638,7 @@ __global__ void k_init_g1_steps_w22(G1Affine* steps) {
     }
 }
 
-__global__ __launch_bounds__(64, 8)
+GUOMI_KERNEL __launch_bounds__(64, 8)
 void k_sm9_g1_w22_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256* __restrict__ d_ZZZ,
                      const U256* __restrict__ ks, const G1Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -604,11 +709,8 @@ __device__ __forceinline__ void fp_mul_x2_s2(U256& r1, const U256& a1, const U25
 }
 
 template<int K = 32, int BS = 64, int MB = 8>
-__global__ __launch_bounds__(BS, MB)
-void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy,
-                      const U256* __restrict__ d_ZZ, const U256* __restrict__ d_ZZZ,
-                      int n, int stride, int base_off,
-                      int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+__device__ __forceinline__
+void k_sm9_g1_xyzz_s2_body(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_ZZ, const U256* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 pref[K], prod; fp_set_one(prod);
@@ -651,8 +753,19 @@ void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d
         stcs_g1(&out[i], o);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 32, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB) void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_ZZ, const U256* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+    k_sm9_g1_xyzz_s2_body<K, BS, MB>(out, d_xy, d_ZZ, d_ZZZ, n, stride, base_off, d_fb_cnt, d_fb_idx, max_fb);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 16) void ku_k_sm9_g1_xyzz_s2_16_32_16(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_ZZ, const U256* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+    k_sm9_g1_xyzz_s2_body<16, 32, 16>(out, d_xy, d_ZZ, d_ZZZ, n, stride, base_off, d_fb_cnt, d_fb_idx, max_fb);
+}
+#endif
 
-__global__ void k_sm9_g1_fb_fix(G1Affine* __restrict__ out, const U256* __restrict__ ks,
+GUOMI_KERNEL void k_sm9_g1_fb_fix(G1Affine* __restrict__ out, const U256* __restrict__ ks,
                                 const int* __restrict__ d_fb_cnt, const int* __restrict__ d_fb_idx,
                                 int max_fb, int n) {
     int cnt = *d_fb_cnt;
@@ -674,7 +787,7 @@ __global__ void k_sm9_g1_fb_fix(G1Affine* __restrict__ out, const U256* __restri
 // ============================================================================
 // 2. G2 Fixed-Base v11.0: Branchless Babai Pack + Zero-Spill Absorbing-ZZZ==0 Exact OCC=12!
 // ============================================================================
-__global__ __launch_bounds__(256, 4)
+GUOMI_KERNEL __launch_bounds__(256, 4)
 void k_g2_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -721,7 +834,7 @@ void k_g2_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks, int
     d_s10[(size_t)9 * n + i] = enc2(top_0, top_1);
 }
 
-__global__ __launch_bounds__(64, 6)
+GUOMI_KERNEL __launch_bounds__(64, 6)
 void k_sm9_g2_w26j_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* __restrict__ d_ZZZ,
                       const int32_t* __restrict__ d_s10, const G2Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -785,7 +898,7 @@ void k_sm9_g2_w26j_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* 
     }
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_sm9_g2_w22_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* __restrict__ d_ZZZ,
                      const U256* __restrict__ ks, const G2Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -849,11 +962,8 @@ void k_sm9_g2_w22_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* _
 }
 
 template<int K = 16, int BS = 64, int MB = 6>
-__global__ __launch_bounds__(BS, MB)
-void k_sm9_g2_xyzz_s2(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy,
-                      const Fp2* __restrict__ d_ZZ, const Fp2* __restrict__ d_ZZZ,
-                      int n, int stride, int base_off,
-                      int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+__device__ __forceinline__
+void k_sm9_g2_xyzz_s2_body(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_ZZ, const Fp2* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 pref[K], prod; fp_set_one(prod);
@@ -905,8 +1015,19 @@ void k_sm9_g2_xyzz_s2(G2Affine* __restrict__ out, const G2Affine* __restrict__ d
         for (int q = 0; q < 8; ++q) __stcs(dst4 + q, src4[q]);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, int BS = 64, int MB = 6>
+__global__ __launch_bounds__(BS, MB) void k_sm9_g2_xyzz_s2(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_ZZ, const Fp2* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+    k_sm9_g2_xyzz_s2_body<K, BS, MB>(out, d_xy, d_ZZ, d_ZZZ, n, stride, base_off, d_fb_cnt, d_fb_idx, max_fb);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 6) void ku_k_sm9_g2_xyzz_s2_32_64_6(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_ZZ, const Fp2* __restrict__ d_ZZZ, int n, int stride, int base_off, int* __restrict__ d_fb_cnt, int* __restrict__ d_fb_idx, int max_fb) {
+    k_sm9_g2_xyzz_s2_body<32, 64, 6>(out, d_xy, d_ZZ, d_ZZZ, n, stride, base_off, d_fb_cnt, d_fb_idx, max_fb);
+}
+#endif
 
-__global__ void k_sm9_g2_fb_fix(G2Affine* __restrict__ out, const U256* __restrict__ ks,
+GUOMI_KERNEL void k_sm9_g2_fb_fix(G2Affine* __restrict__ out, const U256* __restrict__ ks,
                                 const int* __restrict__ d_fb_cnt, const int* __restrict__ d_fb_idx,
                                 int max_fb, int n) {
     int cnt = *d_fb_cnt;
@@ -973,8 +1094,8 @@ __device__ __noinline__ void g1_w5_precomp_slot(
 
 // v8.0 Zero-Spill Split Scaled-Y (W=2Y) 8-Dbl+7-Add G1 Unknown PMul (11.57M+ op/s!)
 template<int K = 2>
-__global__ __launch_bounds__(64, 8)
-void k_g1_pm_pre_w5_v8(G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, int n, int stride) {
+__device__ __forceinline__
+void k_g1_pm_pre_w5_v8_body(G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 Z[K * 15], pref[K * 15], prod; fp_set_one(prod);
@@ -1023,6 +1144,17 @@ void k_g1_pm_pre_w5_v8(G1Affine* __restrict__ d_t16, const G1Affine* __restrict_
         d_t16[(size_t)(s + 1) * n + i] = pt;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 2>
+__global__ __launch_bounds__(64, 8) void k_g1_pm_pre_w5_v8(G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, int n, int stride) {
+    k_g1_pm_pre_w5_v8_body<K>(d_t16, Ps, n, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_g1_pm_pre_w5_v8_1(G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, int n, int stride) {
+    k_g1_pm_pre_w5_v8_body<1>(d_t16, Ps, n, stride);
+}
+#endif
 
 __device__ __forceinline__ int booth_w5_128(unsigned __int128 a, int w, bool neg) {
     int bit = w * 5;
@@ -1032,7 +1164,7 @@ __device__ __forceinline__ int booth_w5_128(unsigned __int128 a, int w, bool neg
     return neg ? -d : d;
 }
 
-__global__ __launch_bounds__(64, 8)
+GUOMI_KERNEL __launch_bounds__(64, 8)
 void k_g1_pm_loop_w5_v8(G1Affine* __restrict__ d_xy, U256* __restrict__ d_z,
                         const G1Affine* __restrict__ d_t16, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1097,9 +1229,8 @@ void k_g1_pm_loop_w5_v8(G1Affine* __restrict__ d_xy, U256* __restrict__ d_z,
 }
 
 template<int K = 16, int BS = 64, int MB = 8>
-__global__ __launch_bounds__(BS, MB)
-void k_g1_jac_to_aff_v5(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy,
-                        const U256* __restrict__ d_z, int stride) {
+__device__ __forceinline__
+void k_g1_jac_to_aff_v5_body(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_z, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 pref[K], prod; fp_set_one(prod);
@@ -1128,15 +1259,22 @@ void k_g1_jac_to_aff_v5(G1Affine* __restrict__ out, const G1Affine* __restrict__
         stcs_g1(&out[i], o);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB) void k_g1_jac_to_aff_v5(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_z, int stride) {
+    k_g1_jac_to_aff_v5_body<K, BS, MB>(out, d_xy, d_z, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_g1_jac_to_aff_v5_32(G1Affine* __restrict__ out, const G1Affine* __restrict__ d_xy, const U256* __restrict__ d_z, int stride) {
+    k_g1_jac_to_aff_v5_body<32>(out, d_xy, d_z, stride);
+}
+#endif
 
 // GB/T 38635.2 SM9-IBE KEM Encap: Fused full Torus decompression (1 fp_from_mont trick!) + Pure-Register KDF(C_64B || w_384B || ID_B, klen)
 template<int K = 16, bool FAST32 = true, int BS = 64, int MB = 8>
-__global__ __launch_bounds__(BS, MB)
-void k_sm9_ibe_encap_full_fin(uint8_t* __restrict__ K_out, int klen,
-                              const G1Affine* __restrict__ Cs,
-                              const uint8_t* __restrict__ ids, int id_len, int id_stride,
-                              const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1,
-                              const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_sm9_ibe_encap_full_fin_body(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1187,6 +1325,20 @@ void k_sm9_ibe_encap_full_fin(uint8_t* __restrict__ K_out, int klen,
         }
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, bool FAST32 = true, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB) void k_sm9_ibe_encap_full_fin(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibe_encap_full_fin_body<K, FAST32, BS, MB>(K_out, klen, Cs, ids, id_len, id_stride, d_P0, d_P1, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_sm9_ibe_encap_full_fin_16_t_64_8(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibe_encap_full_fin_body<16, true, 64, 8>(K_out, klen, Cs, ids, id_len, id_stride, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_sm9_ibe_encap_full_fin_4_t_32_12(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibe_encap_full_fin_body<4, true, 32, 12>(K_out, klen, Cs, ids, id_len, id_stride, d_P0, d_P1, d_F, stride);
+}
+#endif
 
 // ============================================================================
 // 4. G2 Unknown-Base 4D GLS Split-Precomp (15-entry Affine Table + Montgomery Inv)
@@ -1195,7 +1347,7 @@ __device__ __constant__ uint8_t DC_G2_PRE_SRC[11] = { 1, 1, 2, 3, 1, 2, 3, 4, 5,
 __device__ __constant__ uint8_t DC_G2_PRE_ADD[11] = { 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3 };
 __device__ __constant__ uint8_t DC_G2_PRE_DST[11] = { 3, 5, 6, 7, 9,10,11,12,13,14,15 };
 
-__global__ __launch_bounds__(32, 8)
+GUOMI_KERNEL __launch_bounds__(32, 8)
 void k_g2_pm_pre_s1(G2Affine* __restrict__ d_t15, Fp2* __restrict__ d_z11, uint64_t* __restrict__ d_kabs,
                     const G2Affine* __restrict__ Qs, const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
     while (true) {
@@ -1247,8 +1399,8 @@ void k_g2_pm_pre_s1(G2Affine* __restrict__ d_t15, Fp2* __restrict__ d_z11, uint6
 }
 
 template<int K = 4>
-__global__ __launch_bounds__(32, 12)
-void k_g2_pm_pre_s2(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
+__device__ __forceinline__
+void k_g2_pm_pre_s2_body(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
     while (true) {
         int chunk = 0;
         if (threadIdx.x == 0) chunk = atomicAdd(d_cnt, 1);
@@ -1293,8 +1445,22 @@ void k_g2_pm_pre_s2(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11,
         }
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 4>
+__global__ __launch_bounds__(32, 12) void k_g2_pm_pre_s2(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
+    k_g2_pm_pre_s2_body<K>(d_t15, d_z11, n, stride, d_cnt);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_g2_pm_pre_s2_1(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
+    k_g2_pm_pre_s2_body<1>(d_t15, d_z11, n, stride, d_cnt);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_g2_pm_pre_s2_4(G2Affine* __restrict__ d_t15, const Fp2* __restrict__ d_z11, int n, int stride, int* __restrict__ d_cnt) {
+    k_g2_pm_pre_s2_body<4>(d_t15, d_z11, n, stride, d_cnt);
+}
+#endif
 
-__global__ __launch_bounds__(32, 12)
+GUOMI_KERNEL __launch_bounds__(32, 12)
 void k_g2_pm_loop_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_z,
                      const G2Affine* __restrict__ d_t15, const uint64_t* __restrict__ d_kabs, int n, int* __restrict__ /*d_cnt*/) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1331,9 +1497,8 @@ void k_g2_pm_loop_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_z,
 }
 
 template<int K = 32>
-__global__ __launch_bounds__(32, 12)
-void k_g2_jac_to_aff(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy,
-                     const Fp2* __restrict__ d_z, int stride) {
+__device__ __forceinline__
+void k_g2_jac_to_aff_body(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_z, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1362,6 +1527,17 @@ void k_g2_jac_to_aff(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_
         out[i] = o;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 32>
+__global__ __launch_bounds__(32, 12) void k_g2_jac_to_aff(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_z, int stride) {
+    k_g2_jac_to_aff_body<K>(out, d_xy, d_z, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_g2_jac_to_aff_16(G2Affine* __restrict__ out, const G2Affine* __restrict__ d_xy, const Fp2* __restrict__ d_z, int stride) {
+    k_g2_jac_to_aff_body<16>(out, d_xy, d_z, stride);
+}
+#endif
 
 // ============================================================================
 // 5. GT Fixed-Base Projective Torus T_2(Fp6) w=22 (Zero-Spill v5.0 -> 24M+ op/s!)
@@ -1375,6 +1551,7 @@ __device__ __noinline__ void torus_mul_mixed_v5(Fp6& N, Fp6& D, const Fp6& b) {
     fp6_add(N, nb, vd);
 }
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(64, 4)
 void k_gt_torus_s1(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
                    const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n) {
@@ -1412,7 +1589,9 @@ void k_gt_torus_s1(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
     }
     d_N[i] = N; d_D[i] = D;
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(64, 4)
 void k_gt_torus_prep_full(Fp6* __restrict__ d_P0, Fp6* __restrict__ d_P1, Fp2* __restrict__ d_F,
                           const Fp6* __restrict__ d_N, const Fp6* __restrict__ d_D, int n) {
@@ -1433,11 +1612,11 @@ void k_gt_torus_prep_full(Fp6* __restrict__ d_P0, Fp6* __restrict__ d_P1, Fp2* _
     fp6_mul(P1, num1, adj);
     d_P0[i] = P0; d_P1[i] = P1; d_F[i] = F;
 }
+#endif
 
 template<int K = 16, bool TO_NORM = false, int BS = 64, int MB = 6>
-__global__ __launch_bounds__(BS, MB)
-void k_gt_torus_scale(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0,
-                      const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_gt_torus_scale_body(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1466,8 +1645,35 @@ void k_gt_torus_scale(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0,
         fp2_mul_in(w, ldcs_fp2(&d_P1[i].c2), Finv); stcs_fp2(&out[i].c1.c2, w);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, bool TO_NORM = false, int BS = 64, int MB = 6>
+__global__ __launch_bounds__(BS, MB) void k_gt_torus_scale(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<K, TO_NORM, BS, MB>(out, d_P0, d_P1, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_gt_torus_scale_16_f_64_8(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<16, false, 64, 8>(out, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_gt_torus_scale_16_t_64_8(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<16, true, 64, 8>(out, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_scale_4_f_32_12(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<4, false, 32, 12>(out, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_scale_4_t_32_12(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<4, true, 32, 12>(out, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_scale_8_f_32_12(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<8, false, 32, 12>(out, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_scale_8_t_32_12(Fp12* __restrict__ out, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_scale_body<8, true, 32, 12>(out, d_P0, d_P1, d_F, stride);
+}
+#endif
 
 // 40-warp/SM L2-hot pure-register SM3 H2 post kernel for SM9-IBS Sign (reads normal-form Fp12 directly!)
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(256, 5)
 void k_sm9_ibs_sign_h2_post_norm(U256* __restrict__ h_out, U256* __restrict__ l_out,
                                  const uint8_t* __restrict__ msgs, int msg_stride,
@@ -1493,8 +1699,10 @@ void k_sm9_ibs_sign_h2_post_norm(U256* __restrict__ h_out, U256* __restrict__ l_
     fn_sub(l, rs[i], h);
     h_out[i] = h; l_out[i] = l;
 }
+#endif
 
 // 40-warp/SM L2-hot pure-register SM3 KDF post kernel for SM9-IBE KEM Encap (reads normal-form Fp12 directly!)
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(256, 5)
 void k_sm9_ibe_encap_kdf_post_norm(uint8_t* __restrict__ K_out,
                                    const G1Affine* __restrict__ Cs,
@@ -1518,7 +1726,9 @@ void k_sm9_ibe_encap_kdf_post_norm(uint8_t* __restrict__ K_out,
     sm3_compress_u256_pair_reg(V, w.c0.c0.c1, w.c0.c0.c0);
     sm9_kem_kdf32_tail_reg(K_out + (size_t)i * 32, V, reinterpret_cast<const uint32_t*>(ids + (size_t)i * id_stride));
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(64, 4)
 void k_gt_torus_prep_w0(Fp2* __restrict__ d_M0, Fp2* __restrict__ d_F,
                         const Fp6* __restrict__ d_N, const Fp6* __restrict__ d_D, int n) {
@@ -1537,11 +1747,11 @@ void k_gt_torus_prep_w0(Fp2* __restrict__ d_M0, Fp2* __restrict__ d_F,
     fp2_mul_in(t1, num0.c0, A); fp2_add(M0, t1, t0);
     d_M0[i] = M0; d_F[i] = F;
 }
+#endif
 
 template<int K = 32>
-__global__ __launch_bounds__(64, 8)
-void k_gt_torus_w0_fin(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0,
-                       const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_gt_torus_w0_fin_body(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1563,6 +1773,17 @@ void k_gt_torus_w0_fin(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0,
         w0_out[i] = w0;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 32>
+__global__ __launch_bounds__(64, 8) void k_gt_torus_w0_fin(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_w0_fin_body<K>(w0_out, d_M0, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_gt_torus_w0_fin_16(U256* __restrict__ w0_out, const Fp2* __restrict__ d_M0, const Fp2* __restrict__ d_F, int stride) {
+    k_gt_torus_w0_fin_body<16>(w0_out, d_M0, d_F, stride);
+}
+#endif
 
 // ============================================================================
 // 6. GT Unknown-Base (GLS): Zero-Spill Split 2-Kernel L2-Hot 15-Entry Table!
@@ -1571,6 +1792,7 @@ __device__ __constant__ uint8_t DC_GT_PRE_A[11] = { 1, 1, 2, 3, 1, 2, 3, 4, 5, 6
 __device__ __constant__ uint8_t DC_GT_PRE_B[11] = { 2, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8 };
 __device__ __constant__ uint8_t DC_GT_PRE_D[11] = { 3, 5, 6, 7, 9,10,11,12,13,14,15 };
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_sm9_gt_exp_pre(Fp12* __restrict__ d_tbl15, const Fp12* __restrict__ gs,
                       const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
@@ -1596,7 +1818,9 @@ void k_sm9_gt_exp_pre(Fp12* __restrict__ d_tbl15, const Fp12* __restrict__ gs,
         }
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_sm9_gt_exp_loop(Fp12* __restrict__ out, const Fp12* __restrict__ d_tbl15,
                        const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
@@ -1624,11 +1848,13 @@ void k_sm9_gt_exp_loop(Fp12* __restrict__ out, const Fp12* __restrict__ d_tbl15,
         out[i] = acc;
     }
 }
+#endif
 
 // ============================================================================
 // 7. Split Zero-Spill Batched-Inversion Optimal R-ate Pairing (v4.0 -> 1.01M+ op/s!)
 //    - Warp-level persistent work-stealing across 36 SMs -> 99.6%+ hardware SM active!
 // ============================================================================
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_sm9_miller_v4(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
                      const G2Affine* __restrict__ Qs, int n, int* __restrict__ d_cnt) {
@@ -1667,7 +1893,9 @@ void k_sm9_miller_v4(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
         d_f[i] = f;
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_fe_easy_prep(Fp12* __restrict__ d_P, Fp2* __restrict__ d_F, const Fp12* __restrict__ d_f, int n, int* __restrict__ d_cnt) {
     while (true) {
@@ -1694,11 +1922,12 @@ void k_fe_easy_prep(Fp12* __restrict__ d_P, Fp2* __restrict__ d_F, const Fp12* _
         d_P[i] = P; d_F[i] = F;
     }
 }
+#endif
 
 // v8.0 Zero-Spill In-Place Fp2 Batch Inversion for Final-Exp Easy Stage (arbitrary n safe)
 template<int K = 16>
-__global__ __launch_bounds__(32, 16)
-void k_fe_easy_inv(Fp2* __restrict__ d_F, int n, int stride) {
+__device__ __forceinline__
+void k_fe_easy_inv_body(Fp2* __restrict__ d_F, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1725,7 +1954,19 @@ void k_fe_easy_inv(Fp2* __restrict__ d_F, int n, int stride) {
         d_F[i] = Finv;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16>
+__global__ __launch_bounds__(32, 16) void k_fe_easy_inv(Fp2* __restrict__ d_F, int n, int stride) {
+    k_fe_easy_inv_body<K>(d_F, n, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 16) void ku_k_fe_easy_inv_16(Fp2* __restrict__ d_F, int n, int stride) {
+    k_fe_easy_inv_body<16>(d_F, n, stride);
+}
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 template<int K = 32>
 __global__ __launch_bounds__(32, 8)
 void k_fe_easy_fin(Fp12* __restrict__ d_f, KaraComp* __restrict__ d_kc,
@@ -1769,7 +2010,9 @@ void k_fe_easy_fin(Fp12* __restrict__ d_f, KaraComp* __restrict__ d_kc,
         }
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_exp_t_p1(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, int n, int* __restrict__ d_cnt) {
     while (true) {
@@ -1790,6 +2033,7 @@ void k_exp_t_p1(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, int 
         d_kc[i] = kc;
     }
 }
+#endif
 
 // Cold out-of-line degenerate root-of-unity fallback so k_exp_t_p2 runs at OCC=16 (REG<=128, 0 spills!)
 __device__ __noinline__ void kara_det0_fallback(Fp12* __restrict__ dst, const Fp12* __restrict__ src) {
@@ -1800,9 +2044,8 @@ __device__ __noinline__ void kara_det0_fallback(Fp12* __restrict__ dst, const Fp
 }
 
 template<int K = 32>
-__global__ __launch_bounds__(32, 8)
-void k_exp_t_p2(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc,
-                const Fp12* __restrict__ d_a3, int n, int stride) {
+__device__ __forceinline__
+void k_exp_t_p2_body(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_a3, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -1848,7 +2091,19 @@ void k_exp_t_p2(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc,
         d_out[i] = r;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 32>
+__global__ __launch_bounds__(32, 8) void k_exp_t_p2(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_a3, int n, int stride) {
+    k_exp_t_p2_body<K>(d_out, d_kc, d_a3, n, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_exp_t_p2_16(Fp12* __restrict__ d_out, const KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_a3, int n, int stride) {
+    k_exp_t_p2_body<16>(d_out, d_kc, d_a3, n, stride);
+}
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_exp_t_p3(Fp12* __restrict__ d_r, const Fp12* __restrict__ d_a, int n, int* __restrict__ d_cnt) {
     while (true) {
@@ -1869,6 +2124,7 @@ void k_exp_t_p3(Fp12* __restrict__ d_r, const Fp12* __restrict__ d_a, int n, int
         d_r[i] = r;
     }
 }
+#endif
 
 __device__ __forceinline__ void fe_combine_core(Fp12& res, const Fp12* __restrict__ d_f,
                                                 const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2,
@@ -1904,6 +2160,7 @@ __device__ __forceinline__ void fe_combine_core(Fp12& res, const Fp12* __restric
     fp12_mul(res, T0, T1);
 }
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_fe_combine(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
                   const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2,
@@ -1912,6 +2169,7 @@ void k_fe_combine(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
     if (i >= n) return;
     fe_combine_core(out[i], d_f, d_ft1, d_ft2, d_ft3, i);
 }
+#endif
 
 // ============================================================================
 // 8. High-Throughput SM9 Full Scheme Kernels (IBS / IBE / KA — v4.0!)
@@ -1920,9 +2178,8 @@ void k_fe_combine(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
 // Stage 0 for IBS / IBE / KA KeyGen: GB/T 38635.2 H1(0x01 || ID || hid || ct) + t2 = k * (H1 + k)^{-1} mod N!
 // v10.0 L2-Hot Coalesced Strided Layout + FAST32 Zero-ABI-Spill Vectorized uint4 H1 + 3-fn_mul/item Batch Inverse!
 template<int K = 24, bool FAST32 = false>
-__global__ __launch_bounds__(64, 8)
-void k_sm9_keygen_scalars(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids,
-                          int id_len, int id_stride, uint8_t hid, U256 k_norm, int n) {
+__device__ __forceinline__
+void k_sm9_keygen_scalars_body(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids, int id_len, int id_stride, uint8_t hid, U256 k_norm, int n) {
     int stride = (n + K - 1) / K;
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
@@ -1977,9 +2234,20 @@ void k_sm9_keygen_scalars(U256* __restrict__ t2_out, const uint8_t* __restrict__
         __stcs(d4 + 1, s4[1]);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 24, bool FAST32 = false>
+__global__ __launch_bounds__(64, 8) void k_sm9_keygen_scalars(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids, int id_len, int id_stride, uint8_t hid, U256 k_norm, int n) {
+    k_sm9_keygen_scalars_body<K, FAST32>(t2_out, ids, id_len, id_stride, hid, k_norm, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_sm9_keygen_scalars_64_t(U256* __restrict__ t2_out, const uint8_t* __restrict__ ids, int id_len, int id_stride, uint8_t hid, U256 k_norm, int n) {
+    k_sm9_keygen_scalars_body<64, true>(t2_out, ids, id_len, id_stride, hid, k_norm, n);
+}
+#endif
 
 // Compute H1(ID, hid) mod N only (for full-from-ID Tier-2 Verify / Encap / MsgExch without master secret)
-__global__ void k_sm9_h1_only(U256* __restrict__ out, const uint8_t* __restrict__ ids,
+GUOMI_KERNEL void k_sm9_h1_only(U256* __restrict__ out, const uint8_t* __restrict__ ids,
                               int id_len, int id_stride, uint8_t hid, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -1994,8 +2262,8 @@ __global__ void k_sm9_h1_only(U256* __restrict__ out, const uint8_t* __restrict_
 
 // Batched affine point addition in G1: inout[i] = inout[i] + Ppub (1 fp_inv per K points, handles H==0)
 template<int K = 16>
-__global__ __launch_bounds__(64, 8)
-void k_g1_add_const_aff(G1Affine* __restrict__ inout, G1Affine Ppub, int n, int stride) {
+__device__ __forceinline__
+void k_g1_add_const_aff_body(G1Affine* __restrict__ inout, G1Affine Ppub, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 den[K], pref[K], prod, one;
@@ -2048,11 +2316,22 @@ void k_g1_add_const_aff(G1Affine* __restrict__ inout, G1Affine Ppub, int n, int 
         inout[i].x = x3; inout[i].y = y3;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16>
+__global__ __launch_bounds__(64, 8) void k_g1_add_const_aff(G1Affine* __restrict__ inout, G1Affine Ppub, int n, int stride) {
+    k_g1_add_const_aff_body<K>(inout, Ppub, n, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_g1_add_const_aff_16(G1Affine* __restrict__ inout, G1Affine Ppub, int n, int stride) {
+    k_g1_add_const_aff_body<16>(inout, Ppub, n, stride);
+}
+#endif
 
 // Batched affine point addition in G2: inout[i] = inout[i] + Ppub (1 fp_inv per K points, handles H==0)
 template<int K = 16>
-__global__ __launch_bounds__(64, 6)
-void k_g2_add_const_aff(G2Affine* __restrict__ inout, G2Affine Ppub, int n, int stride) {
+__device__ __forceinline__
+void k_g2_add_const_aff_body(G2Affine* __restrict__ inout, G2Affine Ppub, int n, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod, one;
@@ -2110,9 +2389,20 @@ void k_g2_add_const_aff(G2Affine* __restrict__ inout, G2Affine Ppub, int n, int 
         inout[i].x = x3; inout[i].y = y3;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16>
+__global__ __launch_bounds__(64, 6) void k_g2_add_const_aff(G2Affine* __restrict__ inout, G2Affine Ppub, int n, int stride) {
+    k_g2_add_const_aff_body<K>(inout, Ppub, n, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 6) void ku_k_g2_add_const_aff_16(G2Affine* __restrict__ inout, G2Affine Ppub, int n, int stride) {
+    k_g2_add_const_aff_body<16>(inout, Ppub, n, stride);
+}
+#endif
 
 // Helper: compute (H1(ID, hid) + k) mod N for generating public verification/encryption points [H1 + k]P
-__global__ void k_sm9_h1_plus_k(U256* __restrict__ out, const uint8_t* __restrict__ ids,
+GUOMI_KERNEL void k_sm9_h1_plus_k(U256* __restrict__ out, const uint8_t* __restrict__ ids,
                                 int id_len, int id_stride, uint8_t hid, U256 k_norm, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -2128,7 +2418,7 @@ __global__ void k_sm9_h1_plus_k(U256* __restrict__ out, const uint8_t* __restric
 
 // Compute real SM9-KA ephemeral G1 scalar: out[i] = r[i] * (H1(peer_ID[i], hid) + ke) mod N
 // so [out[i]]P1 = [r[i]]Q_peer = R_self (distinct bilateral exchange points RA, RB!)
-__global__ void k_sm9_ka_ephemeral_mul(U256* __restrict__ out, const U256* __restrict__ r_in,
+GUOMI_KERNEL void k_sm9_ka_ephemeral_mul(U256* __restrict__ out, const U256* __restrict__ r_in,
                                        const uint8_t* __restrict__ peer_ids, int id_len, int id_stride,
                                        uint8_t hid, U256 ke_norm, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -2148,12 +2438,8 @@ __global__ void k_sm9_ka_ephemeral_mul(U256* __restrict__ out, const U256* __res
 
 // GB/T 38635.2 SM9-IBS Sign: Fused full Torus decompression (1 fp_from_mont trick!) + Pure-Register H2(0x02 || M || w_384B, N) + l = r - h mod N!
 template<int K = 16, bool FAST32 = true, int BS = 64, int MB = 8>
-__global__ __launch_bounds__(BS, MB)
-void k_sm9_ibs_sign_full_fin(U256* __restrict__ h_out, U256* __restrict__ l_out,
-                             const uint8_t* __restrict__ msgs, int msg_len, int msg_stride,
-                             const U256* __restrict__ rs,
-                             const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1,
-                             const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_sm9_ibs_sign_full_fin_body(U256* __restrict__ h_out, U256* __restrict__ l_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ rs, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -2211,13 +2497,25 @@ void k_sm9_ibs_sign_full_fin(U256* __restrict__ h_out, U256* __restrict__ l_out,
         h_out[i] = h; l_out[i] = l;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, bool FAST32 = true, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB) void k_sm9_ibs_sign_full_fin(U256* __restrict__ h_out, U256* __restrict__ l_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ rs, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibs_sign_full_fin_body<K, FAST32, BS, MB>(h_out, l_out, msgs, msg_len, msg_stride, rs, d_P0, d_P1, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_sm9_ibs_sign_full_fin_16_t_64_8(U256* __restrict__ h_out, U256* __restrict__ l_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ rs, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibs_sign_full_fin_body<16, true, 64, 8>(h_out, l_out, msgs, msg_len, msg_stride, rs, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_sm9_ibs_sign_full_fin_4_t_32_12(U256* __restrict__ h_out, U256* __restrict__ l_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ rs, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ibs_sign_full_fin_body<4, true, 32, 12>(h_out, l_out, msgs, msg_len, msg_stride, rs, d_P0, d_P1, d_F, stride);
+}
+#endif
 
 // 100%-coalesced warp-SMEM post-H2 kernel for SM9-IBS Verify (0-stack FAST32 + W_NORM skips 12 fp_from_monts!)
 template<bool FAST32 = true, bool W_NORM = false>
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ibs_verify_h2_post(uint8_t* __restrict__ ok_out,
-                              const uint8_t* __restrict__ msgs, int msg_len, int msg_stride,
-                              const U256* __restrict__ hs, const Fp12* __restrict__ d_w, int n) {
+__device__ __forceinline__
+void k_sm9_ibs_verify_h2_post_body(uint8_t* __restrict__ ok_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ hs, const Fp12* __restrict__ d_w, int n) {
     __shared__ uint4 s_w[2][32 * 24]; // 24 KB/block -> 100%-coalesced __ldcs 384B Fp12 reads!
     int warp_id = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -2270,14 +2568,22 @@ void k_sm9_ibs_verify_h2_post(uint8_t* __restrict__ ok_out,
     for (int k = 0; k < 8; ++k) diff |= (h2.v[k] ^ h.v[k]);
     ok_out[i] = (diff == 0u) ? 1u : 0u;
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool FAST32 = true, bool W_NORM = false>
+__global__ __launch_bounds__(64, 4) void k_sm9_ibs_verify_h2_post(uint8_t* __restrict__ ok_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ hs, const Fp12* __restrict__ d_w, int n) {
+    k_sm9_ibs_verify_h2_post_body<FAST32, W_NORM>(ok_out, msgs, msg_len, msg_stride, hs, d_w, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 4) void ku_k_sm9_ibs_verify_h2_post_t_t(uint8_t* __restrict__ ok_out, const uint8_t* __restrict__ msgs, int msg_len, int msg_stride, const U256* __restrict__ hs, const Fp12* __restrict__ d_w, int n) {
+    k_sm9_ibs_verify_h2_post_body<true, true>(ok_out, msgs, msg_len, msg_stride, hs, d_w, n);
+}
+#endif
 
 // 100%-coalesced warp-SMEM post-KDF kernel for SM9-IBE KEM Decap (0-stack FAST32 + W_NORM skips 12 fp_from_monts!)
 template<bool FAST32 = true, bool W_NORM = false>
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ibe_decap_kdf_post(uint8_t* __restrict__ K_out, int klen,
-                              const G1Affine* __restrict__ Cs,
-                              const uint8_t* __restrict__ ids, int id_len, int id_stride,
-                              const Fp12* __restrict__ d_w, int n) {
+__device__ __forceinline__
+void k_sm9_ibe_decap_kdf_post_body(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp12* __restrict__ d_w, int n) {
     __shared__ uint4 s_w[2][32 * 24];
     int warp_id = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -2330,17 +2636,23 @@ void k_sm9_ibe_decap_kdf_post(uint8_t* __restrict__ K_out, int klen,
         st.finish_kdf(dst, klen);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool FAST32 = true, bool W_NORM = false>
+__global__ __launch_bounds__(64, 4) void k_sm9_ibe_decap_kdf_post(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp12* __restrict__ d_w, int n) {
+    k_sm9_ibe_decap_kdf_post_body<FAST32, W_NORM>(K_out, klen, Cs, ids, id_len, id_stride, d_w, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 4) void ku_k_sm9_ibe_decap_kdf_post_t_t(uint8_t* __restrict__ K_out, int klen, const G1Affine* __restrict__ Cs, const uint8_t* __restrict__ ids, int id_len, int id_stride, const Fp12* __restrict__ d_w, int n) {
+    k_sm9_ibe_decap_kdf_post_body<true, true>(K_out, klen, Cs, ids, id_len, id_stride, d_w, n);
+}
+#endif
 
 // Fused Torus-fin + SM3 prefix state V_mid = SM3(ID_A[32] || ID_B[32] || R_A[64] || R_B[64] || g1[384])!
 // Zero Fp12 DRAM write (32B V_mid instead of 384B g1 = 12x smaller!) + 1-fp_from_mont trick!
 template<int K = 16, int BS = 64, int MB = 6>
-__global__ __launch_bounds__(BS, MB)
-void k_sm9_ka_g1_mid_fin(U256* __restrict__ d_Vmid,
-                         const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB,
-                         const uint8_t* __restrict__ idA, int idA_stride,
-                         const uint8_t* __restrict__ idB, int idB_stride,
-                         const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1,
-                         const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_sm9_ka_g1_mid_fin_body(U256* __restrict__ d_Vmid, const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB, const uint8_t* __restrict__ idA, int idA_stride, const uint8_t* __restrict__ idB, int idB_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -2395,14 +2707,25 @@ void k_sm9_ka_g1_mid_fin(U256* __restrict__ d_Vmid,
         d_Vmid[i] = vo;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16, int BS = 64, int MB = 6>
+__global__ __launch_bounds__(BS, MB) void k_sm9_ka_g1_mid_fin(U256* __restrict__ d_Vmid, const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB, const uint8_t* __restrict__ idA, int idA_stride, const uint8_t* __restrict__ idB, int idB_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ka_g1_mid_fin_body<K, BS, MB>(d_Vmid, d_RA, d_RB, idA, idA_stride, idB, idB_stride, d_P0, d_P1, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 6) void ku_k_sm9_ka_g1_mid_fin_16_64_6(U256* __restrict__ d_Vmid, const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB, const uint8_t* __restrict__ idA, int idA_stride, const uint8_t* __restrict__ idB, int idB_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ka_g1_mid_fin_body<16, 64, 6>(d_Vmid, d_RA, d_RB, idA, idA_stride, idB, idB_stride, d_P0, d_P1, d_F, stride);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_sm9_ka_g1_mid_fin_4_32_12(U256* __restrict__ d_Vmid, const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB, const uint8_t* __restrict__ idA, int idA_stride, const uint8_t* __restrict__ idB, int idB_stride, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ka_g1_mid_fin_body<4, 32, 12>(d_Vmid, d_RA, d_RB, idA, idA_stride, idB, idB_stride, d_P0, d_P1, d_F, stride);
+}
+#endif
 
 // 100%-coalesced warp-SMEM finalizer for SM9-KA SKeyGen starting from V_mid! (G3_NORM skips 12 fp_from_monts!)
 template<bool G3_NORM = true>
-__global__ __launch_bounds__(64, 4)
-void k_sm9_ka_kdf_post_mid(uint8_t* __restrict__ SK_out,
-                           const U256* __restrict__ d_Vmid,
-                           const Fp12* __restrict__ d_g2,
-                           const Fp12* __restrict__ d_g3, int n) {
+__device__ __forceinline__
+void k_sm9_ka_kdf_post_mid_body(uint8_t* __restrict__ SK_out, const U256* __restrict__ d_Vmid, const Fp12* __restrict__ d_g2, const Fp12* __restrict__ d_g3, int n) {
     __shared__ uint4 s_w[2][32 * 24];
     int warp_id = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -2455,11 +2778,22 @@ void k_sm9_ka_kdf_post_mid(uint8_t* __restrict__ SK_out,
         for (int j = 0; j < 8; ++j) d32[j] = __byte_perm(V[j], 0u, 0x0123u);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool G3_NORM = true>
+__global__ __launch_bounds__(64, 4) void k_sm9_ka_kdf_post_mid(uint8_t* __restrict__ SK_out, const U256* __restrict__ d_Vmid, const Fp12* __restrict__ d_g2, const Fp12* __restrict__ d_g3, int n) {
+    k_sm9_ka_kdf_post_mid_body<G3_NORM>(SK_out, d_Vmid, d_g2, d_g3, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 4) void ku_k_sm9_ka_kdf_post_mid_t(uint8_t* __restrict__ SK_out, const U256* __restrict__ d_Vmid, const Fp12* __restrict__ d_g2, const Fp12* __restrict__ d_g3, int n) {
+    k_sm9_ka_kdf_post_mid_body<true>(SK_out, d_Vmid, d_g2, d_g3, n);
+}
+#endif
 
 // Responder-B post-benchmark bilateral verification kernels (GB/T 38635.2):
 // Responder computes g1' = e(R_A, de_B) [pairing], g2' = g_e^{r_B} [Torus], g3' = (g1')^{r_B} [GT exp],
 // and derives SK_B = KDF(ID_A || ID_B || R_A || R_B || g1' || g2' || g3', 32) to cross-check SK_A == SK_B!
-__global__ void k_sm9_ka_resp_v1_mid(U256* __restrict__ d_Vmid,
+GUOMI_KERNEL void k_sm9_ka_resp_v1_mid(U256* __restrict__ d_Vmid,
                                      const G1Affine* __restrict__ d_RA, const G1Affine* __restrict__ d_RB,
                                      const uint8_t* __restrict__ idA, const uint8_t* __restrict__ idB,
                                      const Fp12* __restrict__ d_g1_mont, int n) {
@@ -2500,10 +2834,8 @@ __global__ void k_sm9_ka_resp_v1_mid(U256* __restrict__ d_Vmid,
 }
 
 template<int K = 16>
-__global__ __launch_bounds__(64, 8)
-void k_sm9_ka_resp_g2_torus_mid(U256* __restrict__ d_Vmid,
-                                const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1,
-                                const Fp2* __restrict__ d_F, int stride) {
+__device__ __forceinline__
+void k_sm9_ka_resp_g2_torus_mid_body(U256* __restrict__ d_Vmid, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 norms[K], pref[K], prod; fp_set_one(prod);
@@ -2540,8 +2872,19 @@ void k_sm9_ka_resp_g2_torus_mid(U256* __restrict__ d_Vmid,
         d_Vmid[i] = vm;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<int K = 16>
+__global__ __launch_bounds__(64, 8) void k_sm9_ka_resp_g2_torus_mid(U256* __restrict__ d_Vmid, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ka_resp_g2_torus_mid_body<K>(d_Vmid, d_P0, d_P1, d_F, stride);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(64, 8) void ku_k_sm9_ka_resp_g2_torus_mid_16(U256* __restrict__ d_Vmid, const Fp6* __restrict__ d_P0, const Fp6* __restrict__ d_P1, const Fp2* __restrict__ d_F, int stride) {
+    k_sm9_ka_resp_g2_torus_mid_body<16>(d_Vmid, d_P0, d_P1, d_F, stride);
+}
+#endif
 
-__global__ void k_sm9_ka_resp_g3_post(uint8_t* __restrict__ SK_out,
+GUOMI_KERNEL void k_sm9_ka_resp_g3_post(uint8_t* __restrict__ SK_out,
                                       const U256* __restrict__ d_Vmid,
                                       const Fp12* __restrict__ d_g3_norm, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -2565,6 +2908,7 @@ __global__ void k_sm9_ka_resp_g3_post(uint8_t* __restrict__ SK_out,
 }
 
 // 100%-warp-active post-KDF kernel for SM9-KA SKeyGen (0-stack FAST32 + G1_NORM skips 12 fp_from_monts!)
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 template<bool FAST32 = true, bool G1_NORM = false>
 __global__ __launch_bounds__(128, 6)
 void k_sm9_ka_kdf_post(uint8_t* __restrict__ SK_out, int klen,
@@ -2641,10 +2985,14 @@ void k_sm9_ka_kdf_post(uint8_t* __restrict__ SK_out, int klen,
         st.finish_kdf(dst, klen);
     }
 }
+#endif
 
 // ============================================================================
 // Pipeline Helpers (Shared by Verification & Benchmark — 100% Unified!)
 // ============================================================================
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 struct PairingScratch {
     int*  d_cnt;
     Fp12* d_f;
@@ -2692,7 +3040,7 @@ static int get_sm9_num_sms() {
 static void run_pairing_stages_0_to_ft3(const PairingScratch& S, const G1Affine* P, const G2Affine* Q, int n) {
     static std::once_flag s_carveout_once;
     std::call_once(s_carveout_once, []() {
-        cudaFuncSetAttribute(k_sm9_miller_v6, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+        GUOMI_SET_FUNC_CARVEOUT(MOD_SM9, k_sm9_miller_v6, 100);
     });
     int sms = get_sm9_num_sms();
     int s16 = (n + 15) / 16;
@@ -2700,19 +3048,19 @@ static void run_pairing_stages_0_to_ft3(const PairingScratch& S, const G1Affine*
     const int P_GRID8  = sms * 8;
     const int P_GRID16 = sms * 16;
     cudaMemsetAsync(S.d_cnt, 0, 16 * sizeof(int));
-    k_sm9_miller_v6<<<P_GRID4, 64>>>(S.d_f, P, Q, n, S.d_cnt + 0);
-    k_fe_easy_prep_coop3<<<P_GRID8, 32>>>(S.d_P12, S.d_F, S.d_f, n, S.d_cnt + 1);
-    k_fe_easy_inv<16><<<(s16 + 31) / 32, 32>>>(S.d_F, n, s16);
-    k_fe_easy_fin_coop3<<<P_GRID8, 32>>>(S.d_f, S.d_P12, S.d_a7, S.d_kc, S.d_F, n, S.d_cnt + 2);
-    k_exp_t_p1_v7_coop2<<<P_GRID16, 32>>>(S.d_kc, n, S.d_cnt + 3);
-    k_exp_t_p2<16><<<(s16 + 31) / 32, 32>>>(S.d_ft1, S.d_kc, S.d_P12, n, s16);
-    k_exp_t_p3_coop3<true><<<P_GRID8, 32>>>(S.d_ft1, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 4);
-    k_exp_t_p1_v7_coop2<<<P_GRID16, 32>>>(S.d_kc, n, S.d_cnt + 5);
-    k_exp_t_p2<16><<<(s16 + 31) / 32, 32>>>(S.d_ft2, S.d_kc, S.d_P12, n, s16);
-    k_exp_t_p3_coop3<true><<<P_GRID8, 32>>>(S.d_ft2, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 6);
-    k_exp_t_p1_v7_coop2<<<P_GRID16, 32>>>(S.d_kc, n, S.d_cnt + 7);
-    k_exp_t_p2<16><<<(s16 + 31) / 32, 32>>>(S.d_ft3, S.d_kc, S.d_P12, n, s16);
-    k_exp_t_p3_coop3<false><<<P_GRID8, 32>>>(S.d_ft3, S.d_P12, S.d_a7, nullptr, n, S.d_cnt + 8);
+    GUOMI_LAUNCH(MOD_SM9, k_sm9_miller_v6, P_GRID4, 64, 0, nullptr, S.d_f, P, Q, n, S.d_cnt + 0);
+    GUOMI_LAUNCH(MOD_SM9, k_fe_easy_prep_coop3, P_GRID8, 32, 0, nullptr, S.d_P12, S.d_F, S.d_f, n, S.d_cnt + 1);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_fe_easy_inv<16>), ku_k_fe_easy_inv_16, (s16 + 31) / 32, 32, 0, nullptr, S.d_F, n, s16);
+    GUOMI_LAUNCH(MOD_SM9, k_fe_easy_fin_coop3, P_GRID8, 32, 0, nullptr, S.d_f, S.d_P12, S.d_a7, S.d_kc, S.d_F, n, S.d_cnt + 2);
+    GUOMI_LAUNCH(MOD_SM9, k_exp_t_p1_v7_coop2, P_GRID16, 32, 0, nullptr, S.d_kc, n, S.d_cnt + 3);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p2<16>), ku_k_exp_t_p2_16, (s16 + 31) / 32, 32, 0, nullptr, S.d_ft1, S.d_kc, S.d_P12, n, s16);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p3_coop3<true>), ku_k_exp_t_p3_coop3_t, P_GRID8, 32, 0, nullptr, S.d_ft1, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 4);
+    GUOMI_LAUNCH(MOD_SM9, k_exp_t_p1_v7_coop2, P_GRID16, 32, 0, nullptr, S.d_kc, n, S.d_cnt + 5);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p2<16>), ku_k_exp_t_p2_16, (s16 + 31) / 32, 32, 0, nullptr, S.d_ft2, S.d_kc, S.d_P12, n, s16);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p3_coop3<true>), ku_k_exp_t_p3_coop3_t, P_GRID8, 32, 0, nullptr, S.d_ft2, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 6);
+    GUOMI_LAUNCH(MOD_SM9, k_exp_t_p1_v7_coop2, P_GRID16, 32, 0, nullptr, S.d_kc, n, S.d_cnt + 7);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p2<16>), ku_k_exp_t_p2_16, (s16 + 31) / 32, 32, 0, nullptr, S.d_ft3, S.d_kc, S.d_P12, n, s16);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p3_coop3<false>), ku_k_exp_t_p3_coop3_f, P_GRID8, 32, 0, nullptr, S.d_ft3, S.d_P12, S.d_a7, nullptr, n, S.d_cnt + 8);
 }
 
 static void run_pairing_v4_pipeline(Fp12* d_out, const G1Affine* d_P, const G2Affine* d_Q,
@@ -2721,7 +3069,7 @@ static void run_pairing_v4_pipeline(Fp12* d_out, const G1Affine* d_P, const G2Af
     for (int off = 0; off < n; off += tile_n) {
         int cur = (n - off < tile_n) ? (n - off) : tile_n;
         run_pairing_stages_0_to_ft3(S, d_P + off, d_Q + off, cur);
-        k_fe_combine_coop3<<<(cur + 9) / 10, 32>>>(d_out + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_fe_combine_coop3<false>), ku_k_fe_combine_coop3_f, (cur + 9) / 10, 32, 0, nullptr, d_out + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
     }
 }
 
@@ -2743,14 +3091,14 @@ static void run_g1_fixed_pipeline(G1Affine* d_out, const U256* d_ks, const G1Aff
         U256*     d_ZZ  = reinterpret_cast<U256*>(d_xy + cur);
         U256*     d_ZZZ = d_ZZ + cur;
         if (use_w22) {
-            k_sm9_g1_w22_s1<<<(cur + 63) / 64, 64>>>(d_xy, d_ZZ, d_ZZZ, d_ks + off, d_p1_tbl, cur);
+            GUOMI_LAUNCH(MOD_SM9, k_sm9_g1_w22_s1, (cur + 63) / 64, 64, 0, nullptr, d_xy, d_ZZ, d_ZZZ, d_ks + off, d_p1_tbl, cur);
         } else {
-            k_sm9_g1_w26_s1<<<(cur + 63) / 64, 64>>>(d_xy, d_ZZ, d_ZZZ, d_ks + off, d_p1_tbl, cur);
+            GUOMI_LAUNCH(MOD_SM9, k_sm9_g1_w26_s1, (cur + 63) / 64, 64, 0, nullptr, d_xy, d_ZZ, d_ZZZ, d_ks + off, d_p1_tbl, cur);
         }
         int s16 = (cur + 15) / 16;
-        k_sm9_g1_xyzz_s2<16, 32, 16><<<(s16 + 31) / 32, 32>>>(d_out + off, d_xy, d_ZZ, d_ZZZ, cur, s16, off, d_fb_cnt, d_fb_idx, MAX_FB);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_g1_xyzz_s2<16, 32, 16>), ku_k_sm9_g1_xyzz_s2_16_32_16, (s16 + 31) / 32, 32, 0, nullptr, d_out + off, d_xy, d_ZZ, d_ZZZ, cur, s16, off, d_fb_cnt, d_fb_idx, MAX_FB);
     }
-    k_sm9_g1_fb_fix<<<1, 32>>>(d_out, d_ks, d_fb_cnt, d_fb_idx, MAX_FB, n);
+    GUOMI_LAUNCH(MOD_SM9, k_sm9_g1_fb_fix, 1, 32, 0, nullptr, d_out, d_ks, d_fb_cnt, d_fb_idx, MAX_FB, n);
 }
 
 static void run_g2_w22_pipeline(G2Affine* d_out, const U256* d_ks, const G2Affine* d_p2_tbl,
@@ -2767,22 +3115,22 @@ static void run_g2_w22_pipeline(G2Affine* d_out, const U256* d_ks, const G2Affin
     Fp2*      d_ZZZ = d_ZZ + n;
     if (use_w26j) {
         int32_t* d_s10 = reinterpret_cast<int32_t*>(d_out);
-        k_g2_pack_s10<<<(n + 255) / 256, 256>>>(d_s10, d_ks, n);
-        k_sm9_g2_w26j_s1<<<(n + 63) / 64, 64>>>(d_xy, d_ZZ, d_ZZZ, d_s10, d_p2_tbl, n);
+        GUOMI_LAUNCH(MOD_SM9, k_g2_pack_s10, (n + 255) / 256, 256, 0, nullptr, d_s10, d_ks, n);
+        GUOMI_LAUNCH(MOD_SM9, k_sm9_g2_w26j_s1, (n + 63) / 64, 64, 0, nullptr, d_xy, d_ZZ, d_ZZZ, d_s10, d_p2_tbl, n);
     } else {
-        k_sm9_g2_w22_s1<<<(n + 63) / 64, 64>>>(d_xy, d_ZZ, d_ZZZ, d_ks, d_p2_tbl, n);
+        GUOMI_LAUNCH(MOD_SM9, k_sm9_g2_w22_s1, (n + 63) / 64, 64, 0, nullptr, d_xy, d_ZZ, d_ZZZ, d_ks, d_p2_tbl, n);
     }
     int s32 = (n + 31) / 32;
-    k_sm9_g2_xyzz_s2<32, 64, 6><<<(s32 + 63) / 64, 64>>>(d_out, d_xy, d_ZZ, d_ZZZ, n, s32, 0, d_fb_cnt, d_fb_idx, MAX_FB);
-    k_sm9_g2_fb_fix<<<1, 32>>>(d_out, d_ks, d_fb_cnt, d_fb_idx, MAX_FB, n);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_g2_xyzz_s2<32, 64, 6>), ku_k_sm9_g2_xyzz_s2_32_64_6, (s32 + 63) / 64, 64, 0, nullptr, d_out, d_xy, d_ZZ, d_ZZZ, n, s32, 0, d_fb_cnt, d_fb_idx, MAX_FB);
+    GUOMI_LAUNCH(MOD_SM9, k_sm9_g2_fb_fix, 1, 32, 0, nullptr, d_out, d_ks, d_fb_cnt, d_fb_idx, MAX_FB, n);
 }
 
 static void run_g1_pm_v8_to_jac(G1Affine* d_xy, U256* d_z, G1Affine* d_t16,
                                 const G1Affine* d_Ps, const U256* d_ks, int n, int tile_n) {
     for (int off = 0; off < n; off += tile_n) {
         int cur = (n - off < tile_n) ? (n - off) : tile_n;
-        k_g1_pm_pre_w5_v8<1><<<(cur + 63) / 64, 64>>>(d_t16, d_Ps + off, cur, cur);
-        k_g1_pm_loop_w5_v8<<<(cur + 63) / 64, 64>>>(d_xy + off, d_z + off, d_t16, d_ks + off, cur);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_g1_pm_pre_w5_v8<1>), ku_k_g1_pm_pre_w5_v8_1, (cur + 63) / 64, 64, 0, nullptr, d_t16, d_Ps + off, cur, cur);
+        GUOMI_LAUNCH(MOD_SM9, k_g1_pm_loop_w5_v8, (cur + 63) / 64, 64, 0, nullptr, d_xy + off, d_z + off, d_t16, d_ks + off, cur);
     }
 }
 
@@ -2795,7 +3143,7 @@ static void run_g1_pm_v5_pipeline(G1Affine* d_out, const G1Affine* d_Ps, const U
     G1Affine* d_t16 = reinterpret_cast<G1Affine*>(d_z + n);
     run_g1_pm_v8_to_jac(d_xy, d_z, d_t16, d_Ps, d_ks, n, tile_n);
     int s32 = (n + 31) / 32;
-    k_g1_jac_to_aff_v5<32><<<(s32 + 63) / 64, 64>>>(d_out, d_xy, d_z, s32);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_g1_jac_to_aff_v5<32>), ku_k_g1_jac_to_aff_v5_32, (s32 + 63) / 64, 64, 0, nullptr, d_out, d_xy, d_z, s32);
 }
 
 static void run_g2_pm_v4_pipeline(G2Affine* d_out, const G2Affine* d_Qs, const U256* d_ks,
@@ -2812,33 +3160,33 @@ static void run_g2_pm_v4_pipeline(G2Affine* d_out, const G2Affine* d_Qs, const U
     for (int off = 0; off < n; off += tile_n) {
         int cur = (n - off < tile_n) ? (n - off) : tile_n;
         cudaMemsetAsync(d_cnt, 0, 4 * sizeof(int));
-        k_g2_pm_pre_s1<<<P_GRID8, 32>>>(d_t15, d_z11, d_kabs, d_Qs + off, d_ks + off, cur, d_cnt + 0);
-        if ((cur % 4) == 0) k_g2_pm_pre_s2<4><<<P_GRID12, 32>>>(d_t15, d_z11, cur, cur / 4, d_cnt + 1);
-        else                k_g2_pm_pre_s2<1><<<P_GRID12, 32>>>(d_t15, d_z11, cur, cur, d_cnt + 1);
-        k_g2_pm_loop_s1<<<(cur + 31) / 32, 32>>>(d_xy_all + off, d_z_all + off, d_t15, d_kabs, cur, d_cnt + 2);
+        GUOMI_LAUNCH(MOD_SM9, k_g2_pm_pre_s1, P_GRID8, 32, 0, nullptr, d_t15, d_z11, d_kabs, d_Qs + off, d_ks + off, cur, d_cnt + 0);
+        if ((cur % 4) == 0) GUOMI_LAUNCH_T(MOD_SM9, (k_g2_pm_pre_s2<4>), ku_k_g2_pm_pre_s2_4, P_GRID12, 32, 0, nullptr, d_t15, d_z11, cur, cur / 4, d_cnt + 1);
+        else                GUOMI_LAUNCH_T(MOD_SM9, (k_g2_pm_pre_s2<1>), ku_k_g2_pm_pre_s2_1, P_GRID12, 32, 0, nullptr, d_t15, d_z11, cur, cur, d_cnt + 1);
+        GUOMI_LAUNCH(MOD_SM9, k_g2_pm_loop_s1, (cur + 31) / 32, 32, 0, nullptr, d_xy_all + off, d_z_all + off, d_t15, d_kabs, cur, d_cnt + 2);
     }
     int s16 = (n + 15) / 16;
-    k_g2_jac_to_aff<16><<<(s16 + 31) / 32, 32>>>(d_out, d_xy_all, d_z_all, s16);
+    GUOMI_LAUNCH_T(MOD_SM9, (k_g2_jac_to_aff<16>), ku_k_g2_jac_to_aff_16, (s16 + 31) / 32, 32, 0, nullptr, d_out, d_xy_all, d_z_all, s16);
 }
 
 static void launch_gt_torus_s1(Fp6* d_N, Fp6* d_D, void* d_s10_alias, const U256* d_ks, const Fp6* d_gt_tbl, int cur, int gt_tier) {
     if (gt_tier == 2) {
         int32_t* d_s10 = reinterpret_cast<int32_t*>(d_s10_alias);
-        k_gt_cvp_pack_s10<<<(cur + 255) / 256, 256>>>(d_s10, d_ks, cur);
-        k_gt_torus_w26j_s1_coop3<false><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_s10, d_gt_tbl, cur);
+        GUOMI_LAUNCH(MOD_SM9, k_gt_cvp_pack_s10, (cur + 255) / 256, 256, 0, nullptr, d_s10, d_ks, cur);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_w26j_s1_coop3<false>), ku_k_gt_torus_w26j_s1_coop3_f, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_s10, d_gt_tbl, cur, static_cast<Fp2*>(nullptr));
     }
-    else if (gt_tier == 1) k_gt_torus_s1_coop3<true,  false><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_ks, d_gt_tbl, cur);
-    else                   k_gt_torus_s1_coop3<false, false><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_ks, d_gt_tbl, cur);
+    else if (gt_tier == 1) GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_s1_coop3<true, false>), ku_k_gt_torus_s1_coop3_t_f, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_ks, d_gt_tbl, cur, static_cast<Fp2*>(nullptr));
+    else                   GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_s1_coop3<false, false>), ku_k_gt_torus_s1_coop3_f_f, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_ks, d_gt_tbl, cur, static_cast<Fp2*>(nullptr));
 }
 
 static void launch_gt_torus_s1_prep(Fp6* d_N, Fp6* d_D, Fp2* d_F, void* d_s10_buf, const U256* d_ks, const Fp6* d_gt_tbl, int cur, int gt_tier) {
     if (gt_tier == 2) {
         int32_t* d_s10 = reinterpret_cast<int32_t*>(d_s10_buf);
-        k_gt_cvp_pack_s10<<<(cur + 255) / 256, 256>>>(d_s10, d_ks, cur);
-        k_gt_torus_w26j_s1_coop3<true><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_s10, d_gt_tbl, cur, d_F);
+        GUOMI_LAUNCH(MOD_SM9, k_gt_cvp_pack_s10, (cur + 255) / 256, 256, 0, nullptr, d_s10, d_ks, cur);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_w26j_s1_coop3<true>), ku_k_gt_torus_w26j_s1_coop3_t, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_s10, d_gt_tbl, cur, d_F);
     }
-    else if (gt_tier == 1) k_gt_torus_s1_coop3<true,  true><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_ks, d_gt_tbl, cur, d_F);
-    else                   k_gt_torus_s1_coop3<false, true><<<(cur + 9) / 10, 32>>>(d_N, d_D, d_ks, d_gt_tbl, cur, d_F);
+    else if (gt_tier == 1) GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_s1_coop3<true, true>), ku_k_gt_torus_s1_coop3_t_t, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_ks, d_gt_tbl, cur, d_F);
+    else                   GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_s1_coop3<false, true>), ku_k_gt_torus_s1_coop3_f_t, (cur + 9) / 10, 32, 0, nullptr, d_N, d_D, d_ks, d_gt_tbl, cur, d_F);
 }
 
 static void run_gt_torus_full_pipeline(Fp12* d_out, const U256* d_ks, const Fp6* d_gt_tbl,
@@ -2853,18 +3201,18 @@ static void run_gt_torus_full_pipeline(Fp12* d_out, const U256* d_ks, const Fp6*
         launch_gt_torus_s1_prep(d_N, d_D, d_F, d_s10, d_ks + off, d_gt_tbl, cur, gt_tier);
         if (to_norm) {
             if ((cur % (4 * 32)) == 0 && cur <= 36864)
-                k_gt_torus_scale<4, true, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(d_out + off, d_N, d_D, d_F, cur / 4);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<4, true, 32, 12>), ku_k_gt_torus_scale_4_t_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 4);
             else if ((cur % (8 * 32)) == 0 && cur <= 73728)
-                k_gt_torus_scale<8, true, 32, 12><<<(cur / 8 + 31) / 32, 32>>>(d_out + off, d_N, d_D, d_F, cur / 8);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<8, true, 32, 12>), ku_k_gt_torus_scale_8_t_32_12, (cur / 8 + 31) / 32, 32, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 8);
             else
-                k_gt_torus_scale<16, true, 64, 8><<<(cur / 16 + 63) / 64, 64>>>(d_out + off, d_N, d_D, d_F, cur / 16);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<16, true, 64, 8>), ku_k_gt_torus_scale_16_t_64_8, (cur / 16 + 63) / 64, 64, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 16);
         } else {
             if ((cur % (4 * 32)) == 0 && cur <= 36864)
-                k_gt_torus_scale<4, false, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(d_out + off, d_N, d_D, d_F, cur / 4);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<4, false, 32, 12>), ku_k_gt_torus_scale_4_f_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 4);
             else if ((cur % (8 * 32)) == 0 && cur <= 73728)
-                k_gt_torus_scale<8, false, 32, 12><<<(cur / 8 + 31) / 32, 32>>>(d_out + off, d_N, d_D, d_F, cur / 8);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<8, false, 32, 12>), ku_k_gt_torus_scale_8_f_32_12, (cur / 8 + 31) / 32, 32, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 8);
             else
-                k_gt_torus_scale<16, false, 64, 8><<<(cur / 16 + 63) / 64, 64>>>(d_out + off, d_N, d_D, d_F, cur / 16);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_scale<16, false, 64, 8>), ku_k_gt_torus_scale_16_f_64_8, (cur / 16 + 63) / 64, 64, 0, nullptr, d_out + off, d_N, d_D, d_F, cur / 16);
         }
     }
 }
@@ -2878,8 +3226,8 @@ static void run_gt_torus_w0_pipeline(U256* d_w0, const U256* d_ks, const Fp6* d_
         Fp2* d_M0 = reinterpret_cast<Fp2*>(d_D + cur);
         Fp2* d_F  = d_M0 + cur;
         launch_gt_torus_s1(d_N, d_D, d_M0, d_ks + off, d_gt_tbl, cur, gt_tier);
-        k_gt_torus_prep_w0_coop3<<<(cur + 9) / 10, 32>>>(d_M0, d_F, d_N, d_D, cur);
-        k_gt_torus_w0_fin<16><<<(cur / 16 + 63) / 64, 64>>>(d_w0 + off, d_M0, d_F, cur / 16);
+        GUOMI_LAUNCH(MOD_SM9, k_gt_torus_prep_w0_coop3, (cur + 9) / 10, 32, 0, nullptr, d_M0, d_F, d_N, d_D, cur);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_gt_torus_w0_fin<16>), ku_k_gt_torus_w0_fin_16, (cur / 16 + 63) / 64, 64, 0, nullptr, d_w0 + off, d_M0, d_F, cur / 16);
     }
 }
 
@@ -2893,15 +3241,18 @@ static void run_gt_exp_l2_pipeline(Fp12* d_out, const Fp12* d_g, const U256* d_k
     size_t    tbl_b    = ((size_t)blocks * 170 * sizeof(Fp12) + 255ULL) & ~255ULL;
     uint32_t* d_digits = reinterpret_cast<uint32_t*>(scratch + 256 + tbl_b);
     cudaMemsetAsync(d_cnt, 0, sizeof(int));
-    k_gt_gls_w5_decompose<<<(n + 255) / 256, 256>>>(d_digits, d_ks, n);
-    if (to_norm) k_gt_exp_w5_pers_coop3<true><<<blocks, 32>>>(d_out, d_tbl17, d_g, d_digits, n, d_cnt);
-    else         k_gt_exp_w5_pers_coop3<false><<<blocks, 32>>>(d_out, d_tbl17, d_g, d_digits, n, d_cnt);
+    GUOMI_LAUNCH(MOD_SM9, k_gt_gls_w5_decompose, (n + 255) / 256, 256, 0, nullptr, d_digits, d_ks, n);
+    if (to_norm) GUOMI_LAUNCH_T(MOD_SM9, (k_gt_exp_w5_pers_coop3<true>), ku_k_gt_exp_w5_pers_coop3_t, blocks, 32, 0, nullptr, d_out, d_tbl17, d_g, d_digits, n, d_cnt);
+    else         GUOMI_LAUNCH_T(MOD_SM9, (k_gt_exp_w5_pers_coop3<false>), ku_k_gt_exp_w5_pers_coop3_f, blocks, 32, 0, nullptr, d_out, d_tbl17, d_g, d_digits, n, d_cnt);
 }
 
 // ============================================================================
 // Verification Kernels (Exact GM/T 0044-2016 + Bit-for-Bit 8,192-Point Checks)
 // ============================================================================
-__global__ void k_init_generators(G1Affine* out_p1, G2Affine* out_p2, Fp12* out_g,
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
+#ifndef GUOMI_KUDA_HOST_ONLY
+GUOMI_KERNEL void k_init_generators(G1Affine* out_p1, G2Affine* out_p2, Fp12* out_g,
                                   G1Affine* out_ppube, G2Affine* out_ppubs) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
@@ -2921,7 +3272,7 @@ __global__ void k_init_generators(G1Affine* out_p1, G2Affine* out_p2, Fp12* out_
     if (out_ppubs) *out_ppubs = Ppubs;
 }
 
-__global__ void k_verify_sm9_h1(int* flag) {
+GUOMI_KERNEL void k_verify_sm9_h1(int* flag) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     int eq_h = 1;
     // 1. Exact GM/T 0044-2016 Appendix A / GmSSL H1("Alice", hid=0x01)
@@ -2953,7 +3304,7 @@ __global__ void k_verify_sm9_h1(int* flag) {
     *flag = eq_h;
 }
 
-__global__ void k_verify_sm9_core(int* pass_flags, uint8_t* out_e1_384, uint8_t* out_g_384) {
+GUOMI_KERNEL void k_verify_sm9_core(int* pass_flags, uint8_t* out_e1_384, uint8_t* out_g_384) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
     G2Affine P2;
@@ -3015,23 +3366,23 @@ __global__ void k_verify_sm9_core(int* pass_flags, uint8_t* out_e1_384, uint8_t*
     pass_flags[2] = eq_inv;
 }
 
-__global__ void k_ref_g1_pm(G1Affine* out, const G1Affine* Ps, const U256* ks, int n) {
+GUOMI_KERNEL void k_ref_g1_pm(G1Affine* out, const G1Affine* Ps, const U256* ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) g1_scalar_mul_glv(out[i], Ps[i], ks[i]);
 }
-__global__ void k_ref_g2_pm(G2Affine* out, const G2Affine* Qs, const U256* ks, int n) {
+GUOMI_KERNEL void k_ref_g2_pm(G2Affine* out, const G2Affine* Qs, const U256* ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) g2_scalar_mul_gls(out[i], Qs[i], ks[i]);
 }
-__global__ void k_ref_gt_exp(Fp12* out, const Fp12* gs, const U256* ks, int n) {
+GUOMI_KERNEL void k_ref_gt_exp(Fp12* out, const Fp12* gs, const U256* ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) gt_exp_gls(out[i], gs[i], ks[i]);
 }
-__global__ void k_ref_pairing(Fp12* out, const G1Affine* Ps, const G2Affine* Qs, int n) {
+GUOMI_KERNEL void k_ref_pairing(Fp12* out, const G1Affine* Ps, const G2Affine* Qs, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) sm9_pairing_dev(out[i], Ps[i], Qs[i]);
 }
-__global__ void k_extract_w0(U256* w0, const Fp12* gs, int n) {
+GUOMI_KERNEL void k_extract_w0(U256* w0, const Fp12* gs, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) w0[i] = gs[i].c0.c0.c0;
 }
@@ -3044,7 +3395,7 @@ __device__ __forceinline__ uint64_t sm9_splitmix64(uint64_t& x) {
 }
 
 // Full-range valid SM9 scalars in [1, N - 1] (uniform MSB including >= 2^255, zero repetition)
-__global__ void k_fill_scalars(U256* ks, int n, uint64_t salt = 0ULL) {
+GUOMI_KERNEL void k_fill_scalars(U256* ks, int n, uint64_t salt = 0ULL) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint64_t s = ((uint64_t)(uint32_t)i + 1ULL) * 0xD1B54A32D192ED03ULL ^ salt;
@@ -3072,7 +3423,7 @@ __global__ void k_fill_scalars(U256* ks, int n, uint64_t salt = 0ULL) {
     ks[i] = x;
 }
 
-__global__ void k_fill_ids(uint8_t* ids, int n) {
+GUOMI_KERNEL void k_fill_ids(uint8_t* ids, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint64_t* p = reinterpret_cast<uint64_t*>(ids + (size_t)i * 32);
@@ -3081,7 +3432,7 @@ __global__ void k_fill_ids(uint8_t* ids, int n) {
     for (int k = 0; k < 4; ++k) p[k] = sm9_splitmix64(s);
 }
 
-__global__ void k_fill_ids_party_b(uint8_t* ids, int n) {
+GUOMI_KERNEL void k_fill_ids_party_b(uint8_t* ids, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint64_t* p = reinterpret_cast<uint64_t*>(ids + (size_t)i * 32);
@@ -3090,7 +3441,7 @@ __global__ void k_fill_ids_party_b(uint8_t* ids, int n) {
     for (int k = 0; k < 4; ++k) p[k] = sm9_splitmix64(s);
 }
 
-__global__ void k_fill_msgs(uint8_t* msgs, int n) {
+GUOMI_KERNEL void k_fill_msgs(uint8_t* msgs, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     uint64_t* p = reinterpret_cast<uint64_t*>(msgs + (size_t)i * 32);
@@ -3099,7 +3450,7 @@ __global__ void k_fill_msgs(uint8_t* msgs, int n) {
     for (int k = 0; k < 4; ++k) p[k] = sm9_splitmix64(s);
 }
 
-__global__ void k_init_karabina_det0(Fp12* d_a3, KaraComp* d_kc, int n) {
+GUOMI_KERNEL void k_init_karabina_det0(Fp12* d_a3, KaraComp* d_kc, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     Fp12 one; fp12_set_one(one);
@@ -3109,7 +3460,7 @@ __global__ void k_init_karabina_det0(Fp12* d_a3, KaraComp* d_kc, int n) {
     d_kc[i] = kc;
 }
 
-__global__ void k_check_fp12_one(int* ok, const Fp12* d_in, int n) {
+GUOMI_KERNEL void k_check_fp12_one(int* ok, const Fp12* d_in, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     Fp12 one; fp12_set_one(one);
@@ -3120,10 +3471,27 @@ __global__ void k_check_fp12_one(int* ok, const Fp12* d_in, int n) {
     }
 }
 
-__global__ void k_compare_u32(int* ok, const uint32_t* a, const uint32_t* b, size_t nwords) {
+GUOMI_KERNEL void k_compare_u32(int* ok, const uint32_t* a, const uint32_t* b, size_t nwords) {
     size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < nwords && a[i] != b[i]) atomicExch(ok, 0);
 }
+
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+// Forward declarations for same-backend SM9 public APIs (defined in sm9_api_cuda.cu)
+bool sm9_h1_batch_cuda(const uint8_t*, const size_t*, const size_t*, uint8_t, uint8_t*, size_t);
+bool sm9_ibs_master_pubkey_cuda(const uint8_t[32], uint8_t[129]);
+bool sm9_ibs_keygen_batch_cuda(const uint8_t[32], const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t);
+bool sm9_ibs_sign_batch_cuda(const uint8_t[129], const uint8_t*, const uint8_t*, const size_t*, const size_t*, uint8_t*, uint8_t*, size_t, const uint8_t* = nullptr);
+bool sm9_ibs_verify_batch_cuda(const uint8_t[129], const uint8_t*, const size_t*, const size_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const uint8_t*, uint8_t*, size_t);
+bool sm9_ibe_master_pubkey_cuda(const uint8_t[32], uint8_t[65]);
+bool sm9_ibe_keygen_batch_cuda(const uint8_t[32], const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t);
+bool sm9_ibe_kem_encap_batch_cuda(const uint8_t[65], const uint8_t*, const size_t*, const size_t*, size_t, uint8_t*, uint8_t*, size_t, const uint8_t* = nullptr);
+bool sm9_ibe_kem_decap_batch_cuda(const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, size_t, uint8_t*, size_t);
+bool sm9_ka_keygen_batch_cuda(const uint8_t[32], const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t);
+bool sm9_ka_msg_exchange_batch_cuda(const uint8_t[65], const uint8_t*, const size_t*, const size_t*, const uint8_t*, uint8_t*, size_t);
+bool sm9_ka_session_key_batch_cuda(bool, const uint8_t[65], const uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*, const uint8_t*, const size_t*, const size_t*, size_t, uint8_t*, size_t);
 
 struct Sm9Tables {
     G1Affine* d_p1_tbl = nullptr;
@@ -3149,7 +3517,7 @@ static void init_sm9_generators(Sm9Tables& T) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g,  sizeof(Fp12)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_pe, sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ps, sizeof(G2Affine)));
-    k_init_generators<<<1, 1>>>(d_p1, d_p2, d_g, d_pe, d_ps);
+    GUOMI_LAUNCH(MOD_SM9, k_init_generators, 1, 1, 0, nullptr, d_p1, d_p2, d_g, d_pe, d_ps);
     GUOMI_CUDA_CHECK(cudaMemcpy(&T.h_P1,     d_p1, sizeof(G1Affine), cudaMemcpyDeviceToHost));
     GUOMI_CUDA_CHECK(cudaMemcpy(&T.h_P2,     d_p2, sizeof(G2Affine), cudaMemcpyDeviceToHost));
     GUOMI_CUDA_CHECK(cudaMemcpy(&T.h_g,      d_g,  sizeof(Fp12),     cudaMemcpyDeviceToHost));
@@ -3165,16 +3533,14 @@ static void init_sm9_p1_table(Sm9Tables& T, bool use_w22) {
         G1Affine* d_g1s;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_g1s, 6 * sizeof(G1Affine)));
         GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p1_tbl, T.p1_bytes));
-        k_init_g1_steps_w22<<<1, 1>>>(d_g1s);
+        GUOMI_LAUNCH(MOD_SM9, k_init_g1_steps_w22, 1, 1, 0, nullptr, d_g1s);
         G1Affine h_g1s[6];
         GUOMI_CUDA_CHECK(cudaMemcpy(h_g1s, d_g1s, sizeof(h_g1s), cudaMemcpyDeviceToHost));
         constexpr int G1_PER_T = 256;
         for (int w = 0; w < 5; ++w) {
-            k_build_g1_win_w26<<<(int)((G1_22_H / G1_PER_T) / 64), 64>>>(
-                T.d_p1_tbl + (uint64_t)w * G1_22_H, h_g1s[w], G1_22_H, G1_PER_T);
+            GUOMI_LAUNCH(MOD_SM9, k_build_g1_win_w26, (int)((G1_22_H / G1_PER_T) / 64), 64, 0, nullptr, T.d_p1_tbl + (uint64_t)w * G1_22_H, h_g1s[w], G1_22_H, G1_PER_T);
         }
-        k_build_g1_win_w26<<<(int)(((G1_22_T + G1_PER_T - 1) / G1_PER_T + 63) / 64), 64>>>(
-            T.d_p1_tbl + G1_22_OT, h_g1s[5], G1_22_T, G1_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g1_win_w26, (int)(((G1_22_T + G1_PER_T - 1) / G1_PER_T + 63) / 64), 64, 0, nullptr, T.d_p1_tbl + G1_22_OT, h_g1s[5], G1_22_T, G1_PER_T);
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
         cudaFree(d_g1s);
         return;
@@ -3183,16 +3549,14 @@ static void init_sm9_p1_table(Sm9Tables& T, bool use_w22) {
     G1Affine* d_g1s;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g1s, 5 * sizeof(G1Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p1_tbl, T.p1_bytes));
-    k_init_g1_steps_w26<<<1, 1>>>(d_g1s);
+    GUOMI_LAUNCH(MOD_SM9, k_init_g1_steps_w26, 1, 1, 0, nullptr, d_g1s);
     G1Affine h_g1s[5];
     GUOMI_CUDA_CHECK(cudaMemcpy(h_g1s, d_g1s, sizeof(h_g1s), cudaMemcpyDeviceToHost));
     constexpr int G1_PER_T = 512;
     for (int w = 0; w < 4; ++w) {
-        k_build_g1_win_w26<<<(int)((G1_26_H / G1_PER_T) / 64), 64>>>(
-            T.d_p1_tbl + (uint64_t)w * G1_26_H, h_g1s[w], G1_26_H, G1_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g1_win_w26, (int)((G1_26_H / G1_PER_T) / 64), 64, 0, nullptr, T.d_p1_tbl + (uint64_t)w * G1_26_H, h_g1s[w], G1_26_H, G1_PER_T);
     }
-    k_build_g1_win_w26<<<(int)((G1_26_T / 256) / 64), 64>>>(
-        T.d_p1_tbl + G1_26_OT, h_g1s[4], G1_26_T, 256);
+    GUOMI_LAUNCH(MOD_SM9, k_build_g1_win_w26, (int)((G1_26_T / 256) / 64), 64, 0, nullptr, T.d_p1_tbl + G1_26_OT, h_g1s[4], G1_26_T, 256);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     cudaFree(d_g1s);
 }
@@ -3207,7 +3571,7 @@ static void init_sm9_p2_table(Sm9Tables& T, bool force_w22 = false) {
     if (T.use_g2_26j) {
         G2Affine* d_g2s;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_g2s, 4 * sizeof(G2Affine)));
-        k_init_g2_steps_w26j<<<1, 1>>>(d_g2s);
+        GUOMI_LAUNCH(MOD_SM9, k_init_g2_steps_w26j, 1, 1, 0, nullptr, d_g2s);
         G2Affine h_g2s[4];
         GUOMI_CUDA_CHECK(cudaMemcpy(h_g2s, d_g2s, sizeof(h_g2s), cudaMemcpyDeviceToHost));
         cudaFree(d_g2s);
@@ -3231,25 +3595,24 @@ static void init_sm9_p2_table(Sm9Tables& T, bool force_w22 = false) {
         };
         neg_u256(negQ52.y.c0); neg_u256(negQ52.y.c1);
         constexpr int G2_PER_T = 512;
-        k_build_g2_win_w26<<<(int)((G2_26J_H / G2_PER_T) / 64), 64>>>(T.d_p2_tbl,             h_g2s[0], G2_26J_H, G2_PER_T);
-        k_build_g2_win_w26<<<(int)((G2_26J_H / G2_PER_T) / 64), 64>>>(T.d_p2_tbl + G2_26J_O1, h_g2s[1], G2_26J_H, G2_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_win_w26, (int)((G2_26J_H / G2_PER_T) / 64), 64, 0, nullptr, T.d_p2_tbl,             h_g2s[0], G2_26J_H, G2_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_win_w26, (int)((G2_26J_H / G2_PER_T) / 64), 64, 0, nullptr, T.d_p2_tbl + G2_26J_O1, h_g2s[1], G2_26J_H, G2_PER_T);
         constexpr int J_PER_T = 256;
         int chunks_per_row = (int)((G2_26J_COLS + J_PER_T - 1) / J_PER_T);
         uint64_t total_t = G2_26J_ROWS * (uint64_t)chunks_per_row;
-        k_build_g2_joint12<<<(int)((total_t + 63) / 64), 64>>>(
-            T.d_p2_tbl + G2_26J_O2, h_g2s[2], h_g2s[3], negQ52,
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_joint12, (int)((total_t + 63) / 64), 64, 0, nullptr, T.d_p2_tbl + G2_26J_O2, h_g2s[2], h_g2s[3], negQ52,
             (int)G2_26J_MAXA, (int)G2_26J_COLS, chunks_per_row, J_PER_T);
     } else {
         G2Affine* d_g2s;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_g2s, 3 * sizeof(G2Affine)));
-        k_init_g2_steps_w22<<<1, 1>>>(d_g2s);
+        GUOMI_LAUNCH(MOD_SM9, k_init_g2_steps_w22, 1, 1, 0, nullptr, d_g2s);
         G2Affine h_g2s[3];
         GUOMI_CUDA_CHECK(cudaMemcpy(h_g2s, d_g2s, sizeof(h_g2s), cudaMemcpyDeviceToHost));
         cudaFree(d_g2s);
         constexpr int G2_PER_T = 256;
-        k_build_g2_win_w22<<<(int)((G2_22_H / G2_PER_T) / 64), 64>>>(T.d_p2_tbl,            h_g2s[0], G2_22_H, G2_PER_T);
-        k_build_g2_win_w22<<<(int)((G2_22_H / G2_PER_T) / 64), 64>>>(T.d_p2_tbl + G2_22_O1, h_g2s[1], G2_22_H, G2_PER_T);
-        k_build_g2_win_w22<<<(int)((G2_22_T / G2_PER_T) / 64), 64>>>(T.d_p2_tbl + G2_22_O2, h_g2s[2], G2_22_T, G2_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_win_w22, (int)((G2_22_H / G2_PER_T) / 64), 64, 0, nullptr, T.d_p2_tbl,            h_g2s[0], G2_22_H, G2_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_win_w22, (int)((G2_22_H / G2_PER_T) / 64), 64, 0, nullptr, T.d_p2_tbl + G2_22_O1, h_g2s[1], G2_22_H, G2_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_g2_win_w22, (int)((G2_22_T / G2_PER_T) / 64), 64, 0, nullptr, T.d_p2_tbl + G2_22_O2, h_g2s[2], G2_22_T, G2_PER_T);
     }
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 }
@@ -3271,31 +3634,30 @@ static void init_sm9_gt_table(Sm9Tables& T, size_t min_free_gt26j = (14400ULL <<
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_gt_tbl, T.gt_bytes));
     Fp12 h_gts[5];
     if (T.gt_tier == 2) {
-        k_init_gt_steps_w26j<<<1, 1>>>(d_gts, T.h_g);
+        GUOMI_LAUNCH(MOD_SM9, k_init_gt_steps_w26j, 1, 1, 0, nullptr, d_gts, T.h_g);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_gts, d_gts, 5 * sizeof(Fp12), cudaMemcpyDeviceToHost));
         constexpr int GT_PER_T = 512;
-        k_build_torus_win_w22<<<(int)((GT26J_H / GT_PER_T) / 64), 64>>>(T.d_gt_tbl,            h_gts[0], GT26J_H, GT_PER_T);
-        k_build_torus_win_w22<<<(int)((GT26J_H / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT26J_O1, h_gts[1], GT26J_H, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT26J_H / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl,            h_gts[0], GT26J_H, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT26J_H / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl + GT26J_O1, h_gts[1], GT26J_H, GT_PER_T);
         constexpr int J_PER_T = 256;
         int chunks_per_row = (int)((GT26J_COLS + J_PER_T - 1) / J_PER_T);
         uint64_t total_t = GT26J_ROWS * (uint64_t)chunks_per_row;
-        k_build_torus_joint11<<<(int)((total_t + 63) / 64), 64>>>(
-            T.d_gt_tbl + GT26J_O2, h_gts[2], h_gts[3], h_gts[4],
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_joint11, (int)((total_t + 63) / 64), 64, 0, nullptr, T.d_gt_tbl + GT26J_O2, h_gts[2], h_gts[3], h_gts[4],
             (int)GT26J_MAXA, (int)GT26J_COLS, chunks_per_row, J_PER_T);
     } else if (T.gt_tier == 1) {
-        k_init_gt_steps_w25<<<1, 1>>>(d_gts, T.h_g);
+        GUOMI_LAUNCH(MOD_SM9, k_init_gt_steps_w25, 1, 1, 0, nullptr, d_gts, T.h_g);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_gts, d_gts, 3 * sizeof(Fp12), cudaMemcpyDeviceToHost));
         constexpr int GT_PER_T = 256;
-        k_build_torus_win_w22<<<(int)((GT25_W0 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl,             h_gts[0], GT25_W0, GT_PER_T);
-        k_build_torus_win_w22<<<(int)((GT25_W1 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT25_OFF1, h_gts[1], GT25_W1, GT_PER_T);
-        k_build_torus_win_w22<<<(int)((GT25_W2 / 64) / 64), 64>>>(T.d_gt_tbl + GT25_OFF2,       h_gts[2], GT25_W2, 64);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT25_W0 / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl,             h_gts[0], GT25_W0, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT25_W1 / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl + GT25_OFF1, h_gts[1], GT25_W1, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT25_W2 / 64) / 64), 64, 0, nullptr, T.d_gt_tbl + GT25_OFF2,       h_gts[2], GT25_W2, 64);
     } else {
-        k_init_gt_steps_w22<<<1, 1>>>(d_gts, T.h_g);
+        GUOMI_LAUNCH(MOD_SM9, k_init_gt_steps_w22, 1, 1, 0, nullptr, d_gts, T.h_g);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_gts, d_gts, 3 * sizeof(Fp12), cudaMemcpyDeviceToHost));
         constexpr int GT_PER_T = 256;
-        k_build_torus_win_w22<<<(int)((GT22_W0 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl,             h_gts[0], GT22_W0, GT_PER_T);
-        k_build_torus_win_w22<<<(int)((GT22_W1 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF1, h_gts[1], GT22_W1, GT_PER_T);
-        k_build_torus_win_w22<<<(int)((GT22_W2 / GT_PER_T) / 64), 64>>>(T.d_gt_tbl + GT22_OFF2, h_gts[2], GT22_W2, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT22_W0 / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl,             h_gts[0], GT22_W0, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT22_W1 / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl + GT22_OFF1, h_gts[1], GT22_W1, GT_PER_T);
+        GUOMI_LAUNCH(MOD_SM9, k_build_torus_win_w22, (int)((GT22_W2 / GT_PER_T) / 64), 64, 0, nullptr, T.d_gt_tbl + GT22_OFF2, h_gts[2], GT22_W2, GT_PER_T);
     }
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     cudaFree(d_gts);
@@ -3318,8 +3680,8 @@ bool verify_sm9_standard_vectors(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_flags, 3 * sizeof(int)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_e1_384, 384));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_g_384,  384));
-    k_verify_sm9_core<<<1, 1>>>(d_flags, d_e1_384, d_g_384);
-    k_verify_sm9_h1<<<1, 1>>>(d_flags + 1);
+    GUOMI_LAUNCH(MOD_SM9, k_verify_sm9_core, 1, 1, 0, nullptr, d_flags, d_e1_384, d_g_384);
+    GUOMI_LAUNCH(MOD_SM9, k_verify_sm9_h1, 1, 1, 0, nullptr, d_flags + 1);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     int flags[3] = {0};
@@ -3365,8 +3727,8 @@ bool verify_sm9_standard_vectors(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_scratch, scratch_v));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ok, sizeof(int)));
 
-    k_fill_scalars<<<NV / 256, 256>>>(d_ks, NV, 0ULL);
-    k_fill_scalars<<<NV / 256, 256>>>(d_ks_base, NV, 0x55AA55AA12345678ULL);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, NV / 256, 256, 0, nullptr, d_ks, NV, 0ULL);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, NV / 256, 256, 0, nullptr, d_ks_base, NV, 0x55AA55AA12345678ULL);
     // Inject proven w=22 XYZZ H==0 counterexample scalars into slots 0 and 1!
     {
         U256 h_edge[2] = {
@@ -3379,7 +3741,7 @@ bool verify_sm9_standard_vectors(bool verbose) {
     auto cmp = [&](const void* a, const void* b, size_t nwords) -> bool {
         int one = 1, res = 0;
         GUOMI_CUDA_CHECK(cudaMemcpy(d_ok, &one, sizeof(int), cudaMemcpyHostToDevice));
-        k_compare_u32<<<(nwords + 255) / 256, 256>>>(d_ok, (const uint32_t*)a, (const uint32_t*)b, nwords);
+        GUOMI_LAUNCH(MOD_SM9, k_compare_u32, (nwords + 255) / 256, 256, 0, nullptr, d_ok, (const uint32_t*)a, (const uint32_t*)b, nwords);
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
         GUOMI_CUDA_CHECK(cudaMemcpy(&res, d_ok, sizeof(int), cudaMemcpyDeviceToHost));
         return res != 0;
@@ -3391,7 +3753,7 @@ bool verify_sm9_standard_vectors(bool verbose) {
         std::vector<G1Affine> h_p1_const(NV, T.h_P1);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_p1_in, h_p1_const.data(), NV * sizeof(G1Affine), cudaMemcpyHostToDevice));
     }
-    k_ref_g1_pm<<<NV / 64, 64>>>(d_g1_ref_fix, d_p1_in, d_ks, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_g1_pm, NV / 64, 64, 0, nullptr, d_g1_ref_fix, d_p1_in, d_ks, NV);
     run_g1_fixed_pipeline(d_g1_w22_chk, d_ks, T.d_p1_tbl, d_scratch, NV, true);
     // Generate 8,192 DISTINCT G1 base points d_p1_in[i] = [ks_base[i]]P1
     run_g1_fixed_pipeline(d_p1_in, d_ks_base, T.d_p1_tbl, d_scratch, NV, true);
@@ -3415,7 +3777,7 @@ bool verify_sm9_standard_vectors(bool verbose) {
         std::vector<G2Affine> h_p2_const(NV, T.h_P2);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_p2_in, h_p2_const.data(), NV * sizeof(G2Affine), cudaMemcpyHostToDevice));
     }
-    k_ref_g2_pm<<<NV / 64, 64>>>(d_g2_ref_fix, d_p2_in, d_ks, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_g2_pm, NV / 64, 64, 0, nullptr, d_g2_ref_fix, d_p2_in, d_ks, NV);
     run_g2_w22_pipeline(d_g2_w22_chk, d_ks, T.d_p2_tbl, d_scratch, NV, false);
     // Generate 8,192 DISTINCT G2 base points d_p2_in[i] = [ks_base[i]]P2
     run_g2_w22_pipeline(d_p2_in, d_ks_base, T.d_p2_tbl, d_scratch, NV, false);
@@ -3440,27 +3802,27 @@ bool verify_sm9_standard_vectors(bool verbose) {
     T.use_g1_w22 = use_w22;
     init_sm9_gt_table(T);
     // Distinct-base G1 PM & G2 PM verification
-    k_ref_g1_pm<<<NV / 64, 64>>>(d_g1_ref_pm, d_p1_in, d_ks, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_g1_pm, NV / 64, 64, 0, nullptr, d_g1_ref_pm, d_p1_in, d_ks, NV);
     run_g1_pm_v5_pipeline(d_g1_sp, d_p1_in, d_ks, d_scratch, NV);
-    k_ref_g2_pm<<<NV / 64, 64>>>(d_g2_ref_pm, d_p2_in, d_ks, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_g2_pm, NV / 64, 64, 0, nullptr, d_g2_ref_pm, d_p2_in, d_ks, NV);
     run_g2_pm_v4_pipeline(d_g2_sp, d_p2_in, d_ks, d_scratch, NV, NV);
 
     // Fixed GT Torus vs Reference + Distinct-base GT Exp (d_gt_in[i] = g^{ks_base[i]}) vs Reference!
     run_gt_torus_full_pipeline(d_gt_tor, d_ks, T.d_gt_tbl, d_scratch, NV, NV, T.gt_tier);
     run_gt_torus_w0_pipeline(d_w0_a, d_ks, T.d_gt_tbl, d_scratch, NV, NV, T.gt_tier);
-    k_extract_w0<<<NV / 64, 64>>>(d_w0_b, d_gt_tor, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_extract_w0, NV / 64, 64, 0, nullptr, d_w0_b, d_gt_tor, NV);
     {
         std::vector<Fp12> h_gt_const(NV, T.h_g);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_gt_in, h_gt_const.data(), NV * sizeof(Fp12), cudaMemcpyHostToDevice));
-        k_ref_gt_exp<<<NV / 64, 64>>>(d_gt_ref_fix, d_gt_in, d_ks, NV);
+        GUOMI_LAUNCH(MOD_SM9, k_ref_gt_exp, NV / 64, 64, 0, nullptr, d_gt_ref_fix, d_gt_in, d_ks, NV);
     }
     // Now fill d_gt_in with 8,192 DISTINCT GT bases g^{ks_base[i]}
     run_gt_torus_full_pipeline(d_gt_in, d_ks_base, T.d_gt_tbl, d_scratch, NV, NV, T.gt_tier);
-    k_ref_gt_exp<<<NV / 64, 64>>>(d_gt_ref_pm, d_gt_in, d_ks, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_gt_exp, NV / 64, 64, 0, nullptr, d_gt_ref_pm, d_gt_in, d_ks, NV);
     run_gt_exp_l2_pipeline(d_gt_15, d_gt_in, d_ks, d_scratch, NV, NV);
 
     // Distinct random points for Pairing verification!
-    k_ref_pairing<<<NV / 64, 64>>>(d_pr_ref, d_p1_in, d_p2_in, NV);
+    GUOMI_LAUNCH(MOD_SM9, k_ref_pairing, NV / 64, 64, 0, nullptr, d_pr_ref, d_p1_in, d_p2_in, NV);
     run_pairing_v4_pipeline(d_pr_v4, d_p1_in, d_p2_in, d_scratch, NV, NV);
 
     bool ok_g1p = cmp(d_g1_ref_pm,  d_g1_sp,  (size_t)NV * 16);
@@ -3478,12 +3840,12 @@ bool verify_sm9_standard_vectors(bool verbose) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_ka3,  NK * sizeof(Fp12)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_kout, NK * sizeof(Fp12)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_kkc,  NK * sizeof(KaraComp)));
-        k_init_karabina_det0<<<1, NK>>>(d_ka3, d_kkc, NK);
+        GUOMI_LAUNCH(MOD_SM9, k_init_karabina_det0, 1, NK, 0, nullptr, d_ka3, d_kkc, NK);
         int s16 = (NK + 15) / 16;
-        k_exp_t_p2<16><<<(s16 + 31) / 32, 32>>>(d_kout, d_kkc, d_ka3, NK, s16);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_exp_t_p2<16>), ku_k_exp_t_p2_16, (s16 + 31) / 32, 32, 0, nullptr, d_kout, d_kkc, d_ka3, NK, s16);
         int one = 1, res = 0;
         GUOMI_CUDA_CHECK(cudaMemcpy(d_ok, &one, sizeof(int), cudaMemcpyHostToDevice));
-        k_check_fp12_one<<<1, NK>>>(d_ok, d_kout, NK);
+        GUOMI_LAUNCH(MOD_SM9, k_check_fp12_one, 1, NK, 0, nullptr, d_ok, d_kout, NK);
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
         GUOMI_CUDA_CHECK(cudaMemcpy(&res, d_ok, sizeof(int), cudaMemcpyDeviceToHost));
         ok_kara_det0 = (res != 0);
@@ -3738,8 +4100,8 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_t2,  (size_t)max_n_ks * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ids, (size_t)max_n_ks * 32));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)N_PM * sizeof(G1Affine)));
-    k_fill_scalars<<<(max_n_ks + 255) / 256, 256>>>(d_ks, max_n_ks, 0x1020304050607080ULL);
-    k_fill_ids<<<(max_n_ks + 255) / 256, 256>>>(d_ids, max_n_ks);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, (max_n_ks + 255) / 256, 256, 0, nullptr, d_ks, max_n_ks, 0x1020304050607080ULL);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (max_n_ks + 255) / 256, 256, 0, nullptr, d_ids, max_n_ks);
 
     U256 ks_norm = {{0x1F2DC5F4u, 0x348A1D5Bu, 0x340F319Fu, 0x80CE0B66u,
                      0x87E02CF4u, 0x45CB54C5u, 0x8459D785u, 0x000130E7u}};
@@ -3764,7 +4126,7 @@ void run_sm9_full_benchmark(int runs) {
         run_g1_fixed_pipeline(d_Pout_g1, d_ks, T.d_p1_tbl, d_sc_g1f, N_G1F, use_w22);
     }, 3, runs);
     BenchResult res_ibs_keygen = run_cuda_benchmark("SM9-IBS KeyGen", N_G1F, 0, [&]() {
-        k_sm9_keygen_scalars<64, true><<<((N_G1F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_G1F);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_keygen_scalars<64, true>), ku_k_sm9_keygen_scalars_64_t, ((N_G1F + 63) / 64 + 63) / 64, 64, 0, nullptr, d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_G1F);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_G1F, use_w22);
     }, 3, runs);
     reset_l2_persisting_window(0);
@@ -3773,7 +4135,7 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMemcpy(h_dsA_bak.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
     // Compute N_PM REAL IBE recipient encryption points QB_i = [H1(ID_i,0x03)+ke]P1 and stash in host RAM
     std::vector<G1Affine> h_QB(N_PM);
-    k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_PM);
+    GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_plus_k, (N_PM + 255) / 256, 256, 0, nullptr, d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_PM);
     run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_QB.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
 
@@ -3785,20 +4147,20 @@ void run_sm9_full_benchmark(int runs) {
     {
         uint8_t* d_idsB_tmp = nullptr;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PM * 32));
-        k_fill_ids_party_b<<<(N_PM + 255) / 256, 256>>>(d_idsB_tmp, N_PM);
+        GUOMI_LAUNCH(MOD_SM9, k_fill_ids_party_b, (N_PM + 255) / 256, 256, 0, nullptr, d_idsB_tmp, N_PM);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_idsB.data(),  d_idsB_tmp,    (size_t)N_PAIR * 32,           cudaMemcpyDeviceToHost));
         GUOMI_CUDA_CHECK(cudaMemcpy(h_rA.data(),    d_ks,          (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
         GUOMI_CUDA_CHECK(cudaMemcpy(h_rB.data(),    d_ks + N_PAIR, (size_t)N_PAIR * sizeof(U256), cudaMemcpyDeviceToHost));
         GUOMI_CUDA_CHECK(cudaMemcpy(h_rA_ka.data(), d_ks,          (size_t)N_PM   * sizeof(U256), cudaMemcpyDeviceToHost));
         // Dedicated N_PM real SM9-KA peer public points Q_B_ka = [H1(ID_B, 0x02) + ke]P1
-        k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PM);
+        GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_plus_k, (N_PM + 255) / 256, 256, 0, nullptr, d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PM);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_QB_ka.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
         // Reference ALL N_PM R_A = [r_A * (H1(ID_B,0x02) + ke)]P1 and N_PAIR R_B
-        k_sm9_ka_ephemeral_mul<<<(N_PM + 255) / 256, 256>>>(d_t2, d_ks, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PM);
+        GUOMI_LAUNCH(MOD_SM9, k_sm9_ka_ephemeral_mul, (N_PM + 255) / 256, 256, 0, nullptr, d_t2, d_ks, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PM);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PM, use_w22);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_RA_full.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
-        k_sm9_ka_ephemeral_mul<<<(N_PAIR + 255) / 256, 256>>>(d_t2, d_ks + N_PAIR, d_ids, 32, 32, 0x02u, ks_norm, N_PAIR);
+        GUOMI_LAUNCH(MOD_SM9, k_sm9_ka_ephemeral_mul, (N_PAIR + 255) / 256, 256, 0, nullptr, d_t2, d_ks + N_PAIR, d_ids, 32, 32, 0x02u, ks_norm, N_PAIR);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_PAIR, use_w22);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_RB.data(), d_Pout_g1, (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyDeviceToHost));
 
@@ -3807,9 +4169,9 @@ void run_sm9_full_benchmark(int runs) {
         uint8_t*  d_sc_full  = d_pool_g1 + align256((size_t)N_PM * sizeof(G1Affine));
         int s16_pm = (N_PM + 15) / 16;
         res_ka_msgexch_full = run_cuda_benchmark("SM9-KA MsgExch (Full H1+QB)", N_PM, 0, [&]() {
-            k_sm9_h1_only<<<(N_PM + 255) / 256, 256>>>(d_t2, d_idsB_tmp, 32, 32, 0x02u, N_PM);
+            GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_only, (N_PM + 255) / 256, 256, 0, nullptr, d_t2, d_idsB_tmp, 32, 32, 0x02u, N_PM);
             run_g1_fixed_pipeline(d_QB_tmp, d_t2, T.d_p1_tbl, d_sc_full, N_PM, use_w22);
-            k_g1_add_const_aff<16><<<(s16_pm + 63) / 64, 64>>>(d_QB_tmp, T.h_Ppub_e, N_PM, s16_pm);
+            GUOMI_LAUNCH_T(MOD_SM9, (k_g1_add_const_aff<16>), ku_k_g1_add_const_aff_16, (s16_pm + 63) / 64, 64, 0, nullptr, d_QB_tmp, T.h_Ppub_e, N_PM, s16_pm);
             run_g1_pm_v5_pipeline(d_Pout_g1, d_QB_tmp, d_ks, d_sc_full, N_PM);
         }, 3, runs);
         std::vector<G1Affine> h_RA_chk(N_PM);
@@ -3847,14 +4209,14 @@ void run_sm9_full_benchmark(int runs) {
         run_g2_w22_pipeline(d_Qout_g2, d_ks, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
     BenchResult res_ibe_keygen = run_cuda_benchmark("SM9-IBE KeyGen", N_G2F, 0, [&]() {
-        k_sm9_keygen_scalars<64, true><<<((N_G2F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_G2F);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_keygen_scalars<64, true>), ku_k_sm9_keygen_scalars_64_t, ((N_G2F + 63) / 64 + 63) / 64, 64, 0, nullptr, d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_G2F);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
     // Stash ALL N_PM REAL user decryption private keys deB_i = [ke/(H1(ID_i,0x03)+ke)]P2 in host RAM
     std::vector<G2Affine> h_deB(N_PM);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_deB.data(), d_Qout_g2, (size_t)N_PM * sizeof(G2Affine), cudaMemcpyDeviceToHost));
     BenchResult res_ka_keygen = run_cuda_benchmark("SM9-KA KeyGen", N_G2F, 0, [&]() {
-        k_sm9_keygen_scalars<64, true><<<((N_G2F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x02u, ks_norm, N_G2F);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_keygen_scalars<64, true>), ku_k_sm9_keygen_scalars_64_t, ((N_G2F + 63) / 64 + 63) / 64, 64, 0, nullptr, d_t2, d_ids, 32, 32, 0x02u, ks_norm, N_G2F);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
     std::vector<G2Affine> h_deA_ka(N_PAIR), h_deB_ka(N_PAIR);
@@ -3863,13 +4225,13 @@ void run_sm9_full_benchmark(int runs) {
         uint8_t* d_idsB_tmp = nullptr;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB_tmp, (size_t)N_PAIR * 32));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_idsB_tmp, h_idsB.data(), (size_t)N_PAIR * 32, cudaMemcpyHostToDevice));
-        k_sm9_keygen_scalars<64, true><<<((N_PAIR + 63) / 64 + 63) / 64, 64>>>(d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PAIR);
+        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_keygen_scalars<64, true>), ku_k_sm9_keygen_scalars_64_t, ((N_PAIR + 63) / 64 + 63) / 64, 64, 0, nullptr, d_t2, d_idsB_tmp, 32, 32, 0x02u, ks_norm, N_PAIR);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_PAIR, T.use_g2_26j);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_deB_ka.data(), d_Qout_g2, (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyDeviceToHost));
         cudaFree(d_idsB_tmp);
     }
     // Compute N_PM REAL IBS verification public points P_ver_i = [H1(ID_i,0x01)+ks]P2 -> stash in host RAM
-    k_sm9_h1_plus_k<<<(N_PM + 255) / 256, 256>>>(d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_PM);
+    GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_plus_k, (N_PM + 255) / 256, 256, 0, nullptr, d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_PM);
     run_g2_w22_pipeline(d_Q, d_t2, T.d_p2_tbl, d_sc_g2f, N_PM, T.use_g2_26j);
     std::vector<G2Affine> h_Q_bak(N_PM);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_Q_bak.data(), d_Q, (size_t)N_PM * sizeof(G2Affine), cudaMemcpyDeviceToHost));
@@ -3885,7 +4247,7 @@ void run_sm9_full_benchmark(int runs) {
     int n_c = std::max(N_GTF, std::max(N_PM, N_PAIR));
     cudaFree(d_ks); cudaFree(d_ids);
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ks, (size_t)n_c * sizeof(U256)));
-    k_fill_scalars<<<(n_c + 255) / 256, 256>>>(d_ks, n_c, 0x1020304050607080ULL);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, (n_c + 255) / 256, 256, 0, nullptr, d_ks, n_c, 0x1020304050607080ULL);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     init_sm9_gt_table(T, (14700ULL << 20)); // GT26J (13.903 GiB) on 16 GiB GPUs!
@@ -3922,11 +4284,11 @@ void run_sm9_full_benchmark(int runs) {
             std::vector<Fp12> h_g_const(NS, T.h_g);
             GUOMI_CUDA_CHECK(cudaMemcpy(d_ref_in, h_g_const.data(), NS * sizeof(Fp12), cudaMemcpyHostToDevice));
             std::vector<Fp12> h_got_h(NS), h_exp_h(NS), h_got_t(NS), h_exp_t(NS);
-            k_ref_gt_exp<<<(NS + 63) / 64, 64>>>(d_ref_out, d_ref_in, d_ks, NS);
+            GUOMI_LAUNCH(MOD_SM9, k_ref_gt_exp, (NS + 63) / 64, 64, 0, nullptr, d_ref_out, d_ref_in, d_ks, NS);
             GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_gout_gtf, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
             GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref_out,  NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
             int tail_off = n_gtf_run - NS;
-            k_ref_gt_exp<<<(NS + 63) / 64, 64>>>(d_ref_out, d_ref_in, d_ks + tail_off, NS);
+            GUOMI_LAUNCH(MOD_SM9, k_ref_gt_exp, (NS + 63) / 64, 64, 0, nullptr, d_ref_out, d_ref_in, d_ks + tail_off, NS);
             GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_gout_gtf + tail_off, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
             GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref_out,             NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
             bool ok_hd = (memcmp(h_got_h.data(), h_exp_h.data(), NS * sizeof(Fp12)) == 0);
@@ -3952,8 +4314,8 @@ void run_sm9_full_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_h,    (size_t)N_PM * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_l,    (size_t)N_PM * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_K,    (size_t)N_PM * 32));
-    k_fill_ids<<<(N_PM + 255) / 256, 256>>>(d_ids, N_PM);
-    k_fill_msgs<<<(N_PM + 255) / 256, 256>>>(d_msgs, N_PM);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (N_PM + 255) / 256, 256, 0, nullptr, d_ids, N_PM);
+    GUOMI_LAUNCH(MOD_SM9, k_fill_msgs, (N_PM + 255) / 256, 256, 0, nullptr, d_msgs, N_PM);
     GUOMI_CUDA_CHECK(cudaMemcpy(d_P, h_dsA_bak.data(), (size_t)N_PM * sizeof(G1Affine), cudaMemcpyHostToDevice));
 
     const int T_PM_C1 = std::min(N_PM, sms * 64 * 64); // 147,456 on 36 SMs: K=16 4x-amortized fp_inv!
@@ -3986,12 +4348,10 @@ void run_sm9_full_benchmark(int runs) {
                 int cur = std::min(T_PM_C1, N_PM - off);
                 launch_gt_torus_s1_prep(d_N_c1, d_D_c1, d_F_c1, d_s10_c1, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
                 if ((cur % (4 * 32)) == 0 && cur <= 36864) {
-                    k_sm9_ibs_sign_full_fin<4, true, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(
-                        d_h + off, d_l + off, d_msgs + (size_t)off * 32, 32, 32,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_sign_full_fin<4, true, 32, 12>), ku_k_sm9_ibs_sign_full_fin_4_t_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_h + off, d_l + off, d_msgs + (size_t)off * 32, 32, 32,
                         d_ks + off, d_N_c1, d_D_c1, d_F_c1, cur / 4);
                 } else {
-                    k_sm9_ibs_sign_full_fin<16, true, 64, 8><<<(cur / 16 + 63) / 64, 64>>>(
-                        d_h + off, d_l + off, d_msgs + (size_t)off * 32, 32, 32,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_sign_full_fin<16, true, 64, 8>), ku_k_sm9_ibs_sign_full_fin_16_t_64_8, (cur / 16 + 63) / 64, 64, 0, nullptr, d_h + off, d_l + off, d_msgs + (size_t)off * 32, 32, 32,
                         d_ks + off, d_N_c1, d_D_c1, d_F_c1, cur / 16);
                 }
             }
@@ -4009,12 +4369,10 @@ void run_sm9_full_benchmark(int runs) {
                 int cur = std::min(T_PM_C1, N_PM - off);
                 launch_gt_torus_s1_prep(d_N_c1, d_D_c1, d_F_c1, d_s10_c1, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
                 if ((cur % (4 * 32)) == 0 && cur <= 36864) {
-                    k_sm9_ibe_encap_full_fin<4, true, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(
-                        d_K + (size_t)off * 32, 32, d_Pout_c1 + off,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_encap_full_fin<4, true, 32, 12>), ku_k_sm9_ibe_encap_full_fin_4_t_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_K + (size_t)off * 32, 32, d_Pout_c1 + off,
                         d_ids + (size_t)off * 32, 32, 32, d_N_c1, d_D_c1, d_F_c1, cur / 4);
                 } else {
-                    k_sm9_ibe_encap_full_fin<16, true, 64, 8><<<(cur / 16 + 63) / 64, 64>>>(
-                        d_K + (size_t)off * 32, 32, d_Pout_c1 + off,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_encap_full_fin<16, true, 64, 8>), ku_k_sm9_ibe_encap_full_fin_16_t_64_8, (cur / 16 + 63) / 64, 64, 0, nullptr, d_K + (size_t)off * 32, 32, d_Pout_c1 + off,
                         d_ids + (size_t)off * 32, 32, 32, d_N_c1, d_D_c1, d_F_c1, cur / 16);
                 }
             }
@@ -4041,7 +4399,7 @@ void run_sm9_full_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_S_tmp, h_S_all.data(), (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_Q,     h_Q_bak.data(), (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_h,     h_h_all.data(), (size_t)N_PAIR * sizeof(U256),     cudaMemcpyHostToDevice));
-        k_fill_msgs<<<(N_PAIR + 255) / 256, 256>>>(d_msgs, N_PAIR);
+        GUOMI_LAUNCH(MOD_SM9, k_fill_msgs, (N_PAIR + 255) / 256, 256, 0, nullptr, d_msgs, N_PAIR);
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
         // 3. SM9-IBS Verify (cached P_ver) + 100% (N_PM) signature verification + 2-item tamper rejection!
@@ -4074,10 +4432,8 @@ void run_sm9_full_benchmark(int runs) {
                 int cur = std::min(T_PAIR_C1, N_PAIR - off);
                 run_gt_torus_full_pipeline(d_gt_tmp, d_h + off, T.d_gt_tbl, d_p2, cur, std::min(cur, T_GTF_USE), T.gt_tier);
                 run_pairing_stages_0_to_ft3(S, d_S_tmp + off, d_Q + off, cur);
-                k_sm9_ibs_verify_mul_coop3<true><<<(cur + 9) / 10, 32>>>(
-                    S.d_P12, d_gt_tmp, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
-                k_sm9_ibs_verify_h2_post<true, true><<<(cur + 63) / 64, 64>>>(
-                    d_ok + off, d_msgs + (size_t)off * 32, 32, 32, d_h + off, S.d_P12, cur);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_mul_coop3<true>), ku_k_sm9_ibs_verify_mul_coop3_t, (cur + 9) / 10, 32, 0, nullptr, S.d_P12, d_gt_tmp, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_h2_post<true, true>), ku_k_sm9_ibs_verify_h2_post_t_t, (cur + 63) / 64, 64, 0, nullptr, d_ok + off, d_msgs + (size_t)off * 32, 32, 32, d_h + off, S.d_P12, cur);
             }
         };
 
@@ -4100,7 +4456,7 @@ void run_sm9_full_benchmark(int runs) {
                 // Even cleaner: generate shifted msgs directly on device!
                 uint8_t* d_m_all = nullptr;
                 GUOMI_CUDA_CHECK(cudaMalloc(&d_m_all, (size_t)N_PM * 32));
-                k_fill_msgs<<<(N_PM + 255) / 256, 256>>>(d_m_all, N_PM);
+                GUOMI_LAUNCH(MOD_SM9, k_fill_msgs, (N_PM + 255) / 256, 256, 0, nullptr, d_m_all, N_PM);
                 GUOMI_CUDA_CHECK(cudaMemcpy(d_msgs, d_m_all + (size_t)base * 32, (size_t)cnt * 32, cudaMemcpyDeviceToDevice));
                 cudaFree(d_m_all);
                 run_ibs_verify_batch();
@@ -4113,7 +4469,7 @@ void run_sm9_full_benchmark(int runs) {
             GUOMI_CUDA_CHECK(cudaMemcpy(d_S_tmp, h_S_all.data(), (size_t)T_PAIR_C1 * sizeof(G1Affine), cudaMemcpyHostToDevice));
             GUOMI_CUDA_CHECK(cudaMemcpy(d_Q,     h_Q_bak.data(), (size_t)T_PAIR_C1 * sizeof(G2Affine), cudaMemcpyHostToDevice));
             GUOMI_CUDA_CHECK(cudaMemcpy(d_h,     h_h_all.data(), (size_t)T_PAIR_C1 * sizeof(U256),     cudaMemcpyHostToDevice));
-            k_fill_msgs<<<(T_PAIR_C1 + 255) / 256, 256>>>(d_msgs, T_PAIR_C1);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_msgs, (T_PAIR_C1 + 255) / 256, 256, 0, nullptr, d_msgs, T_PAIR_C1);
             uint8_t m1_byte = 0;
             GUOMI_CUDA_CHECK(cudaMemcpy(&m1_byte, d_msgs + 32, 1, cudaMemcpyDeviceToHost));
             m1_byte ^= 0x80u;
@@ -4123,8 +4479,8 @@ void run_sm9_full_benchmark(int runs) {
                 PairingScratch S = make_pairing_scratch(d_p2, T_PAIR_C1);
                 run_gt_torus_full_pipeline(d_gt_tmp, d_h, T.d_gt_tbl, d_p2, T_PAIR_C1, std::min(T_PAIR_C1, T_GTF_USE), T.gt_tier);
                 run_pairing_stages_0_to_ft3(S, d_S_tmp, d_Q, T_PAIR_C1);
-                k_sm9_ibs_verify_mul_coop3<true><<<(T_PAIR_C1 + 9) / 10, 32>>>(S.d_P12, d_gt_tmp, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR_C1);
-                k_sm9_ibs_verify_h2_post<true, true><<<(T_PAIR_C1 + 63) / 64, 64>>>(d_ok, d_msgs, 32, 32, d_h, S.d_P12, T_PAIR_C1);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_mul_coop3<true>), ku_k_sm9_ibs_verify_mul_coop3_t, (T_PAIR_C1 + 9) / 10, 32, 0, nullptr, S.d_P12, d_gt_tmp, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR_C1);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_h2_post<true, true>), ku_k_sm9_ibs_verify_h2_post_t_t, (T_PAIR_C1 + 63) / 64, 64, 0, nullptr, d_ok, d_msgs, 32, 32, d_h, S.d_P12, T_PAIR_C1);
             }
             uint8_t tamper_ok[3] = {1, 1, 0};
             GUOMI_CUDA_CHECK(cudaMemcpy(tamper_ok, d_ok, 3, cudaMemcpyDeviceToHost));
@@ -4150,7 +4506,7 @@ void run_sm9_full_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_idsB, (size_t)N_PAIR * 32));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_ks,   (size_t)N_PAIR * sizeof(U256)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_K,    (size_t)N_PAIR * 32));
-        k_fill_ids<<<(N_PAIR + 255) / 256, 256>>>(d_ids, N_PAIR);
+        GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (N_PAIR + 255) / 256, 256, 0, nullptr, d_ids, N_PAIR);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_RA,   h_RA_full.data(), (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_RB,   h_RB.data(),      (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_idsB, h_idsB.data(),    (size_t)N_PAIR * 32,               cudaMemcpyHostToDevice));
@@ -4182,13 +4538,11 @@ void run_sm9_full_benchmark(int runs) {
                 int cur = std::min(T_GTF_USE, N_PAIR - off);
                 launch_gt_torus_s1_prep(d_N_ka, d_D_ka, d_F_ka, d_s10_ka, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
                 if ((cur % (4 * 32)) == 0 && cur <= 36864) {
-                    k_sm9_ka_g1_mid_fin<4, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(
-                        d_Vmid_ka + off, d_RA + off, d_RB + off,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ka_g1_mid_fin<4, 32, 12>), ku_k_sm9_ka_g1_mid_fin_4_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_Vmid_ka + off, d_RA + off, d_RB + off,
                         d_ids + (size_t)off * 32, 32, d_idsB + (size_t)off * 32, 32,
                         d_N_ka, d_D_ka, d_F_ka, cur / 4);
                 } else {
-                    k_sm9_ka_g1_mid_fin<16, 64, 6><<<(cur / 16 + 63) / 64, 64>>>(
-                        d_Vmid_ka + off, d_RA + off, d_RB + off,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ka_g1_mid_fin<16, 64, 6>), ku_k_sm9_ka_g1_mid_fin_16_64_6, (cur / 16 + 63) / 64, 64, 0, nullptr, d_Vmid_ka + off, d_RA + off, d_RB + off,
                         d_ids + (size_t)off * 32, 32, d_idsB + (size_t)off * 32, 32,
                         d_N_ka, d_D_ka, d_F_ka, cur / 16);
                 }
@@ -4199,8 +4553,7 @@ void run_sm9_full_benchmark(int runs) {
             for (int off = 0; off < N_PAIR; off += T_G3_KA) {
                 int cur = std::min(T_G3_KA, N_PAIR - off);
                 run_gt_exp_l2_pipeline(d_g3_ka, d_gt_tmp + off, d_ks + off, d_sc_gt3, cur, cur, true);
-                k_sm9_ka_kdf_post_mid<true><<<(cur + 63) / 64, 64>>>(
-                    d_K + (size_t)off * 32, d_Vmid_ka + off, d_gt_tmp + off, d_g3_ka, cur);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ka_kdf_post_mid<true>), ku_k_sm9_ka_kdf_post_mid_t, (cur + 63) / 64, 64, 0, nullptr, d_K + (size_t)off * 32, d_Vmid_ka + off, d_gt_tmp + off, d_g3_ka, cur);
             }
         }, 3, runs);
         reset_l2_persisting_window(0);
@@ -4213,7 +4566,7 @@ void run_sm9_full_benchmark(int runs) {
             GUOMI_CUDA_CHECK(cudaMemcpy(d_ks, h_rB.data(),     (size_t)N_PAIR * sizeof(U256),     cudaMemcpyHostToDevice));
 
             run_pairing_v4_pipeline(d_gt_tmp, d_RA, d_Q, d_p2, N_PAIR, T_PAIR_KA);
-            k_sm9_ka_resp_v1_mid<<<(N_PAIR + 255) / 256, 256>>>(d_Vmid_ka, d_RA, d_RB, d_ids, d_idsB, d_gt_tmp, N_PAIR);
+            GUOMI_LAUNCH(MOD_SM9, k_sm9_ka_resp_v1_mid, (N_PAIR + 255) / 256, 256, 0, nullptr, d_Vmid_ka, d_RA, d_RB, d_ids, d_idsB, d_gt_tmp, N_PAIR);
             Fp6* d_N_ka = reinterpret_cast<Fp6*>(d_p2);
             Fp6* d_D_ka = d_N_ka + T_GTF_USE;
             Fp2* d_F_ka = reinterpret_cast<Fp2*>(d_D_ka + T_GTF_USE);
@@ -4221,15 +4574,14 @@ void run_sm9_full_benchmark(int runs) {
             for (int off = 0; off < N_PAIR; off += T_GTF_USE) {
                 int cur = std::min(T_GTF_USE, N_PAIR - off);
                 launch_gt_torus_s1_prep(d_N_ka, d_D_ka, d_F_ka, d_s10_ka, d_ks + off, T.d_gt_tbl, cur, T.gt_tier);
-                k_sm9_ka_resp_g2_torus_mid<16><<<(cur / 16 + 63) / 64, 64>>>(
-                    d_Vmid_ka + off, d_N_ka, d_D_ka, d_F_ka, cur / 16);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ka_resp_g2_torus_mid<16>), ku_k_sm9_ka_resp_g2_torus_mid_16, (cur / 16 + 63) / 64, 64, 0, nullptr, d_Vmid_ka + off, d_N_ka, d_D_ka, d_F_ka, cur / 16);
             }
             Fp12*    d_g3_ka  = reinterpret_cast<Fp12*>(d_p2);
             uint8_t* d_sc_gt3 = d_p2 + align256((size_t)T_G3_KA * sizeof(Fp12));
             for (int off = 0; off < N_PAIR; off += T_G3_KA) {
                 int cur = std::min(T_G3_KA, N_PAIR - off);
                 run_gt_exp_l2_pipeline(d_g3_ka, d_gt_tmp + off, d_ks + off, d_sc_gt3, cur, cur, true);
-                k_sm9_ka_resp_g3_post<<<(cur + 255) / 256, 256>>>(d_K + (size_t)off * 32, d_Vmid_ka + off, d_g3_ka, cur);
+                GUOMI_LAUNCH(MOD_SM9, k_sm9_ka_resp_g3_post, (cur + 255) / 256, 256, 0, nullptr, d_K + (size_t)off * 32, d_Vmid_ka + off, d_g3_ka, cur);
             }
             GUOMI_CUDA_CHECK(cudaMemcpy(h_KB.data(), d_K, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
             int match_cnt = 0;
@@ -4260,7 +4612,7 @@ void run_sm9_full_benchmark(int runs) {
         // Cyclic shift d_Q by 1 so d_P[i] (ID_i) pairs with d_Q[i] = P_ver_{(i+1)%N_PAIR} (UNRELATED -> 442K distinct pairings!)
         GUOMI_CUDA_CHECK(cudaMemcpy(d_Q, h_Q_bak.data() + 1, (size_t)(N_PM - 1) * sizeof(G2Affine), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_Q + (N_PM - 1), h_Q_bak.data(), sizeof(G2Affine), cudaMemcpyHostToDevice));
-        k_fill_scalars<<<(N_PM + 255) / 256, 256>>>(d_ks, N_PM, 0x1020304050607080ULL);
+        GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, (N_PM + 255) / 256, 256, 0, nullptr, d_ks, N_PM, 0x1020304050607080ULL);
         GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
         // ------------------------------------------------------------------------
@@ -4298,7 +4650,7 @@ void run_sm9_full_benchmark(int runs) {
             const int NS = 256;
             Fp12* d_pr_chk = nullptr;
             GUOMI_CUDA_CHECK(cudaMalloc(&d_pr_chk, NS * sizeof(Fp12)));
-            k_ref_pairing<<<(NS + 63) / 64, 64>>>(d_pr_chk, d_P, d_Q, NS);
+            GUOMI_LAUNCH(MOD_SM9, k_ref_pairing, (NS + 63) / 64, 64, 0, nullptr, d_pr_chk, d_P, d_Q, NS);
             std::vector<Fp12> h_got(NS), h_exp(NS);
             GUOMI_CUDA_CHECK(cudaMemcpy(h_got.data(), d_gout,   NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
             GUOMI_CUDA_CHECK(cudaMemcpy(h_exp.data(), d_pr_chk, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
@@ -4338,9 +4690,8 @@ void run_sm9_full_benchmark(int runs) {
             PairingScratch S = make_pairing_scratch(d_pool, T_PAIR);
             for (int off = 0; off < N_PAIR; off += T_PAIR) {
                 run_pairing_stages_0_to_ft3(S, d_P + off, d_Q + off, T_PAIR);
-                k_fe_combine_coop3<true><<<(T_PAIR + 9) / 10, 32>>>(S.d_P12, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR);
-                k_sm9_ibe_decap_kdf_post<true, true><<<(T_PAIR + 63) / 64, 64>>>(
-                    d_K + (size_t)off * 32, 32, d_P + off,
+                GUOMI_LAUNCH_T(MOD_SM9, (k_fe_combine_coop3<true>), ku_k_fe_combine_coop3_t, (T_PAIR + 9) / 10, 32, 0, nullptr, S.d_P12, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, T_PAIR);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_decap_kdf_post<true, true>), ku_k_sm9_ibe_decap_kdf_post_t_t, (T_PAIR + 63) / 64, 64, 0, nullptr, d_K + (size_t)off * 32, 32, d_P + off,
                     d_ids + (size_t)off * 32, 32, 32, S.d_P12, T_PAIR);
             }
         }, 3, runs);
@@ -4355,7 +4706,7 @@ void run_sm9_full_benchmark(int runs) {
             int total_chk = N_PAIR;
             uint8_t* d_ids_all = nullptr;
             GUOMI_CUDA_CHECK(cudaMalloc(&d_ids_all, (size_t)N_PM * 32));
-            k_fill_ids<<<(N_PM + 255) / 256, 256>>>(d_ids_all, N_PM);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (N_PM + 255) / 256, 256, 0, nullptr, d_ids_all, N_PM);
             for (int base = N_PAIR; base < N_PM; base += N_PAIR) {
                 int cnt = std::min(N_PAIR, N_PM - base);
                 GUOMI_CUDA_CHECK(cudaMemcpy(d_P, h_C_enc.data() + base, (size_t)cnt * sizeof(G1Affine), cudaMemcpyHostToDevice));
@@ -4364,9 +4715,8 @@ void run_sm9_full_benchmark(int runs) {
                 for (int off = 0; off < cnt; off += T_PAIR) {
                     int cur = std::min(T_PAIR, cnt - off);
                     run_pairing_stages_0_to_ft3(S, d_P + off, d_Q + off, cur);
-                    k_fe_combine_coop3<true><<<(cur + 9) / 10, 32>>>(S.d_P12, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
-                    k_sm9_ibe_decap_kdf_post<true, true><<<(cur + 63) / 64, 64>>>(
-                        d_K + (size_t)off * 32, 32, d_P + off,
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_fe_combine_coop3<true>), ku_k_fe_combine_coop3_t, (cur + 9) / 10, 32, 0, nullptr, S.d_P12, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_decap_kdf_post<true, true>), ku_k_sm9_ibe_decap_kdf_post_t_t, (cur + 63) / 64, 64, 0, nullptr, d_K + (size_t)off * 32, 32, d_P + off,
                         d_ids_all + (size_t)(base + off) * 32, 32, 32, S.d_P12, cur);
                 }
                 GUOMI_CUDA_CHECK(cudaMemcpy(h_K_dec.data(), d_K, (size_t)cnt * 32, cudaMemcpyDeviceToHost));
@@ -4443,8 +4793,8 @@ void run_sm9_full_benchmark(int runs) {
             GUOMI_CUDA_CHECK(cudaMalloc(&d_S_d,    (size_t)N_PAIR * sizeof(G1Affine)));
             GUOMI_CUDA_CHECK(cudaMalloc(&d_Pver_d, (size_t)N_PAIR * sizeof(G2Affine)));
             GUOMI_CUDA_CHECK(cudaMalloc(&d_gt_d,   (size_t)N_PAIR * sizeof(Fp12)));
-            k_fill_ids<<<(N_PAIR + 255) / 256, 256>>>(d_ids_d, N_PAIR);
-            k_fill_msgs<<<(N_PAIR + 255) / 256, 256>>>(d_msgs_d, N_PAIR);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (N_PAIR + 255) / 256, 256, 0, nullptr, d_ids_d, N_PAIR);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_msgs, (N_PAIR + 255) / 256, 256, 0, nullptr, d_msgs_d, N_PAIR);
             GUOMI_CUDA_CHECK(cudaMemcpy(d_h_d, h_h_all.data(), (size_t)N_PAIR * sizeof(U256),     cudaMemcpyHostToDevice));
             GUOMI_CUDA_CHECK(cudaMemcpy(d_S_d, h_S_all.data(), (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
 
@@ -4457,18 +4807,16 @@ void run_sm9_full_benchmark(int runs) {
             int s16_pr = (N_PAIR + 15) / 16;
 
             res_ibs_verify_full = run_cuda_benchmark("SM9-IBS Verify (Full H1+P)", N_PAIR, 0, [&]() {
-                k_sm9_h1_only<<<(N_PAIR + 255) / 256, 256>>>(d_h1_d, d_ids_d, 32, 32, 0x01u, N_PAIR);
+                GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_only, (N_PAIR + 255) / 256, 256, 0, nullptr, d_h1_d, d_ids_d, 32, 32, 0x01u, N_PAIR);
                 run_g2_w22_pipeline(d_Pver_d, d_h1_d, T.d_p2_tbl, d_sc_d, N_PAIR, false);
-                k_g2_add_const_aff<16><<<(s16_pr + 63) / 64, 64>>>(d_Pver_d, T.h_Ppub_s, N_PAIR, s16_pr);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_g2_add_const_aff<16>), ku_k_g2_add_const_aff_16, (s16_pr + 63) / 64, 64, 0, nullptr, d_Pver_d, T.h_Ppub_s, N_PAIR, s16_pr);
                 run_gt_torus_full_pipeline(d_gt_d, d_h_d, T.d_gt_tbl, d_sc_d, N_PAIR, std::min(N_PAIR, T_GTF_USE), T.gt_tier);
                 PairingScratch S = make_pairing_scratch(d_sc_d, T_PAIR);
                 for (int off = 0; off < N_PAIR; off += T_PAIR) {
                     int cur = std::min(T_PAIR, N_PAIR - off);
                     run_pairing_stages_0_to_ft3(S, d_S_d + off, d_Pver_d + off, cur);
-                    k_sm9_ibs_verify_mul_coop3<true><<<(cur + 9) / 10, 32>>>(
-                        S.d_P12, d_gt_d + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
-                    k_sm9_ibs_verify_h2_post<true, true><<<(cur + 63) / 64, 64>>>(
-                        d_ok_d + off, d_msgs_d + (size_t)off * 32, 32, 32, d_h_d + off, S.d_P12, cur);
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_mul_coop3<true>), ku_k_sm9_ibs_verify_mul_coop3_t, (cur + 9) / 10, 32, 0, nullptr, S.d_P12, d_gt_d + off, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, cur);
+                    GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibs_verify_h2_post<true, true>), ku_k_sm9_ibs_verify_h2_post_t_t, (cur + 63) / 64, 64, 0, nullptr, d_ok_d + off, d_msgs_d + (size_t)off * 32, 32, 32, d_h_d + off, S.d_P12, cur);
                 }
             }, 3, runs);
 
@@ -4497,8 +4845,8 @@ void run_sm9_full_benchmark(int runs) {
             GUOMI_CUDA_CHECK(cudaMalloc(&d_ks_d,  (size_t)N_PM * sizeof(U256)));
             GUOMI_CUDA_CHECK(cudaMalloc(&d_h1_d,  (size_t)N_PM * sizeof(U256)));
             GUOMI_CUDA_CHECK(cudaMalloc(&d_QB_d,  (size_t)N_PM * sizeof(G1Affine)));
-            k_fill_ids<<<(N_PM + 255) / 256, 256>>>(d_ids_d, N_PM);
-            k_fill_scalars<<<(N_PM + 255) / 256, 256>>>(d_ks_d, N_PM, 0x1020304050607080ULL);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_ids, (N_PM + 255) / 256, 256, 0, nullptr, d_ids_d, N_PM);
+            GUOMI_LAUNCH(MOD_SM9, k_fill_scalars, (N_PM + 255) / 256, 256, 0, nullptr, d_ks_d, N_PM, 0x1020304050607080ULL);
 
             size_t need_g1pm_d = align256((size_t)N_PM * sizeof(G1Affine))
                                + (size_t)N_PM * (sizeof(G1Affine) + sizeof(U256))
@@ -4518,20 +4866,18 @@ void run_sm9_full_benchmark(int runs) {
             int s16_pm = (N_PM + 15) / 16;
 
             res_ibe_encap_full = run_cuda_benchmark("SM9-IBE Encap (Full H1+QB)", N_PM, 0, [&]() {
-                k_sm9_h1_only<<<(N_PM + 255) / 256, 256>>>(d_h1_d, d_ids_d, 32, 32, 0x03u, N_PM);
+                GUOMI_LAUNCH(MOD_SM9, k_sm9_h1_only, (N_PM + 255) / 256, 256, 0, nullptr, d_h1_d, d_ids_d, 32, 32, 0x03u, N_PM);
                 run_g1_fixed_pipeline(d_QB_d, d_h1_d, T.d_p1_tbl, d_sc_d, N_PM, true);
-                k_g1_add_const_aff<16><<<(s16_pm + 63) / 64, 64>>>(d_QB_d, T.h_Ppub_e, N_PM, s16_pm);
+                GUOMI_LAUNCH_T(MOD_SM9, (k_g1_add_const_aff<16>), ku_k_g1_add_const_aff_16, (s16_pm + 63) / 64, 64, 0, nullptr, d_QB_d, T.h_Ppub_e, N_PM, s16_pm);
                 run_g1_pm_v5_pipeline(d_Cout_d, d_QB_d, d_ks_d, d_sc_d, N_PM);
                 for (int off = 0; off < N_PM; off += T_PM_C1) {
                     int cur = std::min(T_PM_C1, N_PM - off);
                     launch_gt_torus_s1_prep(d_N_d, d_D_d, d_F_d, d_s10_d, d_ks_d + off, T.d_gt_tbl, cur, T.gt_tier);
                     if ((cur % (4 * 32)) == 0 && cur <= 36864) {
-                        k_sm9_ibe_encap_full_fin<4, true, 32, 12><<<(cur / 4 + 31) / 32, 32>>>(
-                            d_K_d + (size_t)off * 32, 32, d_Cout_d + off,
+                        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_encap_full_fin<4, true, 32, 12>), ku_k_sm9_ibe_encap_full_fin_4_t_32_12, (cur / 4 + 31) / 32, 32, 0, nullptr, d_K_d + (size_t)off * 32, 32, d_Cout_d + off,
                             d_ids_d + (size_t)off * 32, 32, 32, d_N_d, d_D_d, d_F_d, cur / 4);
                     } else {
-                        k_sm9_ibe_encap_full_fin<16, true, 64, 8><<<(cur / 16 + 63) / 64, 64>>>(
-                            d_K_d + (size_t)off * 32, 32, d_Cout_d + off,
+                        GUOMI_LAUNCH_T(MOD_SM9, (k_sm9_ibe_encap_full_fin<16, true, 64, 8>), ku_k_sm9_ibe_encap_full_fin_16_t_64_8, (cur / 16 + 63) / 64, 64, 0, nullptr, d_K_d + (size_t)off * 32, 32, d_Cout_d + off,
                             d_ids_d + (size_t)off * 32, 32, 32, d_N_d, d_D_d, d_F_d, cur / 16);
                     }
                 }
@@ -4590,5 +4936,7 @@ void run_sm9_full_benchmark(int runs) {
     free_sm9_tables(T);
 }
 
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
 } // namespace sm9
-} // namespace guomi
+GUOMI_IMPL_NS_END

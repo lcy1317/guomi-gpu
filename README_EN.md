@@ -4,11 +4,11 @@
 
 > **License & Attribution Notice**: Provided for engineers and practitioners who have SM (Chinese commercial cryptography) computation optimization needs. Released under the [MIT License](LICENSE): any use, modification, integration, or redistribution **must NOT claim this project as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while retaining the original copyright and license notice.
 
-High-performance GPU acceleration framework for core SM cryptographic algorithms (**SM2 / SM3 / SM4 / SM9**), providing a primary **CUDA** backend, a **CPU** reference verification backend, and GB/T-compliant C++ batch APIs for application integration (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
+High-performance GPU acceleration framework for core SM cryptographic algorithms (**SM2 / SM3 / SM4 / SM9**), providing a primary **CUDA** backend, a cross-hardware **KUDA** Driver API backend (based on [EwokOS/KUDA](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda), with **zero `libcudart` linkage** in pure-KUDA builds and pluggable external-card BSP / `.kfatbin`/`.fatbin`/`.cubin` loading), a **CPU** reference verification backend, and GB/T-compliant C++ batch APIs (`OpenCL` HAL stub reserved and marked `[Planned]`).
 
-- **Version**: `v12.0` · **License**: [MIT License](LICENSE) · **Architectures**: `sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120`
-- **Compliance & Verification**: `35/35` independent GM/T standard vector & security boundary tests PASS (including Wuille-Maxwell `divsteps2`, SM2 zero-inverse forgery guards & strict DER, SM9 exact Frobenius $G_2$ subgroup checks & absorbing-zero `ZZZ==0` XYZZ, thread-safe SM4 `CTR128`/`CTR32`); includes a `20/20` GmSSL 3.x bidirectional interop suite and full post-benchmark batch verification
-- **Core Performance (RTX 5060 Ti, 10 idle runs)**: **`95.35%` UB** (24 deduplicated ops, all ≤100%) / **`95.51%` UB** (25-op compat; `99.47% / 99.46%` on prior v11 ruler) under stricter v12.0 first-principles bounds; Tier-3 host E2E (0 MB resident tables) reaches **`6.94M op/s`** SM2 sign, **`4.56M op/s`** SM2 verify, and **`1,037.87 Gbps`** Tier-2 padded SM3
+- **Version**: `v12.0` (`KUDA` branch) · **License**: [MIT License](LICENSE) (vendored upstream `libkuda` core under [Apache-2.0](third_party/kuda/LICENSE)) · **Architectures**: `sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120` + external KUDA BSP cards
+- **Compliance & Verification**: `35/35` independent GM/T standard vector & security boundary tests PASS on both native CUDA and pure KUDA (including Wuille-Maxwell `divsteps2`, SM2 zero-inverse forgery guards & strict DER, SM9 exact Frobenius $G_2$ subgroup checks & absorbing-zero `ZZZ==0` XYZZ, thread-safe SM4 `CTR128`/`CTR32`); includes a `20/20` GmSSL 3.x bidirectional interop suite and full post-benchmark batch verification
+- **Core Performance (RTX 5060 Ti, 10 idle runs)**: Native CUDA attains **`95.35%` UB** (24 deduplicated ops) / **`95.51%` UB** (25-op compat); **Pure KUDA (zero `libcudart`) achieves `99.90%` geometric mean parity vs native CUDA across all 32 ops (`98.35%–101.57%`) and `95.27%` / `95.40%` UB** (SM2 Sign `267.96M op/s`, Pairing `1.474M op/s`, SM3 Multi-Block `2,842.48 Gbps`, SM4-ECB `1,502.15 Gbps`, SM4-CTR BS32 `1,486.17 Gbps`)
 - **12-GPU Fleet Matrix**: All **12 GPUs** (**7 Dedicated Bare-Metal + 5 Vast.ai Reference**) unified at **`v12.0`** with `360/360` verified matrix rows and `35/35` compliance PASS — including an identical **RTX 3080 (`sm_86`, 68 SMs)** directly benchmarked against GAPS Table 4 (**`5.92×`** Pairing, **`31.54×`** GT fixed) · **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)**
 
 ---
@@ -18,19 +18,32 @@ High-performance GPU acceleration framework for core SM cryptographic algorithms
 ```bash
 export PATH=/usr/local/cuda/bin:$PATH
 
-# 1. Build (zero external dependencies; multi-arch 80;86;89;90;100;120 supported)
+# 1. Build: unified dual CUDA + KUDA backend (runtime switch via --backend / GUOMI_GPU_BACKEND)
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120 \
       -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc
 cmake --build build -j$(nproc)
 
+# 1b. Pure-KUDA build (ZERO libcudart linked; runs solely through upstream libkuda + BSP)
+cmake -B build_kuda -DCMAKE_BUILD_TYPE=Release \
+      -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON -DGUOMI_KUDA_ARCHITECTURES=120
+cmake --build build_kuda -j$(nproc)
+ldd ./build_kuda/bench_all   # verifies zero libcudart dependency
+
+# 1c. External hardware card / EwokOS KUDA BSP build (runtime .kfatbin/.fatbin/.cubin loading)
+#   cmake -B build_ext -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON \
+#         -DGUOMI_KUDA_EMBED_MODULES=OFF \
+#         -DGUOMI_KUDA_EXTERNAL_DIR=/path/to/ewokos/kuda \
+#         -DGUOMI_KUDA_BSP_LIB=/path/to/libkudabsp.a
+#   GUOMI_KUDA_MODULE_DIR=/path/to/card_modules ./build_ext/test_all
+
 # 2. Compliance & security boundary suite (35 tests) + minimal integration demo
-./build/test_all
-./build/demo_guomi
+./build_kuda/test_all
+./build_kuda/demo_guomi
 
 # 3. Benchmarks: Tier-1/2 kernels & schemes + Tier-3 host E2E + true cold start
-./build/bench_all --runs 10
-./build/bench_e2e --runs 10
-./build/bench_e2e --cold sm2_keygen   # options: sm3|sm4_ctr|sm4_ecb|sm2_keygen|sm9_{ibs,ibe,ka}_keygen
+./build/bench_all --backend kuda --runs 10    # or ./build_kuda/bench_all --runs 10
+./build_kuda/bench_e2e --runs 10
+./build_kuda/bench_e2e --cold sm2_keygen      # options: sm3|sm4_ctr|sm4_ecb|sm2_keygen|sm9_{ibs,ibe,ka}_keygen
 
 # 4. (Optional) GmSSL 3.x bidirectional interop suite
 cmake -B build -DGUOMI_GMSSL_DIR=/path/to/GmSSL
@@ -162,24 +175,49 @@ To match the exact GAPS (*Cybersecurity* 2024, Table 3) GPU hardware (**RTX 3080
 | Backend | Target Platform | Notes | Status |
 | :--- | :--- | :--- | :---: |
 | `cuda` | NVIDIA GPU (`sm_80..sm_120`) | Parity-Split `mul/sqr/mont_red`, R64 Deferred-Carry, L2-pinned tables, Fused `OCC=12` Torus, 256-bit `LDG/STG`, Dual-DC `UR` SM3, 91-LOP3 BS32 | **Completed** |
+| `kuda` | Heterogeneous / External Cards & Linux NV Driver | Upstream [EwokOS/KUDA](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda) `libkuda` Driver API (zero `libcudart` in pure-KUDA builds, 142 short `extern "C"` kernels, zero `cudaMemcpyToSymbol`, runtime `GUOMI_KUDA_MODULE_DIR` & external BSP); RTX 5060 Ti 32-op geometric mean **`99.90%`** of native CUDA (`95.27%` UB) | **Completed** |
 | `cpu` | x86_64 / ARM64 | Reference SM3/SM4 implementations and host-side SM2 `ZA`/DER verification helpers | **Completed** |
 | `opencl` | AMD / Intel / ARM GPU | Cross-vendor OpenCL kernels (HAL stub reserved) | Planned |
-| `kuda` | Heterogeneous / Edge | Compatibility layer based on [EwokOS/KUDA](https://github.com/MisaZhu/ewokos) (HAL stub reserved) | Planned |
 
 ```text
 guomi-gpu/
 ├── include/guomi_gpu/          # backend.h, guomi_all.h, sm2.h, sm3.h, sm4.h, sm9.h
+├── third_party/kuda/           # Upstream EwokOS libkuda core (Apache-2.0, incl. sm_100/sm_120 patch notes)
+├── scripts/embed_fatbin.py     # Offline .fatbin/.kfatbin/.cubin C-array embedder
 ├── src/
-│   ├── core/                   # backend_selector.cpp, algorithm_registry.cpp, bench_utils.h
+│   ├── core/                   # backend_selector.cpp, backend_dispatch.cpp, algorithm_registry.cpp, gpu_launch.h, bench_utils.h
 │   └── backends/
-│       ├── cuda/{sm2,sm3,sm4,sm9}/   # CUDA kernels & public APIs (incl. sm2_g_comb.cuh)
-│       ├── cpu/sm3_sm4_cpu.cpp       # CPU reference verification backend
-│       └── {opencl,kuda}/            # [Planned] Cross-backend HAL stubs
+│       ├── cuda/{sm2,sm3,sm4,sm9}/   # 3-mode shared kernels & host orchestration (CUDA / KUDA_DEVICE_ONLY / KUDA_HOST_ONLY)
+│       ├── kuda/                     # kuda_bsp_nvdriver.c, kuda_runtime.{h,cpp}, kuda_compat.h, kuda_sm{2,3,4,9,9_api}.cpp
+│       ├── cpu/{sm2_cpu,sm3_sm4_cpu}.cpp  # CPU reference verification backend
+│       └── opencl/                   # [Planned] OpenCL HAL stub
 ├── examples/demo_guomi.cpp     # Minimal SM2 / SM3 / SM4 / SM9 integration example
 ├── tests/                      # test_all.cu (35 compliance/edge tests), test_gmssl_interop.cu (20 tests)
 ├── benchmarks/                 # bench_all.cu, bench_e2e.cu, standalone benches & results/*.csv
 └── docs/index.html             # Zero-dependency 12-GPU interactive comparison dashboard (360 rows)
 ```
+
+### 4.3 Pure KUDA vs Native CUDA Parity (RTX 5060 Ti `sm_120`, 10-Run Mean)
+
+Pure-KUDA builds (`-DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON`, verified zero `libcudart` via `ldd`) pass all `35/35` compliance tests, `bench_e2e`, and `GUOMI_KUDA_MODULE_DIR` disk-loaded module checks, achieving **`99.90%` geometric mean parity** across all 32 Tier-1/2 operators (`98.35%–101.57%`, stricter v12 UB **`95.27%`** Dedup / **`95.40%`** Compat):
+
+| Representative Operator | Native CUDA v12.0 | **Pure KUDA (0 `libcudart`)** | KUDA / CUDA |
+| :--- | ---: | ---: | ---: |
+| **SM2 Sign** *(Tier-1)* | 265,040,411 op/s | **267,962,744 op/s** | `+1.10%` |
+| **SM2 Fixed PMul** *(Tier-1)* | 262,901,251 op/s | **263,244,316 op/s** | `+0.13%` |
+| **SM2 Verify** *(Tier-1)* | 11,284,824 op/s | **11,181,610 op/s** | `-0.91%` |
+| **SM2 Unknown PMul** *(Tier-1)* | 11,785,967 op/s | **11,658,356 op/s** | `-1.08%` |
+| **SM3 64B Batch (64 MiB)** *(Tier-1)* | 2,117.91 Gbps | **2,136.54 Gbps** | `+0.88%` |
+| **SM3 Multi-Block (360 MiB)** *(Tier-1)* | 2,843.06 Gbps | **2,842.48 Gbps** | `-0.02%` |
+| **SM4-CTR Bitsliced-32 (108 MiB)** *(Tier-1)* | 1,494.45 Gbps | **1,486.17 Gbps** | `-0.55%` |
+| **SM4-ECB 0-BC 32KB (108 MiB)** *(Tier-1)* | 1,479.00 Gbps | **1,502.15 Gbps** | `+1.57%` |
+| **SM9 Pairing `e(P1, P2)`** *(Tier-1)* | 1,469,159 op/s | **1,474,204 op/s** | `+0.34%` |
+| **SM9 G1 PM / G1 fixed PM** *(Tier-1)* | 12.59M / 200.29M | **12.49M / 196.99M** | `-0.76% / -1.65%` |
+| **SM9 G2 PM / G2 fixed PM** *(Tier-1)* | 5.729M / 69.34M | **5.738M / 69.35M** | `+0.16% / +0.02%` |
+| **SM9 GT Exp / GT fixed Exp** *(Tier-1)* | 3.446M / 33.93M | **3.462M / 34.03M** | `+0.47% / +0.29%` |
+| **SM9-IBS Verify (Full `H1+P`)** *(Tier-2)* | 1,355,902 op/s | **1,360,806 op/s** | `+0.36%` |
+| **SM9-IBE Decap / SM9-KA SKeyGen** *(Tier-2)* | 1.463M / 986.7K | **1.468M / 988.4K** | `+0.35% / +0.17%` |
+| **32-Op GeoMean & Stricter v12 UB** | `95.35%` Dedup UB | **`95.27%` Dedup UB** | **`99.90%`** |
 
 ---
 
@@ -202,7 +240,8 @@ guomi-gpu/
 ## 6. License, Attribution Notice & References
 
 - **Open-Source License & Attribution**: Licensed under the **[MIT License](LICENSE)**. Any individual, team, or organization using, modifying, integrating, or redistributing this project (in whole or in part, including source code, algorithmic implementations, or benchmark data) **must NOT claim it as self-developed / original in-house work**, and **must clearly attribute the original source (`guomi-gpu` / `lcy1317`)** while preserving the original copyright and [MIT License](LICENSE) notice.
-- **Roadmap**: OpenCL cross-vendor backend, KUDA compatibility layer, SM4-GCM authenticated encryption, and Python / Go bindings.
+- **Roadmap**: OpenCL cross-vendor backend, SM4-GCM authenticated encryption, and Python / Go bindings (KUDA backend completed and verified on the `KUDA` branch).
+- **Third-Party Attribution**: The vendored KUDA core originates from [MisaZhu/ewokos.projects/kuda](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda) (Apache-2.0; see [`third_party/kuda/UPSTREAM.md`](third_party/kuda/UPSTREAM.md)).
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO, 2025.

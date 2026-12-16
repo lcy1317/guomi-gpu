@@ -4,11 +4,11 @@
 
 > **开源与署名声明**：本项目供有 SM（国密）计算优化需求的人使用，基于 [MIT License](LICENSE) 开源。任何使用、修改、集成或再分发**不得声称自研**，必须明确标注原始来源（`guomi-gpu` / `lcy1317`）并保留原始版权与许可声明。
 
-面向国密核心算法（**SM2 / SM3 / SM4 / SM9**）的高性能 GPU 加速框架，提供 **CUDA** 主力后端、**CPU** 参考对拍后端与面向应用集成的 GB/T 标准 C++ 批量 API（`OpenCL` / `KUDA` 已预留 HAL 接口，标注 `[待完成]`）。
+面向国密核心算法（**SM2 / SM3 / SM4 / SM9**）的高性能 GPU 加速框架，提供 **CUDA** 主力后端、**KUDA** 跨硬件 Driver API 后端（基于 [EwokOS/KUDA](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda)，纯 KUDA 构建**零 `libcudart` 依赖**，支持外部卡 BSP 与 `.kfatbin`/`.fatbin`/`.cubin` 运行时加载）、**CPU** 参考对拍后端与面向应用集成的 GB/T 标准 C++ 批量 API（`OpenCL` 已预留 HAL 接口，标注 `[待完成]`）。
 
-- **当前版本**：`v12.0` · **开源协议**：[MIT License](LICENSE) · **支持架构**：`sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120`
-- **合规与验证**：`35/35` 独立 GM/T 标准向量与安全边界测试 PASS（含 Wuille-Maxwell `divsteps2`、SM2 零模逆伪造防护与严格 DER、SM9 精确 Frobenius $G_2$ 子群校验与吸收零 `ZZZ==0` 精确 XYZZ、SM4 无锁 `CTR128`/`CTR32`）；内置 `20/20` GmSSL 3.x 跨库双向互操作套件与全量批输出校验
-- **核心性能（RTX 5060 Ti, 10 轮静置）**：v12.0 更严硬件/算法理论上限达成度 **`95.35%` UB**（24 项去重，全部 ≤100%）/ **`95.51%` UB**（25 项兼容；沿用 v11 基线尺达 `99.47% / 99.46%`）；Tier-3 主机端到端（0 MB 常驻表）SM2 签名 **`6.94M op/s`**、验签 **`4.56M op/s`**，SM3 完整填充消息 Tier-2 达 **`1,037.87 Gbps`**
+- **当前版本**：`v12.0` (`KUDA` 分支) · **开源协议**：[MIT License](LICENSE)（内嵌上游 `libkuda` 核心遵循 [Apache-2.0](third_party/kuda/LICENSE)）· **支持架构**：`sm_80 / sm_86 / sm_89 / sm_90 / sm_100 / sm_120` + 外部 KUDA BSP 目标卡
+- **合规与验证**：`35/35` 独立 GM/T 标准向量与安全边界测试 PASS（CUDA 与纯 KUDA 均 35/35 全过，含 Wuille-Maxwell `divsteps2`、SM2 零模逆伪造防护与严格 DER、SM9 精确 Frobenius $G_2$ 子群校验与吸收零 `ZZZ==0` 精确 XYZZ、SM4 无锁 `CTR128`/`CTR32`）；内置 `20/20` GmSSL 3.x 跨库双向互操作套件与全量批输出校验
+- **核心性能（RTX 5060 Ti, 10 轮静置）**：原生 CUDA 达 v12.0 更严上限 **`95.35%` UB**（24 项去重）/ **`95.51%` UB**（25 项兼容）；**纯 KUDA 后端（零 `libcudart`）全 32 项算子几何平均达原生 CUDA 的 `99.90%`（区间 `98.35%–101.57%`），达成 `95.27%` / `95.40%` UB**（SM2 Sign `267.96M op/s`、Pairing `1.474M op/s`、SM3 Multi-Block `2,842.48 Gbps`、SM4-ECB `1,502.15 Gbps`、SM4-CTR BS32 `1,486.17 Gbps`）
 - **全域实测矩阵**：全部 **12 款 GPU**（**7 款自有裸机 + 5 款 Vast.ai 云端参考**）均已统一升级至 **`v12.0`** 完成 `360/360` 全算子实测与 `35/35` 合规校验；含同款 **RTX 3080 (`sm_86`, 68 SMs)** 直接同卡对拍 GAPS 论文 Table 4（Pairing **`5.92×`**，GT fixed **`31.54×`**）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)**
 
 ---
@@ -18,19 +18,32 @@
 ```bash
 export PATH=/usr/local/cuda/bin:$PATH
 
-# 1. 编译（无需外部依赖；多架构支持 80;86;89;90;100;120）
+# 1. 编译：默认同时启用 CUDA + KUDA 双后端（运行时可通过 --backend / GUOMI_GPU_BACKEND 切换）
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120 \
       -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc
 cmake --build build -j$(nproc)
 
+# 1b. 纯 KUDA 构建（完全不链接 libcudart，仅通过上游 libkuda + BSP 驱动执行）
+cmake -B build_kuda -DCMAKE_BUILD_TYPE=Release \
+      -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON -DGUOMI_KUDA_ARCHITECTURES=120
+cmake --build build_kuda -j$(nproc)
+ldd ./build_kuda/bench_all   # 确认零 libcudart 依赖
+
+# 1c. 外部硬件卡 / EwokOS KUDA BSP 部署（支持运行时替换 .kfatbin/.fatbin/.cubin）
+#   cmake -B build_ext -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON \
+#         -DGUOMI_KUDA_EMBED_MODULES=OFF \
+#         -DGUOMI_KUDA_EXTERNAL_DIR=/path/to/ewokos/kuda \
+#         -DGUOMI_KUDA_BSP_LIB=/path/to/libkudabsp.a
+#   GUOMI_KUDA_MODULE_DIR=/path/to/card_modules ./build_ext/test_all
+
 # 2. 标准合规与安全边界测试（35 项）+ 应用集成示例
-./build/test_all
-./build/demo_guomi
+./build_kuda/test_all
+./build_kuda/demo_guomi
 
 # 3. 性能基准：Tier-1/2 内核与协议 + Tier-3 主机端到端 + 全新进程真冷启动
-./build/bench_all --runs 10
-./build/bench_e2e --runs 10
-./build/bench_e2e --cold sm2_keygen   # 可选: sm3|sm4_ctr|sm4_ecb|sm2_keygen|sm9_{ibs,ibe,ka}_keygen
+./build/bench_all --backend kuda --runs 10    # 或直接运行 ./build_kuda/bench_all --runs 10
+./build_kuda/bench_e2e --runs 10
+./build_kuda/bench_e2e --cold sm2_keygen      # 可选: sm3|sm4_ctr|sm4_ecb|sm2_keygen|sm9_{ibs,ibe,ka}_keygen
 
 # 4. （可选）GmSSL 3.x 双向跨库互操作测试套件
 cmake -B build -DGUOMI_GMSSL_DIR=/path/to/GmSSL
@@ -162,24 +175,49 @@ cmake --build build --target test_gmssl_interop -j$(nproc)
 | 后端 | 目标平台 | 说明 | 状态 |
 | :--- | :--- | :--- | :---: |
 | `cuda` | NVIDIA GPU (`sm_80..sm_120`) | 奇偶分轨 `mul/sqr/mont_red`、R64 延迟进位、L2 驻留表、融合 `OCC=12` Torus、256-bit `LDG/STG`、双常数纯 `UR` SM3、91-LOP3 BS32 | **已完成** |
+| `kuda` | 异构 / 外部加速卡 & Linux NV Driver | 基于上游 [EwokOS/KUDA](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda) `libkuda` Driver API（纯 KUDA 构建零 `libcudart`、142 个短 `extern "C"` 内核、零 `cudaMemcpyToSymbol`、支持 `GUOMI_KUDA_MODULE_DIR` 与外部 BSP）；RTX 5060 Ti 32 项算子几何平均达原生 CUDA **`99.90%`**（`95.27%` UB） | **已完成** |
 | `cpu` | x86_64 / ARM64 | SM3/SM4 参考实现及 SM2 `ZA`/DER 主机端辅助对拍 | **已完成** |
 | `opencl` | AMD / Intel / ARM GPU | 跨厂商 OpenCL 内核（已预留 HAL Stub） | 待完成 |
-| `kuda` | 异构 / 边缘设备 | 基于 [EwokOS/KUDA](https://github.com/MisaZhu/ewokos) 的兼容层（已预留 HAL Stub） | 待完成 |
 
 ```text
 guomi-gpu/
 ├── include/guomi_gpu/          # backend.h, guomi_all.h, sm2.h, sm3.h, sm4.h, sm9.h
+├── third_party/kuda/           # 上游 EwokOS libkuda 核心源码（Apache-2.0，含 sm_100/sm_120 补丁说明）
+├── scripts/embed_fatbin.py     # 离线 .fatbin/.kfatbin/.cubin 嵌入式 C 数组生成脚本
 ├── src/
-│   ├── core/                   # backend_selector.cpp, algorithm_registry.cpp, bench_utils.h
+│   ├── core/                   # backend_selector.cpp, backend_dispatch.cpp, algorithm_registry.cpp, gpu_launch.h, bench_utils.h
 │   └── backends/
-│       ├── cuda/{sm2,sm3,sm4,sm9}/   # CUDA 内核与公开 API 实现（含 sm2_g_comb.cuh）
-│       ├── cpu/sm3_sm4_cpu.cpp       # CPU 参考对拍实现
-│       └── {opencl,kuda}/            # [待完成] 跨后端 HAL Stub
+│       ├── cuda/{sm2,sm3,sm4,sm9}/   # 三模式共享内核与宿主逻辑（CUDA / KUDA_DEVICE_ONLY / KUDA_HOST_ONLY）
+│       ├── kuda/                     # kuda_bsp_nvdriver.c, kuda_runtime.{h,cpp}, kuda_compat.h, kuda_sm{2,3,4,9,9_api}.cpp
+│       ├── cpu/{sm2_cpu,sm3_sm4_cpu}.cpp  # CPU 参考对拍实现
+│       └── opencl/                   # [待完成] OpenCL HAL Stub
 ├── examples/demo_guomi.cpp     # SM2 / SM3 / SM4 / SM9 最小应用集成示例
 ├── tests/                      # test_all.cu (35 项合规与边界测试), test_gmssl_interop.cu (20 项)
 ├── benchmarks/                 # bench_all.cu, bench_e2e.cu, 各算法独立基准与 results/*.csv
 └── docs/index.html             # 零依赖 12-GPU 交互对比看板（360 行全量数据）
 ```
+
+### 4.3 KUDA vs 原生 CUDA 同卡对标（RTX 5060 Ti `sm_120`, 10 轮均值）
+
+纯 KUDA 构建（`-DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_KUDA=ON`，`ldd` 验证零 `libcudart`）在本地 RTX 5060 Ti 上通过全部 `35/35` 合规测试、`bench_e2e` 全量校验与 `GUOMI_KUDA_MODULE_DIR` 外部模块加载验证，32 项 Tier-1/2 算子几何平均达原生 CUDA `v12.0` 的 **`99.90%`**（区间 `98.35%–101.57%`，v12 严标 `95.27%` Dedup / `95.40%` Compat UB）：
+
+| 代表算子 | 原生 CUDA v12.0 | **纯 KUDA (零 `libcudart`)** | KUDA / CUDA |
+| :--- | ---: | ---: | ---: |
+| **SM2 Sign** *(Tier-1)* | 265,040,411 op/s | **267,962,744 op/s** | `+1.10%` |
+| **SM2 Fixed PMul** *(Tier-1)* | 262,901,251 op/s | **263,244,316 op/s** | `+0.13%` |
+| **SM2 Verify** *(Tier-1)* | 11,284,824 op/s | **11,181,610 op/s** | `-0.91%` |
+| **SM2 Unknown PMul** *(Tier-1)* | 11,785,967 op/s | **11,658,356 op/s** | `-1.08%` |
+| **SM3 64B Batch (64 MiB)** *(Tier-1)* | 2,117.91 Gbps | **2,136.54 Gbps** | `+0.88%` |
+| **SM3 Multi-Block (360 MiB)** *(Tier-1)* | 2,843.06 Gbps | **2,842.48 Gbps** | `-0.02%` |
+| **SM4-CTR Bitsliced-32 (108 MiB)** *(Tier-1)* | 1,494.45 Gbps | **1,486.17 Gbps** | `-0.55%` |
+| **SM4-ECB 0-BC 32KB (108 MiB)** *(Tier-1)* | 1,479.00 Gbps | **1,502.15 Gbps** | `+1.57%` |
+| **SM9 Pairing `e(P1, P2)`** *(Tier-1)* | 1,469,159 op/s | **1,474,204 op/s** | `+0.34%` |
+| **SM9 G1 PM / G1 fixed PM** *(Tier-1)* | 12.59M / 200.29M | **12.49M / 196.99M** | `-0.76% / -1.65%` |
+| **SM9 G2 PM / G2 fixed PM** *(Tier-1)* | 5.729M / 69.34M | **5.738M / 69.35M** | `+0.16% / +0.02%` |
+| **SM9 GT Exp / GT fixed Exp** *(Tier-1)* | 3.446M / 33.93M | **3.462M / 34.03M** | `+0.47% / +0.29%` |
+| **SM9-IBS Verify (Full `H1+P`)** *(Tier-2)* | 1,355,902 op/s | **1,360,806 op/s** | `+0.36%` |
+| **SM9-IBE Decap / SM9-KA SKeyGen** *(Tier-2)* | 1.463M / 986.7K | **1.468M / 988.4K** | `+0.35% / +0.17%` |
+| **全 32 项算子几何平均 & v12 严标 UB** | `95.35%` Dedup UB | **`95.27%` Dedup UB** | **`99.90%`** |
 
 ---
 
@@ -202,7 +240,8 @@ guomi-gpu/
 ## 6. 开源声明、许可证与参考文献
 
 - **开源许可与署名声明**：本项目基于 **[MIT License](LICENSE)** 开源。任何个人、团队或机构在使用、修改、二次开发、集成或再分发本项目（全部或部分代码、算法实现及性能数据）时，**不得声称自研**，必须明确标注原始来源（`guomi-gpu` / `lcy1317`），并完整保留原始版权声明与 [MIT License](LICENSE) 许可文本。
-- **后续规划**：OpenCL 跨厂商后端、KUDA 兼容层、SM4-GCM 认证加密及 Python / Go 绑定。
+- **后续规划**：OpenCL 跨厂商后端、SM4-GCM 认证加密及 Python / Go 绑定（KUDA 后端已在 `KUDA` 分支完成并验证）。
+- **第三方组件致谢**：KUDA 核心层取自 [MisaZhu/ewokos.projects/kuda](https://github.com/MisaZhu/ewokos.projects/tree/main/kuda)（Apache-2.0 协议，详见 [`third_party/kuda/UPSTREAM.md`](third_party/kuda/UPSTREAM.md)）。
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO, 2025.

@@ -9,7 +9,11 @@
 #include <vector>
 #include <algorithm>
 #include <cerrno>
+#ifdef GUOMI_KUDA_HOST_ONLY
+#include "backends/kuda/kuda_compat.h"
+#else
 #include <cuda_runtime.h>
+#endif
 #if defined(__linux__)
 #include <fcntl.h>
 #include <unistd.h>

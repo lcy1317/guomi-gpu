@@ -7,6 +7,7 @@
 //   3. Low-register fp4_sqr_lo & OCC=12 Absorbing-ZZZ==0 Exact G2 XYZZ / G2 PM
 // ============================================================================
 #include "sm9_curve.cuh"
+#include "core/gpu_launch.h"
 
 namespace guomi {
 namespace sm9 {
@@ -601,7 +602,7 @@ __device__ __forceinline__ void sm9_line_add_v11(
     fp2_mul_in(T.Z, T.Z, E);
 }
 
-__global__ __launch_bounds__(64, 4)
+GUOMI_KERNEL __launch_bounds__(64, 4)
 void k_sm9_miller_v6(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
                      const G2Affine* __restrict__ Qs, int n, int* __restrict__ d_cnt) {
     __shared__ uint32_t s_f[96 * 64]; // 24,576 B/block x 4 blocks = 96 KiB/SM -> FULL 8 warps/SM!
@@ -927,6 +928,7 @@ __device__ __forceinline__ void fp12_frob_j_coop3(Fp2& y0, Fp2& y1, int j, bool 
 // ============================================================================
 // 4. Pairing Final Exponentiation v6.0 Kernels (OCC=12 -> +6% to +20%!)
 // ============================================================================
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 12)
 void k_exp_t_p1_v6(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, int n, int* __restrict__ d_cnt) {
     while (true) {
@@ -954,9 +956,10 @@ void k_exp_t_p1_v6(KaraComp* __restrict__ d_kc, const Fp12* __restrict__ d_in, i
         d_kc[i] = kc;
     }
 }
+#endif
 
 // v11.0 OCC=16 Lockstep 2-Lane Cooperative Karabina 40-step loop (0% warp divergence on side 0/1!)
-__global__ __launch_bounds__(32, 16)
+GUOMI_KERNEL __launch_bounds__(32, 16)
 void k_exp_t_p1_v7_coop2(KaraComp* __restrict__ d_kc, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31;
     int grp = lane >> 1, side = lane & 1;
@@ -994,7 +997,7 @@ void k_exp_t_p1_v7_coop2(KaraComp* __restrict__ d_kc, int n, int* __restrict__ d
 }
 
 // v8.0 3-Lane Cooperative Final-Exp Easy Finish + Free a^3 = f^2*f & a^7 = (a^3)^2*f!
-__global__ __launch_bounds__(32, 8)
+GUOMI_KERNEL __launch_bounds__(32, 8)
 void k_fe_easy_fin_coop3(Fp12* __restrict__ d_f, Fp12* __restrict__ d_P, Fp12* __restrict__ d_a7,
                          KaraComp* __restrict__ d_kc, const Fp2* __restrict__ d_Finv,
                          int n, int* __restrict__ d_cnt) {
@@ -1043,9 +1046,8 @@ void k_fe_easy_fin_coop3(Fp12* __restrict__ d_f, Fp12* __restrict__ d_P, Fp12* _
 // v8.0 Optimal 6-Mul {1,3,7} exp_t Tail + 40-Step Karabina (ONLY 5 loop muls + 21 sqrs! Saves 9 fp12_muls vs v7.0!)
 // Exact identity: t = 0x600000000058F98A = 3*2^61 + 3*2^21 - 7*2^16 - 3*2^9 - 7*2^4 - 3*2^1
 template<bool EMIT_KC = false>
-__global__ __launch_bounds__(32, 8)
-void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __restrict__ d_a7,
-                      KaraComp* __restrict__ d_kc_next, int n, int* __restrict__ d_cnt) {
+__device__ __forceinline__
+void k_exp_t_p3_coop3_body(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __restrict__ d_a7, KaraComp* __restrict__ d_kc_next, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -1098,6 +1100,20 @@ void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __r
         }
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool EMIT_KC = false>
+__global__ __launch_bounds__(32, 8) void k_exp_t_p3_coop3(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __restrict__ d_a7, KaraComp* __restrict__ d_kc_next, int n, int* __restrict__ d_cnt) {
+    k_exp_t_p3_coop3_body<EMIT_KC>(d_r, d_a3, d_a7, d_kc_next, n, d_cnt);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_exp_t_p3_coop3_f(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __restrict__ d_a7, KaraComp* __restrict__ d_kc_next, int n, int* __restrict__ d_cnt) {
+    k_exp_t_p3_coop3_body<false>(d_r, d_a3, d_a7, d_kc_next, n, d_cnt);
+}
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_exp_t_p3_coop3_t(Fp12* __restrict__ d_r, Fp12* __restrict__ d_a3, Fp12* __restrict__ d_a7, KaraComp* __restrict__ d_kc_next, int n, int* __restrict__ d_cnt) {
+    k_exp_t_p3_coop3_body<true>(d_r, d_a3, d_a7, d_kc_next, n, d_cnt);
+}
+#endif
 
 // v11.0 Zero-ABI-Spill ILP=2 Lazy-Reload Scott Combine (inlined fp12_mul_coop3_x2_in!)
 __device__ __forceinline__ void fe_combine_core_coop3(
@@ -1170,10 +1186,8 @@ __device__ __forceinline__ void fe_combine_core_coop3(
 }
 
 template<bool TO_NORM = false>
-__global__ __launch_bounds__(32, 8)
-void k_fe_combine_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
-                        const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2,
-                        const Fp12* __restrict__ d_ft3, int n) {
+__device__ __forceinline__
+void k_fe_combine_coop3_body(Fp12* __restrict__ out, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
     int lane = threadIdx.x & 31;
     unsigned mask = 0xFFFFFFFFu;
     int grp = (lane < 30) ? (lane / 3) : 0, r = (lane < 30) ? (lane - grp * 3) : 0, base = grp * 3;
@@ -1190,13 +1204,25 @@ void k_fe_combine_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_f,
         reinterpret_cast<Fp2*>(&out[i].c1)[r] = o1;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool TO_NORM = false>
+__global__ __launch_bounds__(32, 8) void k_fe_combine_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    k_fe_combine_coop3_body<TO_NORM>(out, d_f, d_ft1, d_ft2, d_ft3, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_fe_combine_coop3_f(Fp12* __restrict__ out, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    k_fe_combine_coop3_body<false>(out, d_f, d_ft1, d_ft2, d_ft3, n);
+}
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_fe_combine_coop3_t(Fp12* __restrict__ out, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    k_fe_combine_coop3_body<true>(out, d_f, d_ft1, d_ft2, d_ft3, n);
+}
+#endif
 
 // Zero-spill 3-lane cooperative w = e(S, P) * g^h (writes to L2-hot tile for 100%-warp-active H2 kernel!)
 template<bool TO_NORM = false>
-__global__ __launch_bounds__(32, 8)
-void k_sm9_ibs_verify_mul_coop3(Fp12* __restrict__ w_out, const Fp12* __restrict__ gt_h,
-                                const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1,
-                                const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+__device__ __forceinline__
+void k_sm9_ibs_verify_mul_coop3_body(Fp12* __restrict__ w_out, const Fp12* __restrict__ gt_h, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -1218,6 +1244,17 @@ void k_sm9_ibs_verify_mul_coop3(Fp12* __restrict__ w_out, const Fp12* __restrict
         reinterpret_cast<Fp2*>(&w_out[i].c1)[r] = w1_r;
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool TO_NORM = false>
+__global__ __launch_bounds__(32, 8) void k_sm9_ibs_verify_mul_coop3(Fp12* __restrict__ w_out, const Fp12* __restrict__ gt_h, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    k_sm9_ibs_verify_mul_coop3_body<TO_NORM>(w_out, gt_h, d_f, d_ft1, d_ft2, d_ft3, n);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_sm9_ibs_verify_mul_coop3_t(Fp12* __restrict__ w_out, const Fp12* __restrict__ gt_h, const Fp12* __restrict__ d_f, const Fp12* __restrict__ d_ft1, const Fp12* __restrict__ d_ft2, const Fp12* __restrict__ d_ft3, int n) {
+    k_sm9_ibs_verify_mul_coop3_body<true>(w_out, gt_h, d_f, d_ft1, d_ft2, d_ft3, n);
+}
+#endif
 
 // Stream a 3-lane-distributed Montgomery Fp12 (w0_r, w1_r) into lane r==0's Sm3StreamDev
 // in exact GB/T 38635.2 / GmSSL 384-byte canonical order: c1.c2, c0.c1, c0.c2, c1.c0, c1.c1, c0.c0
@@ -1235,6 +1272,7 @@ __device__ __forceinline__ void sm3_stream_fp12_mont_coop3(
 }
 
 // GB/T 38635.2 SM9-IBE KEM Decap: w = e(C, de_B), K = KDF(C_64B || w_384B || ID_B, klen)
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_fe_combine_decap_coop3(uint8_t* __restrict__ K_out, int klen,
                               const G1Affine* __restrict__ Cs,
@@ -1263,8 +1301,10 @@ void k_fe_combine_decap_coop3(uint8_t* __restrict__ K_out, int klen,
         st.finish_kdf(K_out + (size_t)i * klen, klen);
     }
 }
+#endif
 
 // GB/T 38635.2 SM9-IBS Verify: w = e(S, P) * g^h, h2 = H2(0x02 || M || w_384B, N), check h in [1,N-1] & h2==h
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 8)
 void k_sm9_ibs_verify_combine_coop3(uint8_t* __restrict__ ok_out,
                                     const uint8_t* __restrict__ msgs, int msg_len, int msg_stride,
@@ -1307,6 +1347,7 @@ void k_sm9_ibs_verify_combine_coop3(uint8_t* __restrict__ ok_out,
         ok_out[i] = (h_valid && diff == 0u) ? 1u : 0u;
     }
 }
+#endif
 
 // ============================================================================
 // 5. L2-Hot Single-Launch 3-Lane Cooperative 4D GLS GT Exp & KA SKeyGen
@@ -1315,6 +1356,7 @@ __device__ __constant__ uint8_t DC_GT_PRE_A_V6[11] = { 1, 1, 2, 3, 1, 2, 3, 4, 5
 __device__ __constant__ uint8_t DC_GT_PRE_B_V6[11] = { 2, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8 };
 __device__ __constant__ uint8_t DC_GT_PRE_D_V6[11] = { 3, 5, 6, 7, 9,10,11,12,13,14,15 };
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 12)
 void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15,
                               const Fp12* __restrict__ gs, const U256* __restrict__ ks,
@@ -1389,7 +1431,9 @@ void k_sm9_gt_exp_fused_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl15
         }
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 12)
 void k_sm9_ka_skeygen_s3_fused_coop3(U256* __restrict__ SK_out, Fp12* __restrict__ d_tbl15,
                                      const Fp12* __restrict__ g1_in, const U256* __restrict__ rA,
@@ -1472,13 +1516,14 @@ void k_sm9_ka_skeygen_s3_fused_coop3(U256* __restrict__ SK_out, Fp12* __restrict
         }
     }
 }
+#endif
 
 // ============================================================================
 // 5b. v8.0 Persistent Zero-Spill L2-Hot Frobenius-Shared Booth w=5 GT Exp & KA SKeyGen!
 //     Stage 1 (0.04ms): k_gt_gls_w5_decompose (pre-decodes all 13x4 Booth digits)
 //     Stage 2 (Persistent OCC=12, 0 wave barriers, 99.9% L2 hit, 1 inlined fp12_mul site!)
 // ============================================================================
-__global__ __launch_bounds__(256, 4)
+GUOMI_KERNEL __launch_bounds__(256, 4)
 void k_gt_gls_w5_decompose(uint32_t* __restrict__ d_digits, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -1568,10 +1613,8 @@ __device__ __forceinline__ void gt_exp_w5_pers_core_coop3(
 }
 
 template<bool TO_NORM = false>
-__global__ __launch_bounds__(32, 8)
-void k_gt_exp_w5_pers_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17,
-                            const Fp12* __restrict__ gs, const uint32_t* __restrict__ d_digits,
-                            int n, int* __restrict__ d_cnt) {
+__device__ __forceinline__
+void k_gt_exp_w5_pers_coop3_body(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17, const Fp12* __restrict__ gs, const uint32_t* __restrict__ d_digits, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -1595,7 +1638,22 @@ void k_gt_exp_w5_pers_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17,
         }
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool TO_NORM = false>
+__global__ __launch_bounds__(32, 8) void k_gt_exp_w5_pers_coop3(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17, const Fp12* __restrict__ gs, const uint32_t* __restrict__ d_digits, int n, int* __restrict__ d_cnt) {
+    k_gt_exp_w5_pers_coop3_body<TO_NORM>(out, d_tbl17, gs, d_digits, n, d_cnt);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_gt_exp_w5_pers_coop3_f(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17, const Fp12* __restrict__ gs, const uint32_t* __restrict__ d_digits, int n, int* __restrict__ d_cnt) {
+    k_gt_exp_w5_pers_coop3_body<false>(out, d_tbl17, gs, d_digits, n, d_cnt);
+}
+extern "C" __global__ __launch_bounds__(32, 8) void ku_k_gt_exp_w5_pers_coop3_t(Fp12* __restrict__ out, Fp12* __restrict__ d_tbl17, const Fp12* __restrict__ gs, const uint32_t* __restrict__ d_digits, int n, int* __restrict__ d_cnt) {
+    k_gt_exp_w5_pers_coop3_body<true>(out, d_tbl17, gs, d_digits, n, d_cnt);
+}
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 12)
 void k_sm9_gt_exp_pre_coop3(Fp12* __restrict__ d_tbl15, const Fp12* __restrict__ gs,
                             const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
@@ -1639,7 +1697,9 @@ void k_sm9_gt_exp_pre_coop3(Fp12* __restrict__ d_tbl15, const Fp12* __restrict__
         }
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 16)
 void k_sm9_gt_exp_loop_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_tbl15,
                              const U256* __restrict__ ks, int n, int* __restrict__ d_cnt) {
@@ -1683,7 +1743,9 @@ void k_sm9_gt_exp_loop_coop3(Fp12* __restrict__ out, const Fp12* __restrict__ d_
         }
     }
 }
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 16)
 void k_sm9_ka_skeygen_s3_loop_coop3(U256* __restrict__ SK_out, const Fp12* __restrict__ d_tbl15,
                                     const U256* __restrict__ rA, const Fp12* __restrict__ g1_in,
@@ -1735,6 +1797,7 @@ void k_sm9_ka_skeygen_s3_loop_coop3(U256* __restrict__ SK_out, const Fp12* __res
         }
     }
 }
+#endif
 
 // ============================================================================
 // 6. v8.0 Zero-Stack 21-Mul 3-Lane Cooperative Projective Torus T_2(Fp6)
@@ -1797,10 +1860,8 @@ __device__ __forceinline__ void torus_prep_full_store_coop3(
 }
 
 template<bool USE_GT25 = false, bool FUSED_PREP = false>
-__global__ __launch_bounds__(32, 12)
-void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
-                         const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n,
-                         Fp2* __restrict__ d_F = nullptr) {
+__device__ __forceinline__
+void k_gt_torus_s1_coop3_body(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -1923,9 +1984,29 @@ void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
         stcs_fp2(&reinterpret_cast<Fp2*>(&d_D[i])[r], D_r);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool USE_GT25 = false, bool FUSED_PREP = false>
+__global__ __launch_bounds__(32, 12) void k_gt_torus_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_s1_coop3_body<USE_GT25, FUSED_PREP>(d_N, d_D, ks, tbl, n, d_F);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_s1_coop3_f_f(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_s1_coop3_body<false, false>(d_N, d_D, ks, tbl, n, d_F);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_s1_coop3_f_t(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_s1_coop3_body<false, true>(d_N, d_D, ks, tbl, n, d_F);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_s1_coop3_t_f(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_s1_coop3_body<true, false>(d_N, d_D, ks, tbl, n, d_F);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_s1_coop3_t_t(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const U256* __restrict__ ks, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_s1_coop3_body<true, true>(d_N, d_D, ks, tbl, n, d_F);
+}
+#endif
 
 // v9.0 Coalesced 1-Thread-Per-Scalar Voronoi CVP Pre-Pack for GT26J (0.25 ms, 0 3-lane duplication, 0 CVP regs in Torus!)
-__global__ __launch_bounds__(256, 4)
+GUOMI_KERNEL __launch_bounds__(256, 4)
 void k_gt_cvp_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -1973,10 +2054,8 @@ void k_gt_cvp_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks,
 
 // v12.0 OCC=12 Fused 10-Lookup GT26_26_Joint11 Projective Torus (+50% warps/SM, 0 intermediate d_N/d_D I/O!)
 template<bool FUSED_PREP = false>
-__global__ __launch_bounds__(32, 12)
-void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
-                              const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n,
-                              Fp2* __restrict__ d_F = nullptr) {
+__device__ __forceinline__
+void k_gt_torus_w26j_s1_coop3_body(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
     int lane = threadIdx.x & 31;
     bool active = (lane < 30);
     unsigned mask = 0xFFFFFFFFu;
@@ -2052,7 +2131,22 @@ void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D,
         stcs_fp2(&reinterpret_cast<Fp2*>(&d_D[i])[r], D_r);
     }
 }
+#ifndef GUOMI_KUDA_DEVICE_ONLY
+template<bool FUSED_PREP = false>
+__global__ __launch_bounds__(32, 12) void k_gt_torus_w26j_s1_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_w26j_s1_coop3_body<FUSED_PREP>(d_N, d_D, d_s10, tbl, n, d_F);
+}
+#endif
+#ifdef GUOMI_KUDA_DEVICE_ONLY
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_w26j_s1_coop3_f(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_w26j_s1_coop3_body<false>(d_N, d_D, d_s10, tbl, n, d_F);
+}
+extern "C" __global__ __launch_bounds__(32, 12) void ku_k_gt_torus_w26j_s1_coop3_t(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, const int32_t* __restrict__ d_s10, const Fp6* __restrict__ tbl, int n, Fp2* __restrict__ d_F) {
+    k_gt_torus_w26j_s1_coop3_body<true>(d_N, d_D, d_s10, tbl, n, d_F);
+}
+#endif
 
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 __global__ __launch_bounds__(32, 12)
 void k_gt_torus_prep_full_inplace_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__ d_D, Fp2* __restrict__ d_F, int n) {
     int lane = threadIdx.x & 31;
@@ -2065,8 +2159,9 @@ void k_gt_torus_prep_full_inplace_coop3(Fp6* __restrict__ d_N, Fp6* __restrict__
     Fp2 D = ldcs_fp2(&reinterpret_cast<const Fp2*>(&d_D[idx])[r]);
     torus_prep_full_store_coop3(N, D, d_N, d_D, d_F, i, active, n, base, r, mask);
 }
+#endif
 
-__global__ __launch_bounds__(32, 8)
+GUOMI_KERNEL __launch_bounds__(32, 8)
 void k_fe_easy_prep_coop3(Fp12* __restrict__ d_P, Fp2* __restrict__ d_F,
                           const Fp12* __restrict__ d_f, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31;
@@ -2117,7 +2212,7 @@ void k_fe_easy_prep_coop3(Fp12* __restrict__ d_P, Fp2* __restrict__ d_F,
     }
 }
 
-__global__ __launch_bounds__(32, 12)
+GUOMI_KERNEL __launch_bounds__(32, 12)
 void k_gt_torus_prep_w0_coop3(Fp2* __restrict__ d_M0, Fp2* __restrict__ d_F,
                               const Fp6* __restrict__ d_N, const Fp6* __restrict__ d_D, int n) {
     int lane = threadIdx.x & 31;

@@ -1,11 +1,16 @@
 #include "guomi_gpu/sm3.h"
 #include "core/bench_utils.h"
+#include "core/gpu_launch.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-namespace guomi {
+GUOMI_IMPL_NS_BEGIN
 namespace sm3 {
+
+using ::guomi::sm3::sm3_cpu;
+
+#ifndef GUOMI_KUDA_HOST_ONLY
 
 __device__ __constant__ uint32_t DC_SM3_ONE = 1u;
 __device__ __constant__ uint32_t DC_SM3_ONE_IMM = 1u;
@@ -162,7 +167,7 @@ __device__ __forceinline__ void sm3_compress_reg(
 __device__ __forceinline__ int sm3_swiz4(int i) { return i ^ ((i >> 2) & 7); }
 
 // v12.0 High-occupancy batch SM3 kernel: Blackwell 256-bit L2::evict_first loads + 0-BC swizzled SMEM + direct 256-bit STG!
-__global__ __launch_bounds__(256, 5)
+GUOMI_KERNEL __launch_bounds__(256, 5)
 void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
     __shared__ uint4 s_blk[8][128]; // 16 KiB/block x 5 = 80 KiB/SM
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -240,7 +245,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
 }
 
 // v10.0 Software-Pipelined Multi-Block SM3: overlaps next block's 4x uint4 DRAM loads with 64-round compression!
-__global__ __launch_bounds__(256, 4)
+GUOMI_KERNEL __launch_bounds__(256, 4)
 void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests,
                             int n_msgs, int blocks_per_msg) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -276,7 +281,7 @@ void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restri
 }
 
 // Standard padded SM3 kernel for arbitrary short messages (for GM/T 0004-2012 verification)
-__global__ void k_sm3_full_msg(const uint8_t* msg, int len, uint8_t* out32) {
+GUOMI_KERNEL void k_sm3_full_msg(const uint8_t* msg, int len, uint8_t* out32) {
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
     uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
@@ -304,7 +309,7 @@ __global__ void k_sm3_full_msg(const uint8_t* msg, int len, uint8_t* out32) {
 }
 
 // Batched arbitrary-length full-message SM3 kernel (GB/T 32905 padding + 64-bit big-endian bit-length)
-__global__ __launch_bounds__(256, 4)
+GUOMI_KERNEL __launch_bounds__(256, 4)
 void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
                           const size_t* __restrict__ offsets,
                           const size_t* __restrict__ lengths,
@@ -372,7 +377,7 @@ void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
     }
 }
 
-__global__ void k_sm3_fill_random_u4(uint4* dst, size_t n, uint64_t seed_salt) {
+GUOMI_KERNEL void k_sm3_fill_random_u4(uint4* dst, size_t n, uint64_t seed_salt) {
     size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (; i < n; i += stride) {
@@ -388,6 +393,18 @@ __global__ void k_sm3_fill_random_u4(uint4* dst, size_t n, uint64_t seed_salt) {
         dst[i] = make_uint4((uint32_t)a, (uint32_t)(a >> 32), (uint32_t)b, (uint32_t)(b >> 32));
     }
 }
+
+#else // GUOMI_KUDA_HOST_ONLY
+extern "C" {
+void k_sm3_compress_batch_64b(const uint4*, uint4*, int);
+void k_sm3_multiblock_batch(const uint4*, uint4*, int, int);
+void k_sm3_full_msg(const uint8_t*, int, uint8_t*);
+void k_sm3_full_msg_batch(const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t);
+void k_sm3_fill_random_u4(uint4*, size_t, uint64_t);
+}
+#endif // GUOMI_KUDA_HOST_ONLY
+
+#ifndef GUOMI_KUDA_DEVICE_ONLY
 
 // Host raw-block SM3 compression helper (for verifying Tier-1 raw compression kernels on random data)
 static inline uint32_t sm3_rotl32_host(uint32_t x, int n) {
@@ -450,7 +467,7 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
     GUOMI_CUDA_TRY(cudaMemcpy(d_len.get(), lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n_msgs + 255) / 256, (size_t)sms * 32);
-    k_sm3_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
+    GUOMI_LAUNCH(MOD_SM3, k_sm3_full_msg_batch, (unsigned)grid, 256, 0, nullptr, d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(digests32_out, d_out.get(), n_msgs * 32, cudaMemcpyDeviceToHost));
@@ -476,12 +493,12 @@ bool verify_sm3_cuda(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_o, 32));
 
     GUOMI_CUDA_CHECK(cudaMemcpy(d_m, m1, 3, cudaMemcpyHostToDevice));
-    k_sm3_full_msg<<<1, 1>>>(d_m, 3, d_o);
+    GUOMI_LAUNCH(MOD_SM3, k_sm3_full_msg, 1, 1, 0, nullptr, d_m, 3, d_o);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_o1, d_o, 32, cudaMemcpyDeviceToHost));
     sm3_cpu((const uint8_t*)m1, 3, cpu_o1);
 
     GUOMI_CUDA_CHECK(cudaMemcpy(d_m, m2, 64, cudaMemcpyHostToDevice));
-    k_sm3_full_msg<<<1, 1>>>(d_m, 64, d_o);
+    GUOMI_LAUNCH(MOD_SM3, k_sm3_full_msg, 1, 1, 0, nullptr, d_m, 64, d_o);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_o2, d_o, 32, cudaMemcpyDeviceToHost));
     sm3_cpu(m2, 64, cpu_o2);
 
@@ -528,7 +545,7 @@ bool verify_sm3_cuda(bool verbose) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_i64, N64 * 64));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_o64, N64 * 32));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_i64, h_in.data(), N64 * 64, cudaMemcpyHostToDevice));
-        k_sm3_compress_batch_64b<<<1, 256>>>(d_i64, d_o64, N64);
+        GUOMI_LAUNCH(MOD_SM3, k_sm3_compress_batch_64b, 1, 256, 0, nullptr, d_i64, d_o64, N64);
         GUOMI_CUDA_CHECK(cudaGetLastError());
         GUOMI_CUDA_CHECK(cudaMemcpy(h_out.data(), d_o64, N64 * 32, cudaMemcpyDeviceToHost));
         cudaFree(d_i64); cudaFree(d_o64);
@@ -560,7 +577,7 @@ bool verify_sm3_cuda(bool verbose) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_mi, h_soa.size() * sizeof(uint4)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_mo, (size_t)NS * 2 * sizeof(uint4)));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_mi, h_soa.data(), h_soa.size() * sizeof(uint4), cudaMemcpyHostToDevice));
-        k_sm3_multiblock_batch<<<1, 256>>>(d_mi, d_mo, NS, BPM);
+        GUOMI_LAUNCH(MOD_SM3, k_sm3_multiblock_batch, 1, 256, 0, nullptr, d_mi, d_mo, NS, BPM);
         GUOMI_CUDA_CHECK(cudaGetLastError());
         std::vector<uint4> h_mo((size_t)NS * 2);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_mo.data(), d_mo, h_mo.size() * sizeof(uint4), cudaMemcpyDeviceToHost));
@@ -599,17 +616,17 @@ void run_sm3_benchmark(int runs) {
     uint4 *d_in, *d_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_in, bytes64));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, (size_t)n_msgs * 32));
-    k_sm3_fill_random_u4<<<sms * 16, 256>>>(d_in, bytes64 / 16, 0x534D3331ULL);
+    GUOMI_LAUNCH(MOD_SM3, k_sm3_fill_random_u4, sms * 16, 256, 0, nullptr, d_in, bytes64 / 16, 0x534D3331ULL);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     // Exact block count (zero empty tail blocks on 1M msgs!)
     int grid64 = (n_msgs + 255) / 256;
     // Datacenter GPUs (H100 sm_90 / B200 sm_100) need ~2s sustained load to ramp from P8 idle to P0 boost!
     int warm64 = (hw.cc_major == 9 || hw.cc_major == 10) ? 2500 : 250;
-    for (int w = 0; w < warm64; ++w) k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+    for (int w = 0; w < warm64; ++w) GUOMI_LAUNCH(MOD_SM3, k_sm3_compress_batch_64b, grid64, 256, 0, nullptr, d_in, d_out, n_msgs);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
     auto r1 = run_cuda_benchmark("SM3 64B-block batch (64 MiB)", n_msgs, (double)bytes64, [&]() {
-        k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
+        GUOMI_LAUNCH(MOD_SM3, k_sm3_compress_batch_64b, grid64, 256, 0, nullptr, d_in, d_out, n_msgs);
     }, 10, runs);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
            r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
@@ -645,13 +662,13 @@ void run_sm3_benchmark(int runs) {
     uint4 *d_mb_in, *d_mb_out;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_in, bytes_mb));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_mb_out, (size_t)n_streams * 32));
-    k_sm3_fill_random_u4<<<sms * 16, 256>>>(d_mb_in, bytes_mb / 16, 0x534D3332ULL);
+    GUOMI_LAUNCH(MOD_SM3, k_sm3_fill_random_u4, sms * 16, 256, 0, nullptr, d_mb_in, bytes_mb / 16, 0x534D3332ULL);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
     char mb_label[64];
     snprintf(mb_label, sizeof(mb_label), "SM3 Multi-Block Coalesced (%zuMiB)", bytes_mb >> 20);
     auto r2 = run_cuda_benchmark(mb_label, (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
-        k_sm3_multiblock_batch<<<n_streams / 256, 256>>>(d_mb_in, d_mb_out, n_streams, b_per_msg);
+        GUOMI_LAUNCH(MOD_SM3, k_sm3_multiblock_batch, n_streams / 256, 256, 0, nullptr, d_mb_in, d_mb_out, n_streams, b_per_msg);
     }, 5, runs);
     printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",
            r2.name.c_str(), r2.mean_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
@@ -700,11 +717,11 @@ void run_sm3_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_out, n_fm * 32));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_off, n_fm * sizeof(size_t)));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_len, n_fm * sizeof(size_t)));
-        k_sm3_fill_random_u4<<<sms * 16, 256>>>(reinterpret_cast<uint4*>(d_fm_in), (n_fm * len_fm) / 16, 0x534D3333ULL);
+        GUOMI_LAUNCH(MOD_SM3, k_sm3_fill_random_u4, sms * 16, 256, 0, nullptr, reinterpret_cast<uint4*>(d_fm_in), (n_fm * len_fm) / 16, 0x534D3333ULL);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_off, h_off.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_len, h_len.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         auto r3 = run_cuda_benchmark("SM3 Full-Msg Padded (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
-            k_sm3_full_msg_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
+            GUOMI_LAUNCH(MOD_SM3, k_sm3_full_msg_batch, (unsigned)((n_fm + 255) / 256), 256, 0, nullptr, d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
         }, 5, runs);
         printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
@@ -735,5 +752,7 @@ void run_sm3_benchmark(int runs) {
     cudaFree(d_mb_in); cudaFree(d_mb_out);
 }
 
+#endif // GUOMI_KUDA_DEVICE_ONLY
+
 } // namespace sm3
-} // namespace guomi
+GUOMI_IMPL_NS_END

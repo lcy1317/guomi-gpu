@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sm9_fp.cuh"
+#include "sm9_table_consts.h"
 
 namespace guomi {
 namespace sm9 {
@@ -1296,20 +1297,6 @@ __device__ __forceinline__ uint32_t get_bits_u256(const U256& k, int bit_pos, in
     return (lo | hi) & ((1u << width) - 1u);
 }
 
-static constexpr int G1_FIX_W = 15;
-static constexpr int G1_FIX_HALF = 1 << (G1_FIX_W - 1); // 16384
-static constexpr int G1_FIX_WINDOWS = 17;               // 17 * 15 = 255 bits + 2 top entries (17.00 MB <= 20 MB PersistL2!)
-static constexpr int G1_TBL_ENTRIES = G1_FIX_WINDOWS * G1_FIX_HALF + 2;
-
-static constexpr int G2_FIX_W = 13;
-static constexpr int G2_FIX_HALF = 1 << (G2_FIX_W - 1); // 4096
-static constexpr int G2_FIX_WINDOWS = (256 + G2_FIX_W - 1) / G2_FIX_W; // 20 (10.00 MB <= 20 MB PersistL2!)
-static constexpr int G2_TBL_ENTRIES = G2_FIX_WINDOWS * G2_FIX_HALF + 1;
-
-static constexpr int GT_FIX_W = 11;
-static constexpr int GT_FIX_HALF = 1 << (GT_FIX_W - 1); // 1024 (9.00 MB <= 20 MB PersistL2!)
-static constexpr int GT_FIX_WINDOWS = (256 + GT_FIX_W - 1) / GT_FIX_W; // 24
-
 static __device__ __noinline__ void g1_fixed_mul_signed_jac(G1Jac& acc, const U256& k, const G1Affine* __restrict__ tbl) {
     g1_set_inf(acc);
     int carry = 0;
@@ -1906,52 +1893,6 @@ __device__ __forceinline__ void sm9_kem_kdf32_tail_reg(uint8_t* out32, uint32_t 
 // 3. Comba 9x29 G1 & G2 Zero-Stack Window-Major Batched Affine Support
 // ============================================================================
 
-static constexpr uint64_t GT22_W0    = 1ULL << 21; // 2,097,152 (768 MB)
-static constexpr uint64_t GT22_W1    = 1ULL << 21; // 2,097,152 (768 MB)
-static constexpr uint64_t GT22_W2    = 1ULL << 21; // 2,097,152 (768 MB: exact unsigned 21-bit top -> 0.000% carry!)
-static constexpr uint64_t GT22_OFF1  = GT22_W0;
-static constexpr uint64_t GT22_OFF2  = GT22_W0 + GT22_W1;
-static constexpr uint64_t GT22_TOTAL = GT22_W0 + GT22_W1 + GT22_W2; // 6,291,456 entries (1.125 GiB)
-
-// v8.0 L2-Hot Top Window GT25_24_16: w0=25b signed (3.0 GiB), w1=24b signed (1.5 GiB), w2=16b unsigned (6.8 MiB hot in L2!)
-static constexpr uint64_t GT25_W0    = 1ULL << 24; // 16,777,216 (3.00 GiB)
-static constexpr uint64_t GT25_W1    = 1ULL << 23; // 8,388,608  (1.50 GiB)
-static constexpr uint64_t GT25_W2    = 1ULL << 16; // 65,536     (12.0 MiB, ~6.78 MiB hot in L2!)
-static constexpr uint64_t GT25_OFF1  = GT25_W0;
-static constexpr uint64_t GT25_OFF2  = GT25_W0 + GT25_W1;
-static constexpr uint64_t GT25_TOTAL = GT25_W0 + GT25_W1 + GT25_W2; // 25,231,360 entries (4.512 GiB)
-
-static constexpr uint64_t G1_22_H     = 1ULL << 21; // 2,097,152 (128 MB/win)
-static constexpr uint64_t G1_22_T     = 270336ULL;  // 19-bit unsigned top (max |d|/2^110 = 267,180 -> 0.000% carry!)
-static constexpr uint64_t G1_22_OT    = 5ULL * G1_22_H;
-static constexpr uint64_t G1_22_TOTAL = G1_22_OT + G1_22_T; // 10,756,096 entries (656.5 MiB)
-
-static constexpr uint64_t G2_22_H     = 1ULL << 21; // 2,097,152 (256 MB/win)
-static constexpr uint64_t G2_22_T     = 1ULL << 21; // 2,097,152 (256 MB: exact unsigned 21-bit top -> 0.000% carry!)
-static constexpr uint64_t G2_22_O1    = G2_22_H;
-static constexpr uint64_t G2_22_O2    = 2ULL * G2_22_H;
-static constexpr uint64_t G2_22_TOTAL = G2_22_O2 + G2_22_T; // 6,291,456 entries (768 MiB)
-
-// v8.0/v10.0 G2 w=26+26+Joint12 (zero-branch tight Babai -> 10 lookups / 9 adds, 11.52 GiB on >=16 GiB GPUs!)
-static constexpr uint64_t G2_26J_H     = 1ULL << 25;                // 33,554,432 (4.000 GiB)
-static constexpr uint64_t G2_26J_MAXA  = 3841ULL;                   // > max |top_j| = 3840 (provable Babai bound, 0 CVP overhead!)
-static constexpr uint64_t G2_26J_COLS  = 2ULL * G2_26J_MAXA + 1ULL; // 7683 (cb in [-3841, +3841])
-static constexpr uint64_t G2_26J_ROWS  = G2_26J_MAXA + 1ULL;        // 3842 (ca in [0, 3841])
-static constexpr uint64_t G2_26J_T2N   = G2_26J_ROWS * G2_26J_COLS; // 29,518,086 (3.519 GiB)
-static constexpr uint64_t G2_26J_O1    = G2_26J_H;
-static constexpr uint64_t G2_26J_O2    = 2ULL * G2_26J_H;
-static constexpr uint64_t G2_26J_TOTAL = 2ULL * G2_26J_H + G2_26J_T2N; // 96,626,950 entries (11.519 GiB)
-
-// v9.0 Voronoi CVP GT w=26+26+Joint11 in T_2(Fp6) (ONLY 10 lookups / 17 fp6_muls -> +23.5% vs GT25! 13.903 GiB fits 16 GiB+ GPUs!)
-static constexpr uint64_t GT26J_H      = 1ULL << 25;                // 33,554,432 (6.000 GiB)
-static constexpr uint64_t GT26J_MAXA   = 2306ULL;                   // > max |top_j| = 2305 (provable CVP 1.5*t bound!)
-static constexpr uint64_t GT26J_COLS   = 2ULL * GT26J_MAXA + 1ULL;  // 4613 (cb in [-2306, +2306])
-static constexpr uint64_t GT26J_ROWS   = GT26J_MAXA + 1ULL;         // 2307 (ca in [0, 2306])
-static constexpr uint64_t GT26J_T2N    = GT26J_ROWS * GT26J_COLS;   // 10,642,191 (1.903 GiB)
-static constexpr uint64_t GT26J_O1     = GT26J_H;
-static constexpr uint64_t GT26J_O2     = 2ULL * GT26J_H;
-static constexpr uint64_t GT26J_TOTAL  = 2ULL * GT26J_H + GT26J_T2N; // 77,751,055 entries (13.903 GiB)
-
 __device__ __forceinline__ void gt_fixed_exp_w22(Fp12& out, const U256& k, const Fp12* __restrict__ tbl) {
     uint64_t k_abs[4], k_top[4];
     bool k_neg[4];
@@ -2006,19 +1947,6 @@ __device__ static constexpr uint32_t C29_P2_Y1[9] = {0x083BFEA2u, 0x1B7300E0u, 0
 
 struct G1Jac29 { Fp29 X, Y, Z; bool inf; };
 struct G2Jac29 { Fp2_29 X, Y, Z; bool inf; };
-
-// Window-Major Batched Affine Table Dimensions (100% L2-hot per window, 0.000% top carry!)
-// G1: 2D-GLV 8 windows: w0..w6 = 16-bit (32,768 = 2MB each), w7 = unsigned 73,728 (4.5MB; max |d|/2^112 = 66,794!) -> 18.50 MB!
-static constexpr int G1W_H16   = 32768;
-static constexpr int G1W_H17   = 73728; // 18 * 4096 (exact multiple of 128*32 = 4096)
-static constexpr int G1W_OFF7  = 7 * G1W_H16;
-static constexpr int G1W_TOTAL = G1W_OFF7 + G1W_H17; // 303,104 entries = 18.50 MB
-
-// G2: 4D-GLS 4 windows: w0..w2 = 16-bit (32,768 = 4MB each), w3 = unsigned 114,688 (14MB; max |k|/2^48 = 111,823!) -> 26.00 MB!
-static constexpr int G2W_H16   = 32768;
-static constexpr int G2W_H17   = 114688; // 14 * 8192 (exact multiple of 256*32 = 8192)
-static constexpr int G2W_OFF3  = 3 * G2W_H16;
-static constexpr int G2W_TOTAL = G2W_OFF3 + G2W_H17; // 212,992 entries = 26.00 MB (max window = 14MB <= 20MB PersistL2!)
 
 __device__ __forceinline__ void g1_set_inf_29(G1Jac29& R) { fp29_zero(R.X); fp29_set_one(R.Y); fp29_zero(R.Z); R.inf = true; }
 __device__ __forceinline__ void g1_from_affine_29(G1Jac29& R, const G1Aff29& P) { fp29_copy(R.X, P.x); fp29_copy(R.Y, P.y); fp29_set_one(R.Z); R.inf = false; }
@@ -2391,14 +2319,8 @@ static __device__ __noinline__ void g1_scalar_mul_glv_29(G1Jac29& acc, const G1A
 //   - Inlined G1/G2 Jacobian (2M+5S dbl, 7M+4S mixed add)
 //   - Projective Torus T_2(Fp6) Frobenius & compressed Karabina state
 // ============================================================================
-static constexpr uint64_t G1_26_H     = 1ULL << 25;  // 33,554,432 (2.00 GiB / win)
-static constexpr uint64_t G1_26_T     = 7094272ULL;  // > tight GLV max |d|/2^104 = 7,077,888 (433 MiB, 0.000% carry!)
-static constexpr uint64_t G1_26_OT    = 4ULL * G1_26_H;
-static constexpr uint64_t G1_26_TOTAL = G1_26_OT + G1_26_T; // 141,312,000 pts (8.423 GiB)
-
 struct G1XYZZ   { U256 X, Y, ZZ, ZZZ; bool inf; };
 struct G2XYZZ   { Fp2  X, Y, ZZ, ZZZ; bool inf; };
-struct KaraComp { Fp2  g1, g2, g4, g5; };
 
 __device__ __forceinline__ void prefetch_l1(const void* p) {
     asm volatile("prefetch.global.L1 [%0];" :: "l"(p));
