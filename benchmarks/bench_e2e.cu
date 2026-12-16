@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v12.1):
+// 3-Tier End-to-End Benchmark (v12.2):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):
@@ -297,7 +297,12 @@ static int run_true_cold_single(const std::string& op) {
            op.c_str(), N, cold_ms, ops, (ok && verified) ? "PASS" : "FAIL");
     if (!guomi::get_bench_jsonl_path().empty()) {
         guomi::BenchLogRecord rec{};
-        rec.tier = "cold"; rec.family = "ColdStart"; rec.operation = op; rec.kernel_path = "cold-fresh-proc";
+        rec.tier = "cold";
+        if (op.rfind("sm3", 0) == 0) rec.family = "SM3";
+        else if (op.rfind("sm4", 0) == 0) rec.family = "SM4";
+        else if (op.rfind("sm2", 0) == 0) rec.family = "SM2";
+        else rec.family = "SM9";
+        rec.operation = op; rec.kernel_path = "cold-fresh-proc";
         rec.batch_size = N; rec.n_unique = N; rec.n_checked = N;
         rec.includes_h2d_d2h = true; rec.verified = (ok && verified); rec.first_ms = cold_ms;
         rec.res.name = op; rec.res.batch_size = N;
@@ -309,26 +314,59 @@ static int run_true_cold_single(const std::string& op) {
     return (ok && verified) ? 0 : 1;
 }
 
+static void print_e2e_usage(const char* prog) {
+    printf("Usage: %s [--runs N] [--json path.jsonl] [--cold <op>]\n"
+           "  --cold ops: sm3, sm4_ctr, sm4_ecb, sm2_keygen, sm9_ibs_keygen, sm9_ibe_keygen, sm9_ka_keygen\n",
+           prog);
+}
+
+static bool parse_pos_int_e2e(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (!end || *end != '\0' || v <= 0 || v > 100000L) return false;
+    out = (int)v;
+    return true;
+}
+
 int main(int argc, char** argv) {
     int default_runs = 10;
     std::string cold_op;
     std::string json_path;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--cold" && i + 1 < argc) {
+        if (arg == "-h" || arg == "--help") {
+            print_e2e_usage(argv[0]);
+            return 0;
+        } else if (arg == "--cold" && i + 1 < argc) {
             cold_op = argv[++i];
+        } else if (arg.rfind("--cold=", 0) == 0) {
+            cold_op = arg.substr(7);
         } else if (arg == "--runs" && i + 1 < argc) {
-            default_runs = std::max(1, std::atoi(argv[++i]));
+            if (!parse_pos_int_e2e(argv[++i], default_runs)) {
+                fprintf(stderr, "ERROR: Invalid --runs value (must be a positive integer)\n");
+                return 1;
+            }
         } else if (arg.rfind("--runs=", 0) == 0) {
-            default_runs = std::max(1, std::atoi(arg.substr(7).c_str()));
+            if (!parse_pos_int_e2e(arg.substr(7), default_runs)) {
+                fprintf(stderr, "ERROR: Invalid --runs value (must be a positive integer)\n");
+                return 1;
+            }
         } else if (arg == "--json" && i + 1 < argc) {
             json_path = argv[++i];
         } else if (arg.rfind("--json=", 0) == 0) {
             json_path = arg.substr(7);
+        } else {
+            fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
+            print_e2e_usage(argv[0]);
+            return 1;
         }
     }
     if (!json_path.empty()) {
-        guomi::set_bench_jsonl_path(json_path, cold_op.empty());
+        if (!guomi::set_bench_jsonl_path(json_path, cold_op.empty())) {
+            fprintf(stderr, "ERROR: Cannot open JSONL output path for writing: %s\n", json_path.c_str());
+            return 1;
+        }
     }
     if (!cold_op.empty()) {
         return run_true_cold_single(cold_op);
@@ -437,7 +475,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < N; ++i) offs[i] = i * L;
         if (measure_e2e("SM3 Full-Msg Padded E2E (1024B, 64 MiB)", N, N * L, default_runs, true, [&]() -> bool {
             return guomi::sm3::hash_messages_batch_cuda(msgs.data(), offs.data(), lens.data(), dig.data(), N);
-        })) {
+        }, "T3", "SM3")) {
             const size_t check_idxs[] = {0, 1, 17, N / 3, N / 2, N - 1};
             int ok_cnt = 0;
             for (size_t idx : check_idxs) {
@@ -464,7 +502,7 @@ int main(int argc, char** argv) {
             guomi::sm4::Sm4CtrState st;
             guomi::sm4::sm4_ctr_init(st, key, iv, guomi::sm4::CtrMode::CTR128);
             return guomi::sm4::sm4_ctr_crypt_cuda(st, in.data(), out.data(), bytes);
-        })) {
+        }, "T3", "SM4")) {
             uint8_t ref[64];
             sm4_ctr128_cpu_ref(key, iv, in.data(), ref, 64);
             bool cpu_ok = (std::memcmp(ref, out.data(), 64) == 0);
@@ -479,7 +517,7 @@ int main(int argc, char** argv) {
 
         if (measure_e2e("SM4-ECB E2E (64 MiB, 1-key)", bytes / 16, bytes, default_runs, true, [&]() -> bool {
             return guomi::sm4::sm4_ecb_crypt_cuda(key, in.data(), out.data(), bytes, false);
-        })) {
+        }, "T3", "SM4")) {
             uint32_t rk[32];
             guomi::sm4::sm4_set_key_cpu(key, rk, false);
             uint8_t ref0[16], ref_last[16];
@@ -528,11 +566,11 @@ int main(int argc, char** argv) {
             measure_e2e("SM2 Msg Sign E2E (multi-key/ID, raw 64B)", N, 0, default_runs, true, [&]() -> bool {
                 return guomi::sm2::sign_messages_batch_cuda(priv.data(), pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), N);
-            });
+            }, "T3", "SM2");
             if (measure_e2e("SM2 Msg Verify E2E (multi-key/ID, raw 64B)", N, 0, default_runs, true, [&]() -> bool {
                 return guomi::sm2::verify_messages_batch_cuda(pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), valid.data(), N);
-            })) {
+            }, "T3", "SM2")) {
                 size_t pass_cnt = 0;
                 for (uint8_t v : valid) pass_cnt += (v != 0);
                 uint8_t bad_sig[64], bad_ok = 1;
@@ -561,7 +599,7 @@ int main(int argc, char** argv) {
                     der_len[i] = dl;
                 }
                 return true;
-            });
+            }, "T3", "SM2");
             if (measure_e2e("SM2 Msg DER+Verify E2E (multi-key/ID, DER)", N, 0, default_runs, false, [&]() -> bool {
                 for (size_t i = 0; i < N; ++i) {
                     if (!guomi::sm2::sig_der_to_raw_cpu(der_buf.data() + i * 72, der_len[i], sig_dec.data() + i * 64))
@@ -569,7 +607,7 @@ int main(int argc, char** argv) {
                 }
                 return guomi::sm2::verify_messages_batch_cuda(pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig_dec.data(), valid_der.data(), N);
-            })) {
+            }, "T3", "SM2")) {
                 size_t pass_cnt = 0;
                 bool der_ok_all = true;
                 for (size_t i = 0; i < N; ++i) {
@@ -633,15 +671,15 @@ int main(int argc, char** argv) {
         // 4a. SM9-IBS KeyGen + Sign + Verify (0 MB persistent table)
         measure_e2e("SM9-IBS KeyGen E2E (0 MB tbl, warm)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ibs_keygen_batch_cuda(ks, idsA.data(), ioff.data(), ilenA.data(), dsA.data(), N);
-        });
+        }, "T3", "SM9");
         measure_e2e("SM9-IBS Sign E2E (0 MB tbl, 64B msg)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ibs_sign_batch_cuda(ppubs, dsA.data(), msgs.data(), moff.data(), mlen.data(),
                                                        h32.data(), s65.data(), N);
-        });
+        }, "T3", "SM9");
         if (measure_e2e("SM9-IBS Verify E2E (0 MB tbl, 64B msg)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ibs_verify_batch_cuda(ppubs, idsA.data(), ioff.data(), ilenA.data(),
                 msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), valid.data(), N);
-        })) {
+        }, "T3", "SM9")) {
             size_t pass_cnt = 0;
             for (uint8_t v : valid) pass_cnt += (v != 0);
             uint8_t bad_h[32], bad_ok = 1;
@@ -660,13 +698,13 @@ int main(int argc, char** argv) {
         measure_e2e("SM9-IBE KEM Encap E2E (0 MB tbl, 32B)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ibe_kem_encap_batch_cuda(ppube, idsB.data(), ioff.data(), ilenB.data(),
                                                             32, C65.data(), Kenc.data(), N);
-        });
+        }, "T3", "SM9");
         require_true(guomi::sm9::sm9_ibe_keygen_batch_cuda(ke, idsB.data(), ioff.data(), ilenB.data(), deB.data(), N),
                      "SM9-IBE KeyGen");
         if (measure_e2e("SM9-IBE KEM Decap E2E (0 MB tbl, 32B)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ibe_kem_decap_batch_cuda(deB.data(), idsB.data(), ioff.data(), ilenB.data(),
                                                             C65.data(), 32, Kdec.data(), N);
-        })) {
+        }, "T3", "SM9")) {
             size_t match_cnt = 0;
             for (size_t i = 0; i < N; ++i) {
                 if (std::memcmp(Kenc.data() + i * 32, Kdec.data() + i * 32, 32) == 0) ++match_cnt;
@@ -694,7 +732,7 @@ int main(int argc, char** argv) {
         measure_e2e("SM9-KA MsgExch E2E (0 MB tbl, H1+Q+rQ)", N, 0, default_runs, true, [&]() -> bool {
             return guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, idsB.data(), ioff.data(), ilenB.data(),
                                                               rA.data(), RA.data(), N);
-        });
+        }, "T3", "SM9");
         require_true(guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, idsA.data(), ioff.data(), ilenA.data(),
                                                                 rB.data(), RB.data(), N),
                      "SM9-KA MsgExchange B");
@@ -704,13 +742,13 @@ int main(int argc, char** argv) {
                 true, ppube, deA_ka.data(), rA.data(), RA.data(), RB.data(),
                 idsA.data(), ioff.data(), ilenA.data(), idsB.data(), ioff.data(), ilenB.data(),
                 32, SK_A.data(), N);
-        });
+        }, "T3", "SM9");
         if (measure_e2e("SM9-KA SKeyGen Responder E2E (0 MB tbl)", N, 0, default_runs, false, [&]() -> bool {
             return guomi::sm9::sm9_ka_session_key_batch_cuda(
                 false, ppube, deB_ka.data(), rB.data(), RB.data(), RA.data(),
                 idsB.data(), ioff.data(), ilenB.data(), idsA.data(), ioff.data(), ilenA.data(),
                 32, SK_B.data(), N);
-        })) {
+        }, "T3", "SM9")) {
             size_t match_cnt = 0;
             for (size_t i = 0; i < N; ++i) {
                 if (std::memcmp(SK_A.data() + i * 32, SK_B.data() + i * 32, 32) == 0) ++match_cnt;

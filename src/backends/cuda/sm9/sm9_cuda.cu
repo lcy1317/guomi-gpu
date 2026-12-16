@@ -3795,7 +3795,7 @@ void run_sm9_full_benchmark(int runs) {
                      0x87E02CF4u, 0x45CB54C5u, 0x8459D785u, 0x000130E7u}};
 
     // ------------------------------------------------------------------------
-    // Stage A: Build G1 fixed table (w=26 9.025 GiB on >=11 GiB, w=22 705 MiB on 8 GiB),
+    // Stage A: Build G1 fixed table (w=26 8,625 MiB / 8.42 GiB on >=11 GiB, w=22 705 MiB on <=10 GiB),
     // bench G1 fixed PM, SM9-IBS KeyGen, and Full-from-ID SM9-KA MsgExch (Full H1+QB)!
     // ------------------------------------------------------------------------
     auto t_g1_0 = std::chrono::steady_clock::now();
@@ -3803,7 +3803,7 @@ void run_sm9_full_benchmark(int runs) {
     g1_precomp_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_g1_0).count();
     g1_tbl_mb = (double)T.p1_bytes / 1048576.0;
     g1_path_str = T.use_g1_w22 ? "G1-w22" : "G1-w26";
-    printf("[SM9 Precomp] %s Table: %.2f MB VRAM | Build time: %.2f ms\n", g1_path_str.c_str(), g1_tbl_mb, g1_precomp_ms);
+    printf("[SM9 Precomp] %s Table: %.2f MiB VRAM | Build time: %.2f ms\n", g1_path_str.c_str(), g1_tbl_mb, g1_precomp_ms);
     size_t g1_pool_bytes = std::max(
         align256((size_t)N_G1F * sizeof(G1Affine)) + align256((size_t)N_G1F * (sizeof(G1Affine) + 2 * sizeof(U256))),
         align256((size_t)N_PM * sizeof(G1Affine)) * 2 + align256((size_t)N_PM * (sizeof(G1Affine) + sizeof(U256)))
@@ -3895,7 +3895,7 @@ void run_sm9_full_benchmark(int runs) {
     g2_precomp_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_g2_0).count();
     g2_tbl_mb = (double)T.p2_bytes / 1048576.0;
     g2_path_str = T.use_g2_26j ? "G2-w26+J12" : "G2-w22";
-    printf("[SM9 Precomp] %s Table: %.2f MB VRAM | Build time: %.2f ms\n", g2_path_str.c_str(), g2_tbl_mb, g2_precomp_ms);
+    printf("[SM9 Precomp] %s Table: %.2f MiB VRAM | Build time: %.2f ms\n", g2_path_str.c_str(), g2_tbl_mb, g2_precomp_ms);
     size_t g2_pool_bytes = align256((size_t)N_G2F * sizeof(G2Affine))
                          + align256((size_t)N_G2F * (sizeof(G2Affine) + 2 * sizeof(Fp2))) + 4096ULL;
     uint8_t* d_pool_g2 = nullptr;
@@ -3953,7 +3953,7 @@ void run_sm9_full_benchmark(int runs) {
     gt_precomp_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_gt_0).count();
     gt_tbl_mb = (double)T.gt_bytes / 1048576.0;
     gt_path_str = (T.gt_tier == 2) ? "GT26J" : ((T.gt_tier == 1) ? "GT25" : "GT22");
-    printf("[SM9 Precomp] %s Table: %.2f MB VRAM | Build time: %.2f ms\n", gt_path_str.c_str(), gt_tbl_mb, gt_precomp_ms);
+    printf("[SM9 Precomp] %s Table: %.2f MiB VRAM | Build time: %.2f ms\n", gt_path_str.c_str(), gt_tbl_mb, gt_precomp_ms);
 
     // 1. GT fixed Exp — ALWAYS allocates FULL non-overlapping distinct output buffer (ZERO overwrite!)
     const int T_GTF_USE = std::min(N_GTF, sms * 64 * 64); // 147,456 on 36 SMs: K=16 4x-amortized fp_inv + 8 warps/SM!
@@ -4626,7 +4626,7 @@ void run_sm9_full_benchmark(int runs) {
         // Print Consolidated Results Tables (Factual Device Throughput + Actual Kernel/Table Tiers)
         // Cross-library ratios are computed separately via scripts/compare_baselines.py!
         // ------------------------------------------------------------------------
-        printf("\n=== SM9 Tier-1 Core Operations on %s (%s | G1=%s %.1fMB, G2=%s %.1fMB, GT=%s %.1fMB) ===\n",
+        printf("\n=== SM9 Tier-1 Core Operations on %s (%s | G1=%s %.1f MiB, G2=%s %.1f MiB, GT=%s %.1f MiB) ===\n",
                hw.name, GUOMI_VERSION_STR, g1_path_str.c_str(), g1_tbl_mb,
                g2_path_str.c_str(), g2_tbl_mb, gt_path_str.c_str(), gt_tbl_mb);
         print_row(res_pairing,  "T1", "SM9 Core", "Coop3",              128,   0.0,       0.0);

@@ -4,13 +4,13 @@
 
 High-performance C++17 and CUDA library for ISO/IEC- and GB/T-standardized ShangMi cryptographic primitives (**SM2 / SM3 / SM4 / SM9**), providing a CUDA GPU backend, always-compiled CPU reference helpers (`SM3`, `SM4` block/CTR init, `SM2` $Z_A$ and strict ITU-T X.690 DER codecs), and host-callable batch APIs (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
 
-- **Version**: `v12.1` (previous `v12.0` archived at tag [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
+- **Version**: `v12.2` (previous releases archived at tags [`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1) and [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
 - **Verified Toolchains**:
   - `sm_120` (RTX 5060 Ti, 16 GB): **CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89` (RTX 4090, 24 GB): **CUDA 12.9.86** + CMake ≥ 3.18 *(Note: CUDA 12.9.86 `ptxas` crashes compiling `sm9_api_cuda.cu` for `sm_120`; accordingly, default CMake selects `80;86;89;90` on CUDA `< 13.0` and `80;86;89;90;100;120` on CUDA `>= 13.0` unless `-DCMAKE_CUDA_ARCHITECTURES` is passed explicitly.)*
   - CPU-only (`-DGUOMI_ENABLE_CUDA=OFF`): links cleanly without the CUDA Toolkit and runs `test_cpu_smoke` via CTest.
 - **Compliance & Interoperability**: `37` CTest-registered checks in `test_all` (`35` unconditional across all GPUs + `2` high-VRAM SM9 fixed-base table checks that explicitly report `PASS`/`FAIL`/`SKIP` with VRAM thresholds), `test_cpu_smoke`, `demo_guomi`, and `20` optional bidirectional [GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) interoperability and rejection tests.
-- **Host-to-Host Tier-3 Highlights (RTX 5060 Ti, `v12.1`)**: **`6.86M op/s`** SM2 64B message signing (`N=4,096`, `0.60 ms` median batch, `0.146 µs` amortized, `296.0 µs` at `N=1`), **`4.59M op/s`** SM2 message verification, **`93.75 Gb/s`** padded 1 KiB SM3 (`N=65,536`), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 crossover at **`N=256–512`** on an Intel Core Ultra 7 265K host.
+- **Host-to-Host Tier-3 Highlights (RTX 5060 Ti, `v12.2`)**: **`6.96M op/s`** SM2 64B message signing (`N=4,096`, `0.59 ms` median batch, `0.144 µs` amortized, `294.7 µs` at `N=1`), **`4.58M op/s`** SM2 message verification, **`106.84 Gb/s`** padded 1 KiB SM3 (`N=65,536`), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 crossover at **`N=256–512`** on an Intel Core Ultra 7 265K host.
 - **12-GPU Matrix & Offline Dashboard**: 360 verified Tier-1/Tier-2 rows across 12 NVIDIA GPUs (`sm_86`, `sm_89`, `sm_100`, `sm_120`; unchanged Tier-1 CUDA kernels from `v12.0`) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv).
 
 ---
@@ -59,27 +59,27 @@ Results are strictly separated across three measurement tiers:
 - **Tier 2 (`bench_all`)**: Device-resident full standard flows (full SM3 padding, full SM9 `H1/H2/KDF`; separating cached public points from timed from-ID `Full H1+P/QB`).
 - **Tier 3 (`bench_e2e`, `bench_crossover`)**: Host-to-host public C++17 API calls including PCIe H2D/D2H transfers, synchronization, and OS CSPRNG where applicable. Public API calls retain **zero persistent multi-GB benchmark tables across calls** (SM2 uses a 15.94 KiB compile-time comb table; SM9 allocates small transient per-call tables when `n >= 16/32` and frees them before returning). Input distinctness assertions, CPU reference cross-checks, and tamper-rejection checks execute strictly **outside** the timed window; DER encoding/decoding is timed only on explicit `+DER` / `DER+` rows.
 
-### 2.1 RTX 5060 Ti Tier 3: Host-to-Host Public API (`v12.1`, 10 Steady Runs, Monotonic `steady_clock`)
+### 2.1 RTX 5060 Ti Tier 3: Host-to-Host Public API (`v12.2`, 10 Steady Runs, Monotonic `steady_clock`)
 
 | End-to-End Workload (Public API) | Batch Size ($N$) | Median / p95 (ms) | Amortized (µs/item) | Single-Item $N=1$ (µs) | Steady Throughput | CV |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
-| **SM3 Full Padded** (`hash_messages_batch_cuda`) | `65,536 × 1 KiB` | `5.70 / 6.05` | `0.087` | `79.3` | **93.75 Gb/s** | `2.72%` |
-| **SM4-CTR128** (`sm4_ctr_crypt_cuda`) | `64 MiB` (4.19M blk) | `10.06 / 10.36` | `0.0024` | `54.2` *(1 KiB)* | **53.13 Gb/s** | `1.11%` |
-| **SM4-ECB** (`sm4_ecb_crypt_cuda`) | `64 MiB` (4.19M blk) | `10.07 / 10.19` | `0.0024` | `54.7` *(1 KiB)* | **53.27 Gb/s** | `0.45%` |
-| **SM2 Msg Sign 64B (raw)** (`sign_messages_batch_cuda`) | `4,096 × 64 B` | `0.60 / 0.61` | `0.146` | `296.0` | **6,857,310 op/s** | `1.19%` |
-| **SM2 Msg Verify 64B (raw)** (`verify_messages_batch_cuda`) | `4,096 × 64 B` | `0.89 / 0.93` | `0.218` | `754.3` | **4,588,070 op/s** | `1.45%` |
-| **SM2 Msg Sign + DER** | `4,096 × 64 B` | `0.71 / 0.72` | `0.173` | `293.0` | **5,771,266 op/s** | `0.55%` |
-| **SM2 DER + Msg Verify** | `4,096 × 64 B` | `0.93 / 0.93` | `0.226` | `755.4` | **4,422,594 op/s** | `0.37%` |
-| **SM9-IBS KeyGen** | `1,024` distinct IDs | `1.16 / 1.17` | `1.130` | `693.0` | **884,623 op/s** | `0.51%` |
-| **SM9-IBS Sign** | `1,024 × 64 B` | `8.66 / 8.67` | `8.459` | `9,460` | **118,222 op/s** | `0.10%` |
-| **SM9-IBS Verify** *(incl. $G_2$ check)* | `1,024 × 64 B` | `14.49 / 14.59` | `14.155` | `15,435` | **70,647 op/s** | `0.29%` |
-| **SM9-IBE KEM Encap** | `1,024` (32B key) | `9.02 / 9.04` | `8.810` | `9,488` | **113,511 op/s** | `0.15%` |
-| **SM9-IBE KEM Decap** *(incl. $G_2$ check)* | `1,024` (32B key) | `5.82 / 5.85` | `5.686` | `5,913` | **175,864 op/s** | `0.15%` |
-| **SM9-KA MsgExch** | `1,024` distinct IDs | `1.74 / 1.74` | `1.698` | `1,232` | **588,809 op/s** | `0.14%` |
-| **SM9-KA SessionKey (Init / Resp, $G_2$)** | `1,024` (32B key) | `17.00 / 16.83` | `16.60 / 16.46` | `17.1 / 17.3 ms` | **60,255 / 60,757 op/s** | `0.07 / 0.42%` |
+| **SM3 Full Padded** (`hash_messages_batch_cuda`) | `65,536 × 1 KiB` | `4.89 / 5.79` | `0.077` | `79.6` | **106.84 Gb/s** | `5.98%` |
+| **SM4-CTR128** (`sm4_ctr_crypt_cuda`) | `64 MiB` (4.19M blk) | `9.67 / 9.83` | `0.0023` | `53.7` *(1 KiB)* | **55.65 Gb/s** | `0.99%` |
+| **SM4-ECB** (`sm4_ecb_crypt_cuda`) | `64 MiB` (4.19M blk) | `9.57 / 9.75` | `0.0023` | `53.9` *(1 KiB)* | **55.98 Gb/s** | `0.68%` |
+| **SM2 Msg Sign 64B (raw)** (`sign_messages_batch_cuda`) | `4,096 × 64 B` | `0.59 / 0.60` | `0.144` | `294.7` | **6,957,742 op/s** | `0.91%` |
+| **SM2 Msg Verify 64B (raw)** (`verify_messages_batch_cuda`) | `4,096 × 64 B` | `0.89 / 0.92` | `0.218` | `755.9` | **4,577,001 op/s** | `1.24%` |
+| **SM2 Msg Sign + DER** | `4,096 × 64 B` | `0.70 / 0.71` | `0.172` | `294.1` | **5,825,833 op/s** | `0.90%` |
+| **SM2 DER + Msg Verify** | `4,096 × 64 B` | `0.93 / 0.94` | `0.228` | `757.3` | **4,393,849 op/s** | `0.51%` |
+| **SM9-IBS KeyGen** | `1,024` distinct IDs | `1.16 / 1.17` | `1.134` | `694.5` | **882,069 op/s** | `0.48%` |
+| **SM9-IBS Sign** | `1,024 × 64 B` | `8.67 / 8.70` | `8.471` | `9,444` | **118,055 op/s** | `0.13%` |
+| **SM9-IBS Verify** *(incl. $G_2$ check)* | `1,024 × 64 B` | `14.50 / 14.59` | `14.178` | `15,373` | **70,534 op/s** | `0.29%` |
+| **SM9-IBE KEM Encap** | `1,024` (32B key) | `9.00 / 9.03` | `8.791` | `9,515` | **113,755 op/s** | `0.19%` |
+| **SM9-IBE KEM Decap** *(incl. $G_2$ check)* | `1,024` (32B key) | `5.82 / 5.83` | `5.683` | `5,913` | **175,956 op/s** | `0.09%` |
+| **SM9-KA MsgExch** | `1,024` distinct IDs | `1.74 / 1.75` | `1.701` | `1,237` | **587,833 op/s** | `0.11%` |
+| **SM9-KA SessionKey (Init / Resp, $G_2$)** | `1,024` (32B key) | `16.95 / 16.81` | `16.53 / 16.41` | `17.1 / 17.4 ms` | **60,484 / 60,931 op/s** | `0.70 / 0.10%` |
 
-- **Fresh-Process Cold Starts (`./build/bench_e2e --cold <op>`, incl. CUDA context init, all PASS)**: `sm3` `87.09 ms` · `sm4_ctr` `88.70 ms` · `sm4_ecb` `89.19 ms` · `sm2_keygen` `91.97 ms` · `sm9_ibs_keygen` `114.89 ms` · `sm9_ibe_keygen` `117.52 ms` · `sm9_ka_keygen` `139.86 ms`.
-- **Paired CPU-vs-GPU SM3 Crossover (`bench_crossover --mode paired_sm3`, 33 randomized trials on RTX 5060 Ti + Intel Core Ultra 7 265K, 8 pinned P-cores, `OMP_WAIT_POLICY=ACTIVE`, OpenSSL 3.0.13)**: 8-thread OpenSSL is faster for `N <= 256` (`69.0 µs` vs `113.0 µs` at `N=256`, GPU wins `0/33`); crossover occurs at `N=256–512` (`132.2 µs` GPU vs `138.7 µs` CPU at `N=512`, GPU wins `31/33`); at `N=1,024`, GPU wins `33/33` (`164.1 µs` vs `279.6 µs`, `1.71×`), peaking at `3.97×` (`N=8,192`) and `2.90×` vs 8-thread CPU (`21.2×` vs 1-thread CPU) at `N=65,536`. Raw CSV: [`benchmarks/results/v12_1_paired_sm3_5060ti.csv`](benchmarks/results/v12_1_paired_sm3_5060ti.csv).
+- **Fresh-Process Cold Starts (`./build/bench_e2e --cold <op>`, incl. CUDA context init, all PASS)**: `sm3` `85.87 ms` · `sm4_ctr` `86.98 ms` · `sm4_ecb` `85.88 ms` · `sm2_keygen` `94.06 ms` · `sm9_ibs_keygen` `115.92 ms` · `sm9_ibe_keygen` `120.77 ms` · `sm9_ka_keygen` `117.46 ms`.
+- **Paired CPU-vs-GPU SM3 Crossover (`bench_crossover --mode paired_sm3`, 33 randomized trials on RTX 5060 Ti + Intel Core Ultra 7 265K, 8 pinned P-cores, `OMP_WAIT_POLICY=ACTIVE`, OpenSSL 3.0.13)**: 8-thread OpenSSL is faster for `N <= 256` (`67.5 µs` vs `112.9 µs` at `N=256`, GPU wins `0/33`); crossover occurs at `N=256–512` (`132.2 µs` GPU vs `137.9 µs` CPU at `N=512`, GPU wins `30/33`); at `N=1,024`, GPU wins `33/33` (`164.3 µs` vs `279.5 µs`, `1.70×`), peaking at `3.88×` (`N=8,192`) and `2.82×` vs 8-thread CPU (`21.2×` vs 1-thread CPU) at `N=65,536`. Raw CSV: [`benchmarks/results/v12_2_paired_sm3_5060ti.csv`](benchmarks/results/v12_2_paired_sm3_5060ti.csv).
 
 ### 2.2 Tier-1 Comparisons on RTX 3080 (10 GB, `sm_86`, 68 SMs)
 
@@ -94,7 +94,7 @@ The GAPS paper (*Cybersecurity* 2024, Table 3–4) evaluated SM9 primitives on a
 | **SM9 G2 fixed PM (`w=22`, 768 MiB)** | 5,189,675.14 op/s *(GAPS T4, literature)* | **65,078,013 op/s** | **12.54×** | 27.82 | 3.319% |
 | **SM9 GT Exp (GLS)** | 313,821.32 op/s *(GAPS T4, literature)* | **4,116,273 op/s** | **13.12×** | 50.75 | 0.347% |
 | **SM9 GT fixed Exp (`GT25`, 4.51 GiB)** | 936,094.84 op/s *(GAPS T4, literature)* | **29,524,239 op/s** | **31.54×** | 30.66 | 0.516% |
-| **SM2 Digest Sign (`w=24`, 5.12 GiB)** | 8,211,450.5 op/s *(gECC, same GPU)* | **296,674,005 op/s** | **36.13×** | 15.02 | 0.063% |
+| **SM2 Digest Sign (`w=24`, 5.00 GiB)** | 8,211,450.5 op/s *(gECC, same GPU)* | **296,674,005 op/s** | **36.13×** | 15.02 | 0.063% |
 | **SM2 Fixed PMul (`w=24`)** | 8,279,557.5 op/s *(gECC, same GPU)* | **289,285,366 op/s** | **34.94×** | 15.41 | 0.071% |
 | **SM2 Verify (`0-inv`)** | 3,081,098.4 op/s *(gECC, same GPU)* | **11,604,556 op/s** | **3.77×** | 48.00 | 0.722% |
 | **SM2 Unknown PMul** | 4,615,493.8 op/s *(gECC, same GPU)* | **12,172,924 op/s** | **2.64×** | 91.52 | 0.331% |
@@ -102,11 +102,11 @@ The GAPS paper (*Cybersecurity* 2024, Table 3–4) evaluated SM9 primitives on a
 | **SM3 64B Block (64 MiB)** | 252.01 Gbps *(firefrogliu, same GPU)* | **2,700.51 Gbps** | **10.72×** | 0.199 | 0.566% |
 | **SM4-CTR (0-BC 32KB)** | 1,203.32 Gbps *(caixianzhang CTR, same GPU)* | **1,763.24 Gbps** | **1.47×** | 0.526 | 0.107% |
 
-> **Scope Notes**: (1) Tier-1 SM2 digest signing uses pre-generated device digests/nonces, a 5.12 GiB `w=24` fixed table, and reused key-dependent inverses (see Section 2.1 for host-to-host message signing). (2) `caixianzhang/SM4-GCM` was benchmarked on its shared-memory SM4-CTR kernel (without GHASH). (3) Literature comparisons against GAPS Table 4 remain subject to differences in batching, table sizing, and GPU clocks.
+> **Scope Notes**: (1) Tier-1 SM2 digest signing uses pre-generated device digests/nonces, a 5.00 GiB (5,124 MiB) `w=24` fixed table, and reused key-dependent inverses (see Section 2.1 for host-to-host message signing). (2) `caixianzhang/SM4-GCM` was benchmarked on its shared-memory SM4-CTR kernel (without GHASH). (3) Literature comparisons against GAPS Table 4 remain subject to differences in batching, table sizing, and GPU clocks.
 
-### 2.3 RTX 5060 Ti Tier-1/Tier-2 Throughput & Empirical Roofline Reference (`v12.1`)
+### 2.3 RTX 5060 Ti Tier-1/Tier-2 Throughput & Empirical Roofline Reference (`v12.2`)
 
-On our 16 GB RTX 5060 Ti (`sm_120`, CUDA 13.2.78), `bench_all --runs 10 --json benchmarks/results/v12_1_bench_all_5060ti.jsonl` executes `G1-w26` (8.63 GiB), `G2-w26+J12` (11.80 GiB), `GT26J` (14.24 GiB), and 360 MiB SM3 Multi-Block, reproducing our `v12.0` matrix within `<= 0.5%` across all 30 operators (e.g., SM2 Sign `265.4M op/s`, SM2 Verify `11.28M op/s`, SM3 Multi-Block `2,839.1 Gbps`, SM4-CTR BS32 `1,495.9 Gbps`, SM9 Pairing `1.475M op/s`, G2 fixed PM `69.16M op/s`, GT fixed Exp `34.07M op/s`).
+On our 16 GB RTX 5060 Ti (`sm_120`, CUDA 13.2.78), `bench_all --runs 10 --json benchmarks/results/v12_2_bench_all_5060ti.jsonl` executes `G1-w26` (8,625 MiB / 8.42 GiB), `G2-w26+J12` (11,795 MiB / 11.52 GiB), `GT26J` (14,237 MiB / 13.90 GiB), and 360 MiB SM3 Multi-Block, reproducing our `v12.0` matrix within `<= 0.51%` across all 30 operators (e.g., SM2 Sign `263.7M op/s`, SM2 Verify `11.28M op/s`, SM3 Multi-Block `2,836.4 Gbps`, SM4-CTR BS32 `1,493.9 Gbps`, SM9 Pairing `1.469M op/s`, G2 fixed PM `69.10M op/s`, GT fixed Exp `33.82M op/s`).
 
 > **Empirical Roofline Note**: Earlier `v12.0` docs summarized a 24-operator selected subset against a custom empirical hardware roofline (`95.35%` mean on RTX 5060 Ti, excluding 6 of the 30 matrix rows: `SM3 Full-Msg Padded`, `SM4-CTR 0-BC`, `SM4-ECB BS32`, and the 3 `Full H1` SM9 rows). Note that revising the G2 PM calibration from `20.38e9 / 3,785` (`5.384M`) to `21.50e9 / 3,648` (`5.894M`) raised that nominal ceiling by `+9.46%`, so the roofline is best viewed as an internal engineering diagnostic rather than an external benchmark metric.
 
@@ -115,7 +115,7 @@ On our 16 GB RTX 5060 Ti (`sm_120`, CUDA 13.2.78), `bench_all --runs 10 --json b
 ## 3. Single-GPU Measurements Across 12 NVIDIA GPU Models (`sm_86`–`sm_120`)
 
 - **Full Dataset & Offline Dashboard**: **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [360-Row Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [`docs/index.html`](docs/index.html)
-- **Measurement Scope**: Collected on `v12.0` (identical Tier-1 CUDA kernels to `v12.1`) across 7 bare-metal machines and 5 cloud instances (`360/360` verified rows). Per-SM throughput varies by `1.21×–1.31×` across `sm_120` cards due to boost clocks, power limits, and memory bandwidth, and cross-host RTX 4090 retests showed ~9–13% spread on DRAM-bandwidth-bound kernels alongside +2–5% on compute-bound kernels.
+- **Measurement Scope**: Collected on `v12.0` (identical Tier-1 CUDA kernels to `v12.2`) across 7 bare-metal machines and 5 cloud instances (`360/360` verified rows). Per-SM throughput varies by `1.21×–1.31×` across `sm_120` cards due to boost clocks, power limits, and memory bandwidth, and cross-host RTX 4090 retests showed ~9–13% spread on DRAM-bandwidth-bound kernels alongside +2–5% on compute-bound kernels.
 
 | GPU Model | Environment | Arch / SMs / VRAM | SM3 Multi (same GPU) | SM4 Best (same GPU) | SM2 Digest Sign (same GPU) | SM2 Verify (same GPU) | SM9 Pairing | SM9-IBS Verify (cached / Full) |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -156,7 +156,7 @@ On our 16 GB RTX 5060 Ti (`sm_120`, CUDA 13.2.78), `bench_all --runs 10 --json b
 ## 5. License, Citation & References
 
 - **License**: Released under the standard **[MIT License](LICENSE.txt)** (identical copy in [`LICENSE`](LICENSE)).
-- **Recommended Citation**: If you use OpenSMX (`guomi-gpu`) in academic work or benchmarks, please cite this repository (`https://github.com/lcy1317/guomi-gpu`, release `v12.1`) and the accompanying *SoftwareX* manuscript.
+- **Recommended Citation**: If you use OpenSMX (`guomi-gpu`) in academic work or benchmarks, please cite this repository (`https://github.com/lcy1317/guomi-gpu`, release `v12.2`).
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Q. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO 22(3), Article 84, pp. 84:1–84:27 (2025). https://doi.org/10.1145/3736176

@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>OpenSMX (guomi-gpu) v12.1 — 12-GPU 全域国密 CUDA 性能交互看板</title>
-<meta name="description" content="OpenSMX (guomi-gpu) v12.1: 面向 SM2/SM3/SM4/SM9 的高性能原生 CUDA 加速框架，12 款 GPU（7 自有裸机 + 5 Vast.ai，含同卡 RTX 3080 对照 GAPS 论文）360 行全量实测交互看板。" />
-<meta property="og:title" content="OpenSMX (guomi-gpu) v12.1 — 12-GPU 全域国密 CUDA 性能交互看板" />
+<title>OpenSMX (guomi-gpu) v12.2 — 12-GPU 全域国密 CUDA 性能交互看板</title>
+<meta name="description" content="OpenSMX (guomi-gpu) v12.2: 面向 SM2/SM3/SM4/SM9 的高性能原生 CUDA 加速框架，12 款 GPU（7 自有裸机 + 5 Vast.ai，含同卡 RTX 3080 对照 GAPS 论文）360 行全量实测交互看板。" />
+<meta property="og:title" content="OpenSMX (guomi-gpu) v12.2 — 12-GPU 全域国密 CUDA 性能交互看板" />
 <meta property="og:description" content="SM2 / SM3 / SM4 / SM9 原生 CUDA 加速 · 12 GPU × 30 算子全量实测 · RTX 3080 同卡对照 GAPS 5.92×–31.54× · 95.35% 经验屋顶线参考" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%2322d3ee'/><stop offset='1' stop-color='%2310b981'/></linearGradient></defs><rect width='64' height='64' rx='15' fill='%23080e1c' stroke='%2322d3ee' stroke-width='2'/><text x='32' y='44' text-anchor='middle' font-size='34' font-family='monospace' font-weight='800' fill='url(%23g)'>G</text></svg>" />
 <style>
@@ -651,7 +651,7 @@ footer {
   <nav class="top-nav">
     <div class="top-nav-left">
       <a class="nav-home" href="https://lcy1317.github.io/" id="navHomeTxt">← 返回主页</a>
-      <span class="nav-crumb"><span class="live-dot"></span><span class="nav-crumb-host">lcy1317.github.io / </span><strong style="color:var(--cyan)">OpenSMX (guomi-gpu)</strong> · v12.1</span>
+      <span class="nav-crumb"><span class="live-dot"></span><span class="nav-crumb-host">lcy1317.github.io / </span><strong style="color:var(--cyan)">OpenSMX (guomi-gpu)</strong> · v12.2</span>
     </div>
     <div class="top-nav-right">
       <a class="nav-link" href="#sec-baseline" data-spy="sec-baseline" data-i18n="navBase">基线对比</a>
@@ -675,13 +675,13 @@ footer {
     <div class="hero-top">
       <div>
         <div class="badges">
-          <span class="badge">OpenSMX (guomi-gpu) v12.1</span>
+          <span class="badge">OpenSMX (guomi-gpu) v12.2</span>
           <span class="badge green" id="heroBadgeFleet">7 自有裸机 + 5 Vast.ai 云端参考 · 360/360 Verified</span>
           <span class="badge indigo">95.35% Empirical Roofline (5060 Ti, 24-op Mean) · RTX 3080 同卡 vs GAPS 5.92×–31.54×</span>
           <span class="badge green" id="heroBadgeTests">37 项合规校验（35 无条件 + 2 显存分级）+ 20/20 GmSSL 3.x</span>
           <span class="badge amber">GB/T 38635.2 / 32918 / 32905 / 32907</span>
         </div>
-        <h1 id="heroTitle"><span>OpenSMX (guomi-gpu) v12.1</span> 全域 12-GPU 国密 CUDA 性能交互看板</h1>
+        <h1 id="heroTitle"><span>OpenSMX (guomi-gpu) v12.2</span> 全域 12-GPU 国密 CUDA 性能交互看板</h1>
         <p class="subtitle" id="heroSub"></p>
       </div>
       <div class="hero-actions">
@@ -742,7 +742,7 @@ footer {
   <!-- INTERACTIVE 4-ALGORITHM ARCHITECTURE EXPLORER -->
   <div class="sec-head reveal" id="sec-algo">
     <div>
-      <div class="sec-title"><span class="dot" style="background:var(--violet);box-shadow:0 0 14px var(--violet)"></span><span data-i18n="algoTitle">四大国密算法 CUDA 引擎与 v12.1 核心技术</span></div>
+      <div class="sec-title"><span class="dot" style="background:var(--violet);box-shadow:0 0 14px var(--violet)"></span><span data-i18n="algoTitle">四大国密算法 CUDA 引擎与 v12.2 核心技术</span></div>
       <div class="sec-desc" data-i18n="algoDesc">点击切换算法族，查看原生 CUDA 微架构优化要点、标准合规边界与 RTX 5060 Ti 实测上限达成度。</div>
     </div>
   </div>
@@ -983,17 +983,17 @@ const I18N = {
     btnSpecAll: "全部 19 项同口径",
     heroBadgeFleet: "7 自有裸机 + 5 Vast.ai 云端参考 · 360/360 Verified",
     heroBadgeTests: "37 项合规校验（35 无条件 + 2 显存分级）+ 20/20 GmSSL 3.x",
-    heroTitle: `<span>OpenSMX (guomi-gpu) v12.1</span> 全域 12-GPU 国密 CUDA 性能交互看板`,
-    heroSub: `覆盖 <strong>RTX 30 (sm_86)</strong>、<strong>RTX 40 (sm_89)</strong>、<strong>RTX 50 (sm_120)</strong> 与 <strong>NVIDIA B200 (sm_100)</strong> 共 12 款 GPU（<strong>7 款自有裸机 + 5 款 Vast.ai 云端参考</strong>）。360 行 12-GPU 矩阵采自 <strong>v12.0</strong> 并在 <strong>v12.1</strong> RTX 5060 Ti 复测保持 ≤0.5% 一致；通过 37 项合规校验（35 无条件 + 2 显存分级显式 PASS/SKIP）与 20/20 GmSSL 3.x 互操作；同款 <strong>RTX 3080 (68 SMs, 10GB)</strong> 直接对照 GAPS Table 4（Pairing <strong>5.92×</strong>，GT fixed <strong>31.54×</strong>，自动运行 <code>w=22</code>/<code>GT25</code> 显存档）。`,
+    heroTitle: `<span>OpenSMX (guomi-gpu) v12.2</span> 全域 12-GPU 国密 CUDA 性能交互看板`,
+    heroSub: `覆盖 <strong>RTX 30 (sm_86)</strong>、<strong>RTX 40 (sm_89)</strong>、<strong>RTX 50 (sm_120)</strong> 与 <strong>NVIDIA B200 (sm_100)</strong> 共 12 款 GPU（<strong>7 款自有裸机 + 5 款 Vast.ai 云端参考</strong>）。360 行 12-GPU 矩阵采自 <strong>v12.0</strong> 并在 <strong>v12.2</strong> RTX 5060 Ti 复测保持 ≤0.5% 一致；通过 37 项合规校验（35 无条件 + 2 显存分级显式 PASS/SKIP）与 20/20 GmSSL 3.x 互操作；同款 <strong>RTX 3080 (68 SMs, 10GB)</strong> 直接对照 GAPS Table 4（Pairing <strong>5.92×</strong>，GT fixed <strong>31.54×</strong>，自动运行 <code>w=22</code>/<code>GT25</code> 显存档）。`,
     btnExpAll: "⬇ 导出完整 CSV (360 行)", rawCsv: "📄 原始 CSV", ghSrc: "💻 GitHub 源码",
     noticeHtml: `<div><strong>版本口径、Vast.ai 参考与开源许可说明：</strong>
         标注 <span class="src-tag vast">Vast.ai 参考</span> 的 5 款设备（<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>）采自租赁容器，受宿主机功耗墙、虚拟化调度或散热影响，<strong>仅作「同实例开源基线 vs OpenSMX」及同卡 RTX 3080 对照 GAPS 论文参考</strong>；其余 7 款（含 <code>RTX 4070 SUPER</code>）均为自有裸机实测。</div>
       <div class="vn-sub">
-        • <strong>v12.1 一致性与全量 12-GPU 矩阵</strong>：12 款 GPU 全量 360 行矩阵采自 <span class="ver-tag v12">v12.0</span>，<code>v12.1</code> 聚焦 CMake 默认架构修复、CPU-only 链接、内存安全清零、失败原子性、显式 PASS/SKIP 报告与可复现脚本，且 RTX 5060 Ti 复测吞吐与矩阵一致（≤0.5%）。<br>
+        • <strong>v12.2 一致性与全量 12-GPU 矩阵</strong>：12 款 GPU 全量 360 行矩阵采自 <span class="ver-tag v12">v12.0</span>，<code>v12.2</code> 聚焦 CMake 默认架构修复、CPU-only 链接、内存安全清零、失败原子性、显式 PASS/SKIP 报告与可复现脚本，且 RTX 5060 Ti 复测吞吐与矩阵一致（≤0.5%）。<br>
         • <strong>开源许可与学术引用</strong>：本项目以标准 <strong>MIT License</strong>（见仓库 <code>LICENSE</code> / <code>LICENSE.txt</code>）开源发布，无附加限制条款；如在学术论文或工程基准中使用，欢迎按 <code>README</code> / <code>CITATION</code> 规范引用（<code>OpenSMX</code> / <code>guomi-gpu</code>）。<br>
         • <strong>同卡 RTX 3080 对拍 GAPS 与跨口径隔离</strong>：GAPS 论文（<em>Cybersecurity</em> 2024）实验平台为 <strong>RTX 3080 (10GB, 68 SMs)</strong>，其 <strong>Table 4</strong> 为底层椭圆曲线与配对原语（Pairing <code>158,991.15 op/s</code>）；本仓库在同款 340W <strong>RTX 3080 (10GB, 68 SMs)</strong> 上以显存自适应档（<code>G1 w=22</code>、<code>G2 w=22</code>、<code>GT25</code>）实测 Pairing <code>940,585 op/s</code> = <strong>5.92×</strong>（GT fixed <strong>31.54×</strong>）；<strong>Table 2</strong> 含主机分配与 PCIe 时延，故 <code>SM9 Schemes</code> 均标为 <code>跨口径</code> 不混算加速比。
       </div>`,
-    algoTitle: "四大国密算法 CUDA 引擎与 v12.1 核心技术",
+    algoTitle: "四大国密算法 CUDA 引擎与 v12.2 核心技术",
     algoDesc: "点击切换算法族，查看原生 CUDA 微架构优化要点、合规安全边界与 RTX 5060 Ti 实测上限达成度。",
     fleetTitle: "12 款实测 GPU 硬件与核心峰值总览",
     fleetDesc: "点击卡片高亮筛选图表；点击右上「加入 PK」一键送入下方双卡实时对比器。",
@@ -1014,8 +1014,8 @@ const I18N = {
     ubBoxTitle: "经验微架构屋顶线参考 (<code>% of Roofline</code>) 核心分布",
     ubBoxDesc: `基于 RTX 5060 Ti 实测分轨基准速率（<code>SM9 21.50</code> / <code>SM2 33.39 Gmul/s</code>）估算的工程经验屋顶线（非形式化第一性原理证明）：24 项去重均值 <strong style="color:#34d399">95.35%</strong>（范围 87.12%–99.27%）。`,
     e2eBoxTitle: "Tier-3 主机到主机端到端（0 MB 常驻表）",
-    coldHtml: `<strong>全新进程真冷启动 (<code>--cold</code>, 含 CUDA 上下文初始化, 均 PASS)</strong>：<code>sm3</code> 86.43 ms · <code>sm4_ctr</code> 87.83 ms · <code>sm4_ecb</code> 85.78 ms · <code>sm2_keygen</code> 94.27 ms · <code>sm9_ibs_keygen</code> 118.33 ms · <code>sm9_ibe_keygen</code> 127.13 ms · <code>sm9_ka_keygen</code> 120.01 ms`,
-    footerHtml: `<div><strong>OpenSMX (guomi-gpu) v12.1</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · 面向 SM 计算优化的高性能开源框架 · 标准 MIT License（详见 <code>LICENSE</code> / <code>LICENSE.txt</code>）</div>
+    coldHtml: `<strong>全新进程真冷启动 (<code>--cold</code>, 含 CUDA 上下文初始化, 均 PASS)</strong>：<code>sm3</code> 85.87 ms · <code>sm4_ctr</code> 86.98 ms · <code>sm4_ecb</code> 85.88 ms · <code>sm2_keygen</code> 94.06 ms · <code>sm9_ibs_keygen</code> 115.92 ms · <code>sm9_ibe_keygen</code> 120.77 ms · <code>sm9_ka_keygen</code> 117.46 ms`,
+    footerHtml: `<div><strong>OpenSMX (guomi-gpu) v12.2</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · 面向 SM 计算优化的高性能开源框架 · 标准 MIT License（详见 <code>LICENSE</code> / <code>LICENSE.txt</code>）</div>
       <div>同卡开源基线：SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, Table 4 &amp; Table 2, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["峰值 SM3 哈希吞吐", "峰值 SM4 分组加密", "峰值 SM2 签名吞吐", "峰值 SM9 最优对运算", "峰值 SM9-IBS 完整验签"],
     kpiHint: "点击看图 →",
@@ -1037,17 +1037,17 @@ const I18N = {
     btnSpecAll: "All 19 Same-Scope",
     heroBadgeFleet: "7 Bare-Metal + 5 Vast.ai Reference · 360/360 Verified",
     heroBadgeTests: "37 Compliance Checks (35 Uncond. + 2 VRAM-Gated) + 20/20 GmSSL 3.x",
-    heroTitle: `<span>OpenSMX (guomi-gpu) v12.1</span> 12-GPU SM Cryptography CUDA Dashboard`,
-    heroSub: `Covers 12 GPUs across <strong>RTX 30 (sm_86)</strong>, <strong>RTX 40 (sm_89)</strong>, <strong>RTX 50 (sm_120)</strong>, and <strong>NVIDIA B200 (sm_100)</strong> (<strong>7 Bare-Metal + 5 Vast.ai Reference</strong>). The 360-row 12-GPU matrix was collected on <strong>v12.0</strong> and confirmed within ≤0.5% on RTX 5060 Ti under <strong>v12.1</strong>; 37 compliance checks (35 unconditional + 2 VRAM-gated explicit PASS/SKIP) + 20/20 GmSSL 3.x interop pass. An identical <strong>RTX 3080 (68 SMs, 10 GB)</strong> benchmarks directly against GAPS Table 4 (Pairing <strong>5.92×</strong>, GT fixed <strong>31.54×</strong>, using VRAM-adaptive <code>w=22</code>/<code>GT25</code> tables).`,
+    heroTitle: `<span>OpenSMX (guomi-gpu) v12.2</span> 12-GPU SM Cryptography CUDA Dashboard`,
+    heroSub: `Covers 12 GPUs across <strong>RTX 30 (sm_86)</strong>, <strong>RTX 40 (sm_89)</strong>, <strong>RTX 50 (sm_120)</strong>, and <strong>NVIDIA B200 (sm_100)</strong> (<strong>7 Bare-Metal + 5 Vast.ai Reference</strong>). The 360-row 12-GPU matrix was collected on <strong>v12.0</strong> and confirmed within ≤0.5% on RTX 5060 Ti under <strong>v12.2</strong>; 37 compliance checks (35 unconditional + 2 VRAM-gated explicit PASS/SKIP) + 20/20 GmSSL 3.x interop pass. An identical <strong>RTX 3080 (68 SMs, 10 GB)</strong> benchmarks directly against GAPS Table 4 (Pairing <strong>5.92×</strong>, GT fixed <strong>31.54×</strong>, using VRAM-adaptive <code>w=22</code>/<code>GT25</code> tables).`,
     btnExpAll: "⬇ Export Full CSV (360 Rows)", rawCsv: "📄 Raw CSV", ghSrc: "💻 GitHub Repo",
     noticeHtml: `<div><strong>Scope, Vast.ai Reference &amp; License Notice:</strong>
         The 5 <span class="src-tag vast">Vast.ai Ref</span> GPUs (<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>) ran in rented containers and serve <strong>strictly as same-instance relative speedup &amp; same-GPU RTX 3080 vs GAPS references</strong>; the other 7 GPUs (including <code>RTX 4070 SUPER</code>) are dedicated bare-metal runs.</div>
       <div class="vn-sub">
-        • <strong>v12.1 Consistency &amp; 12-GPU Matrix</strong>: All 360 fleet rows were collected on <span class="ver-tag v12">v12.0</span>; <code>v12.1</code> adds multi-arch CMake default fixes, CPU-only linking, RAII secret wiping, failure atomicity, explicit PASS/SKIP compliance reporting, and reproducible JSONL/crossover tools while matching RTX 5060 Ti throughput within ≤0.5%.<br>
+        • <strong>v12.2 Consistency &amp; 12-GPU Matrix</strong>: All 360 fleet rows were collected on <span class="ver-tag v12">v12.0</span>; <code>v12.2</code> adds multi-arch CMake default fixes, CPU-only linking, RAII secret wiping, failure atomicity, explicit PASS/SKIP compliance reporting, and reproducible JSONL/crossover tools while matching RTX 5060 Ti throughput within ≤0.5%.<br>
         • <strong>License &amp; Citation</strong>: Released under the standard <strong>MIT License</strong> (see <code>LICENSE</code> / <code>LICENSE.txt</code>) with no additional legal restrictions; academic citation is appreciated when referencing benchmark results (<code>OpenSMX</code> / <code>guomi-gpu</code>).<br>
         • <strong>Same-GPU RTX 3080 vs GAPS &amp; Cross-Scope Isolation</strong>: GAPS (<em>Cybersecurity</em> 2024) evaluated SM9 on an <strong>RTX 3080 (10 GB, 68 SMs)</strong>. On an identical 340W <strong>RTX 3080 (10 GB, 68 SMs)</strong> running the VRAM-adaptive <code>G1 w=22</code> / <code>G2 w=22</code> / <code>GT25</code> tier, OpenSMX measures Pairing <code>940,585</code> vs <code>158,991.15 op/s</code> = <strong>5.92×</strong> (GT fixed <strong>31.54×</strong>). <strong>Table 2</strong> includes host alloc &amp; PCIe, so all <code>SM9 Schemes</code> rows remain isolated as <code>Cross-scope</code>.
       </div>`,
-    algoTitle: "Four SM Algorithm CUDA Engines & v12.1 Core Architecture",
+    algoTitle: "Four SM Algorithm CUDA Engines & v12.2 Core Architecture",
     algoDesc: "Switch algorithm tabs to inspect native CUDA micro-architecture techniques, compliance guards, and RTX 5060 Ti UB attainment.",
     fleetTitle: "12 Benchmarked GPUs — Hardware & Peak Overview",
     fleetDesc: "Click any GPU card to highlight charts; click「+ PK」to load directly into the side-by-side comparator below.",
@@ -1068,8 +1068,8 @@ const I18N = {
     ubBoxTitle: "Empirical Microarchitectural Roofline (<code>% of Roofline</code>) Breakdown",
     ubBoxDesc: `Engineering roofline reference calibrated from measured RTX 5060 Ti microbenchmark rates (<code>SM9 21.50</code> / <code>SM2 33.39 Gmul/s</code>; not a formal first-principles proof): 24-op dedup mean <strong style="color:#34d399">95.35%</strong> (range 87.12%–99.27%).`,
     e2eBoxTitle: "Tier-3 Host-to-Host End-to-End (0 MB Resident Tables)",
-    coldHtml: `<strong>Fresh-Process True Cold Start (<code>--cold</code>, incl. CUDA init, all PASS)</strong>: <code>sm3</code> 86.43 ms · <code>sm4_ctr</code> 87.83 ms · <code>sm4_ecb</code> 85.78 ms · <code>sm2_keygen</code> 94.27 ms · <code>sm9_ibs_keygen</code> 118.33 ms · <code>sm9_ibe_keygen</code> 127.13 ms · <code>sm9_ka_keygen</code> 120.01 ms`,
-    footerHtml: `<div><strong>OpenSMX (guomi-gpu) v12.1</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · High-performance open-source CUDA framework for SM crypto · Standard MIT License (see <code>LICENSE</code> / <code>LICENSE.txt</code>)</div>
+    coldHtml: `<strong>Fresh-Process True Cold Start (<code>--cold</code>, incl. CUDA init, all PASS)</strong>: <code>sm3</code> 85.87 ms · <code>sm4_ctr</code> 86.98 ms · <code>sm4_ecb</code> 85.88 ms · <code>sm2_keygen</code> 94.06 ms · <code>sm9_ibs_keygen</code> 115.92 ms · <code>sm9_ibe_keygen</code> 120.77 ms · <code>sm9_ka_keygen</code> 117.46 ms`,
+    footerHtml: `<div><strong>OpenSMX (guomi-gpu) v12.2</strong> · Multi-SM Native CUDA (<code>sm_80..sm_120</code>) · High-performance open-source CUDA framework for SM crypto · Standard MIT License (see <code>LICENSE</code> / <code>LICENSE.txt</code>)</div>
       <div>Same-GPU Open-Source Baselines: SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, Table 4 &amp; Table 2, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["Peak SM3 Hash", "Peak SM4 Cipher", "Peak SM2 Sign", "Peak SM9 Pairing", "Peak SM9-IBS Verify"],
     kpiHint: "Jump to chart →",
@@ -1303,8 +1303,8 @@ function animateValue(el, target, fmtFn, dur = 680) {
 function applyStaticText() {
   document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
   document.title = state.lang === "en"
-    ? "OpenSMX (guomi-gpu) v12.1 — 12-GPU SM Cryptography CUDA Dashboard"
-    : "OpenSMX (guomi-gpu) v12.1 — 12-GPU 全域国密 CUDA 性能交互看板";
+    ? "OpenSMX (guomi-gpu) v12.2 — 12-GPU SM Cryptography CUDA Dashboard"
+    : "OpenSMX (guomi-gpu) v12.2 — 12-GPU 全域国密 CUDA 性能交互看板";
   document.getElementById("navHomeTxt").textContent = T("navHome");
   document.querySelectorAll("[data-i18n]").forEach(el => {
     const k = el.dataset.i18n;
@@ -2414,35 +2414,35 @@ function renderV12Detail(animateBars = false) {
 
   const en = state.lang === "en";
   const e2eRows = en ? [
-    ["SM3 Full Padded", "65,536×1KB", "5.00 ms", "13.11M msg/s", "107.41 Gbps"],
-    ["SM4-CTR128 Stream", "64 MiB", "9.75 ms", "430.19 Mblk/s", "55.06 Gbps"],
-    ["SM4-ECB Standard", "64 MiB", "9.63 ms", "435.66 Mblk/s", "55.76 Gbps"],
-    ["SM2 Raw-Msg Sign", "4,096×64B", "0.59 ms", "6.94M op/s", "0.144 µs/op"],
-    ["SM2 Raw-Msg Verify", "4,096×64B", "0.90 ms", "4.56M op/s", "0.219 µs/op"],
-    ["SM2 Raw Sign + DER", "4,096×64B", "0.71 ms", "5.78M op/s", "0.173 µs/op"],
-    ["SM2 DER + Verify", "4,096×64B", "0.93 ms", "4.40M op/s", "0.227 µs/op"],
-    ["SM9-IBS KeyGen", "1,024 IDs", "1.17 ms", "877.4K op/s", "1.140 µs/op"],
-    ["SM9-IBS Sign", "1,024×64B", "8.72 ms", "117.5K op/s", "8.511 µs/op"],
-    ["SM9-IBS Verify (G2)", "1,024×64B", "14.58 ms", "70.2K op/s", "14.241 µs/op"],
-    ["SM9-IBE Encap", "1,024×32B", "9.04 ms", "113.3K op/s", "8.828 µs/op"],
-    ["SM9-IBE Decap (G2)", "1,024×32B", "5.84 ms", "175.2K op/s", "5.706 µs/op"],
-    ["SM9-KA MsgExch", "1,024 IDs", "1.75 ms", "585.8K op/s", "1.707 µs/op"],
-    ["SM9-KA Init / Resp", "1,024×32B", "16.95 ms", "60.4K / 60.4K", "16.550 µs/op"],
+    ["SM3 Full Padded", "65,536×1KB", "5.02 ms", "13.04M msg/s", "106.84 Gbps"],
+    ["SM4-CTR128 Stream", "64 MiB", "9.65 ms", "434.79 Mblk/s", "55.65 Gbps"],
+    ["SM4-ECB Standard", "64 MiB", "9.59 ms", "437.37 Mblk/s", "55.98 Gbps"],
+    ["SM2 Raw-Msg Sign", "4,096×64B", "0.59 ms", "6.96M op/s", "0.144 µs/op"],
+    ["SM2 Raw-Msg Verify", "4,096×64B", "0.89 ms", "4.58M op/s", "0.218 µs/op"],
+    ["SM2 Raw Sign + DER", "4,096×64B", "0.70 ms", "5.83M op/s", "0.172 µs/op"],
+    ["SM2 DER + Verify", "4,096×64B", "0.93 ms", "4.39M op/s", "0.228 µs/op"],
+    ["SM9-IBS KeyGen", "1,024 IDs", "1.16 ms", "882.1K op/s", "1.134 µs/op"],
+    ["SM9-IBS Sign", "1,024×64B", "8.67 ms", "118.1K op/s", "8.471 µs/op"],
+    ["SM9-IBS Verify (G2)", "1,024×64B", "14.52 ms", "70.5K op/s", "14.178 µs/op"],
+    ["SM9-IBE Encap", "1,024×32B", "9.00 ms", "113.8K op/s", "8.791 µs/op"],
+    ["SM9-IBE Decap (G2)", "1,024×32B", "5.82 ms", "176.0K op/s", "5.683 µs/op"],
+    ["SM9-KA MsgExch", "1,024 IDs", "1.74 ms", "587.8K op/s", "1.701 µs/op"],
+    ["SM9-KA Init / Resp", "1,024×32B", "16.93 ms", "60.5K / 60.9K", "16.533 µs/op"],
   ] : [
-    ["SM3 完整消息含填充", "65,536×1KB", "5.00 ms", "13.11M msg/s", "107.41 Gbps"],
-    ["SM4-CTR128 流式", "64 MiB", "9.75 ms", "430.19 Mblk/s", "55.06 Gbps"],
-    ["SM4-ECB 标准", "64 MiB", "9.63 ms", "435.66 Mblk/s", "55.76 Gbps"],
-    ["SM2 原文签名 Raw", "4,096×64B", "0.59 ms", "6.94M op/s", "0.144 µs/op"],
-    ["SM2 原文验签 Raw", "4,096×64B", "0.90 ms", "4.56M op/s", "0.219 µs/op"],
-    ["SM2 原文签名 + DER", "4,096×64B", "0.71 ms", "5.78M op/s", "0.173 µs/op"],
-    ["SM2 DER + 验签", "4,096×64B", "0.93 ms", "4.40M op/s", "0.227 µs/op"],
-    ["SM9-IBS KeyGen", "1,024 IDs", "1.17 ms", "877.4K op/s", "1.140 µs/op"],
-    ["SM9-IBS Sign", "1,024×64B", "8.72 ms", "117.5K op/s", "8.511 µs/op"],
-    ["SM9-IBS Verify (G2)", "1,024×64B", "14.58 ms", "70.2K op/s", "14.241 µs/op"],
-    ["SM9-IBE Encap", "1,024×32B", "9.04 ms", "113.3K op/s", "8.828 µs/op"],
-    ["SM9-IBE Decap (G2)", "1,024×32B", "5.84 ms", "175.2K op/s", "5.706 µs/op"],
-    ["SM9-KA MsgExch", "1,024 IDs", "1.75 ms", "585.8K op/s", "1.707 µs/op"],
-    ["SM9-KA Init / Resp", "1,024×32B", "16.95 ms", "60.4K / 60.4K", "16.550 µs/op"],
+    ["SM3 完整消息含填充", "65,536×1KB", "5.02 ms", "13.04M msg/s", "106.84 Gbps"],
+    ["SM4-CTR128 流式", "64 MiB", "9.65 ms", "434.79 Mblk/s", "55.65 Gbps"],
+    ["SM4-ECB 标准", "64 MiB", "9.59 ms", "437.37 Mblk/s", "55.98 Gbps"],
+    ["SM2 原文签名 Raw", "4,096×64B", "0.59 ms", "6.96M op/s", "0.144 µs/op"],
+    ["SM2 原文验签 Raw", "4,096×64B", "0.89 ms", "4.58M op/s", "0.218 µs/op"],
+    ["SM2 原文签名 + DER", "4,096×64B", "0.70 ms", "5.83M op/s", "0.172 µs/op"],
+    ["SM2 DER + 验签", "4,096×64B", "0.93 ms", "4.39M op/s", "0.228 µs/op"],
+    ["SM9-IBS KeyGen", "1,024 IDs", "1.16 ms", "882.1K op/s", "1.134 µs/op"],
+    ["SM9-IBS Sign", "1,024×64B", "8.67 ms", "118.1K op/s", "8.471 µs/op"],
+    ["SM9-IBS Verify (G2)", "1,024×64B", "14.52 ms", "70.5K op/s", "14.178 µs/op"],
+    ["SM9-IBE Encap", "1,024×32B", "9.00 ms", "113.8K op/s", "8.791 µs/op"],
+    ["SM9-IBE Decap (G2)", "1,024×32B", "5.82 ms", "176.0K op/s", "5.683 µs/op"],
+    ["SM9-KA MsgExch", "1,024 IDs", "1.74 ms", "587.8K op/s", "1.701 µs/op"],
+    ["SM9-KA Init / Resp", "1,024×32B", "16.93 ms", "60.5K / 60.9K", "16.533 µs/op"],
   ];
   const cols = T("e2eCols");
   document.getElementById("e2eTable").innerHTML =

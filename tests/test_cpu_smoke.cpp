@@ -105,7 +105,21 @@ int main() {
     der_ok &= !sm2::sig_der_to_raw_cpu(der_pad,  sizeof(der_pad),  rt);
     der_ok &= !sm2::sig_der_to_raw_cpu(der_zero, sizeof(der_zero), rt);
     der_ok &= !sm2::sig_der_to_raw_cpu(der_long, sizeof(der_long), rt);
-    printf("[CPU Smoke] SM2 strict DER (70B/72B + rejects)  : %s\n", der_ok ? "PASS" : "FAIL");
+    // Atomicity check: valid r + invalid s must leave output buffer untouched
+    uint8_t sentinel[64];
+    std::memset(sentinel, 0xA5, 64);
+    std::memcpy(rt, sentinel, 64);
+    const uint8_t der_bad_s[] = {0x30,0x06, 0x02,0x01,0x7F, 0x02,0x01,0x80};
+    der_ok &= !sm2::sig_der_to_raw_cpu(der_bad_s, sizeof(der_bad_s), rt)
+           && (std::memcmp(rt, sentinel, 64) == 0);
+    // Overflow guard check on compute_msg_digest_cpu
+    uint8_t e_ovf[32];
+    std::memset(e_ovf, 0x5A, 32);
+    sm2::compute_msg_digest_cpu(pub_std, reinterpret_cast<const uint8_t*>(id_std), std::strlen(id_std),
+                                reinterpret_cast<const uint8_t*>(msg_std), SIZE_MAX - 8u, e_ovf);
+    uint8_t zeros32[32] = {0};
+    der_ok &= (std::memcmp(e_ovf, zeros32, 32) == 0);
+    printf("[CPU Smoke] SM2 strict DER (70B/72B + atomic)   : %s\n", der_ok ? "PASS" : "FAIL");
     all_ok &= der_ok;
 
     return all_ok ? 0 : 1;

@@ -20,7 +20,7 @@
 
 namespace guomi {
 
-static constexpr const char* GUOMI_VERSION_STR = "v12.1";
+static constexpr const char* GUOMI_VERSION_STR = "v12.2";
 
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \
@@ -62,8 +62,13 @@ struct CudaBuffer {
         if (count > SIZE_MAX / sizeof(T)) return cudaErrorMemoryAllocation;
         size_t req = count * sizeof(T);
         cudaError_t err = cudaMalloc(&ptr, req);
-        if (err == cudaSuccess) bytes = req;
-        else { ptr = nullptr; bytes = 0; }
+        if (err == cudaSuccess) {
+            bytes = req;
+        } else {
+            (void)cudaGetLastError(); // clear sticky error after handled allocation failure
+            ptr = nullptr;
+            bytes = 0;
+        }
         return err;
     }
 
@@ -250,12 +255,17 @@ inline std::string& bench_jsonl_path_storage() {
     return path;
 }
 
-inline void set_bench_jsonl_path(const std::string& path, bool truncate = true) {
-    bench_jsonl_path_storage() = path;
-    if (truncate && !path.empty()) {
-        FILE* fp = std::fopen(path.c_str(), "w");
-        if (fp) std::fclose(fp);
+inline bool set_bench_jsonl_path(const std::string& path, bool truncate = true) {
+    if (path.empty()) {
+        bench_jsonl_path_storage().clear();
+        return true;
     }
+    const char* mode = truncate ? "w" : "a";
+    FILE* fp = std::fopen(path.c_str(), mode);
+    if (!fp) return false;
+    std::fclose(fp);
+    bench_jsonl_path_storage() = path;
+    return true;
 }
 
 inline std::string get_bench_jsonl_path() {
@@ -267,13 +277,19 @@ inline std::string get_bench_jsonl_path() {
 inline std::string json_escape_str(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
-    for (char c : s) {
+    for (unsigned char c : s) {
         if (c == '\\') out += "\\\\";
         else if (c == '"') out += "\\\"";
         else if (c == '\n') out += "\\n";
         else if (c == '\r') out += "\\r";
         else if (c == '\t') out += "\\t";
-        else out += c;
+        else if (c < 0x20u) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", (unsigned)c);
+            out += buf;
+        } else {
+            out += static_cast<char>(c);
+        }
     }
     return out;
 }

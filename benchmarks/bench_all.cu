@@ -10,6 +10,15 @@ static void print_usage(const char* prog) {
     printf("Usage: %s [--algo all|sm2|sm3|sm4|sm9] [--runs N] [--json path.jsonl] [N]\n", prog);
 }
 
+static bool parse_positive_int(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (!end || *end != '\0' || v <= 0 || v > 1000000L) return false;
+    out = (int)v;
+    return true;
+}
+
 int main(int argc, char** argv) {
     std::string algo_arg = "all";
     std::string json_path;
@@ -25,15 +34,24 @@ int main(int argc, char** argv) {
         } else if (arg.rfind("--algo=", 0) == 0) {
             algo_arg = arg.substr(7);
         } else if (arg == "--runs" && i + 1 < argc) {
-            runs = std::atoi(argv[++i]);
+            if (!parse_positive_int(argv[++i], runs)) {
+                fprintf(stderr, "Invalid --runs value (must be a positive integer)\n");
+                return 1;
+            }
         } else if (arg.rfind("--runs=", 0) == 0) {
-            runs = std::atoi(arg.substr(7).c_str());
+            if (!parse_positive_int(arg.substr(7), runs)) {
+                fprintf(stderr, "Invalid --runs value (must be a positive integer)\n");
+                return 1;
+            }
         } else if (arg == "--json" && i + 1 < argc) {
             json_path = argv[++i];
         } else if (arg.rfind("--json=", 0) == 0) {
             json_path = arg.substr(7);
         } else if (arg[0] != '-') {
-            runs = std::atoi(arg.c_str());
+            if (!parse_positive_int(arg, runs)) {
+                fprintf(stderr, "Invalid run count: %s\n", arg.c_str());
+                return 1;
+            }
         } else {
             fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
             print_usage(argv[0]);
@@ -41,7 +59,10 @@ int main(int argc, char** argv) {
         }
     }
     if (!json_path.empty()) {
-        guomi::set_bench_jsonl_path(json_path, true);
+        if (!guomi::set_bench_jsonl_path(json_path, true)) {
+            fprintf(stderr, "ERROR: Cannot open JSONL output path for writing: %s\n", json_path.c_str());
+            return 1;
+        }
     }
 
     std::vector<guomi::AlgorithmType> selected;

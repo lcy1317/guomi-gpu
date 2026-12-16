@@ -2074,20 +2074,21 @@ __device__ __forceinline__ void sm2_update_de_30_n(
     //   x < 0 -> x + N; x >= 0 -> x - N
     auto clamp_n = [](S288& x) {
         uint32_t s = ~((uint32_t)((int32_t)x.v[8] >> 31)); // 0 if x < 0 (+N), 0xFFFFFFFF if x >= 0 (-N)
-        uint32_t dummy;
         asm volatile(
-            "add.cc.u32  %9, %18, 0xFFFFFFFF;\n\t"
-            "addc.cc.u32 %0, %0, %10;\n\t" "addc.cc.u32 %1, %1, %11;\n\t"
-            "addc.cc.u32 %2, %2, %12;\n\t" "addc.cc.u32 %3, %3, %13;\n\t"
-            "addc.cc.u32 %4, %4, %14;\n\t" "addc.cc.u32 %5, %5, %15;\n\t"
-            "addc.cc.u32 %6, %6, %16;\n\t" "addc.cc.u32 %7, %7, %17;\n\t"
-            "addc.u32    %8, %8, %18;\n\t"
+            "{\n\t"
+            ".reg .u32 _t;\n\t"
+            "add.cc.u32  _t, %17, 0xFFFFFFFF;\n\t"
+            "addc.cc.u32 %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
+            "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
+            "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
+            "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
+            "addc.u32    %8, %8, %17;\n\t"
+            "}\n\t"
             : "+r"(x.v[0]),"+r"(x.v[1]),"+r"(x.v[2]),"+r"(x.v[3]),
-              "+r"(x.v[4]),"+r"(x.v[5]),"+r"(x.v[6]),"+r"(x.v[7]),"+r"(x.v[8]),"=r"(dummy)
+              "+r"(x.v[4]),"+r"(x.v[5]),"+r"(x.v[6]),"+r"(x.v[7]),"+r"(x.v[8])
             : "r"(DC_SM2_N[0]^s),"r"(DC_SM2_N[1]^s),"r"(DC_SM2_N[2]^s),"r"(DC_SM2_N[3]^s),
               "r"(DC_SM2_N[4]^s),"r"(DC_SM2_N[5]^s),"r"(DC_SM2_N[6]^s),"r"(DC_SM2_N[7]^s),"r"(s)
         );
-        (void)dummy;
     };
     clamp_n(d); clamp_n(e);
 }
@@ -2527,7 +2528,7 @@ void run_sm2_benchmark(int runs) {
         append_bench_jsonl(rec);
     };
 
-    printf("\n=== SM2 Tier-1 Device-Resident Benchmarks on %s (%s: Table=%.2f MB, w=%d, Precomp=%.2f ms, DistinctKeys=%d, KeyReuse=%dx) ===\n",
+    printf("\n=== SM2 Tier-1 Device-Resident Benchmarks on %s (%s: Table=%.2f MiB, w=%d, Precomp=%.2f ms, DistinctKeys=%d, KeyReuse=%dx) ===\n",
            hw.name, GUOMI_VERSION_STR, tbl_mb, SM2_FIX_W, tbl_build_ms, N_UNK, key_reuse);
 
     pin_l2_normal_miss(d_ZZZ, (size_t)4 * TILE_FIX * sizeof(U256));
@@ -3045,7 +3046,7 @@ bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys6
     if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return false;
     size_t id_bytes = 0, msg_bytes = 0;
     if (!sm2_span_end_checked(id_offsets, id_lengths, n, ids, 8191u, id_bytes)) return false;
-    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, 0u, msg_bytes)) return false;
+    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes)) return false;
 
     CudaBuffer<uint8_t> d_pub, d_ids, d_msgs, d_dgst;
     CudaBuffer<size_t> d_ioff, d_ilen, d_moff, d_mlen;
@@ -3080,7 +3081,7 @@ bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
     if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return false;
     size_t id_bytes = 0, msg_bytes = 0;
     if (!sm2_span_end_checked(id_offsets, id_lengths, n, ids, 8191u, id_bytes)) return false;
-    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, 0u, msg_bytes)) return false;
+    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes)) return false;
 
     CudaBuffer<uint8_t> d_pub, d_ids, d_msgs, d_dgst, d_sig, d_ok;
     CudaBuffer<size_t> d_ioff, d_ilen, d_moff, d_mlen;

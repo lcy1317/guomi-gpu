@@ -32,14 +32,14 @@ int main() {
         printf("  %-4s | %-14s | %s\n", a.id, a.standard, a.description);
     }
 
-    printf("\n=== GM/T Standard Compliance Test Suite (SM2 / SM3 / SM4 / SM9) ===\n");
+    printf("\n=== Standard Compliance Test Suite (GB/T 32918.2 / 32905 / 32907 / 38635.2) ===\n");
     for (const auto& a : guomi::AlgorithmRegistry::all()) {
         if (!guomi::AlgorithmRegistry::verify(a.type, true)) {
             all_ok = false;
         }
     }
     if (all_ok) {
-        printf("\nALL GM/T 0002 / 0003 / 0004 / 0044 TESTS PASSED!\n");
+        printf("\nALL STANDARD COMPLIANCE CHECKS PASSED (35 unconditional + 2 VRAM-gated SM9 checks)!\n");
         return 0;
     }
     fprintf(stderr, "\nSOME TESTS FAILED!\n");

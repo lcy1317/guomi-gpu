@@ -1,14 +1,14 @@
-// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.1)
+// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.2)
 // Build with: cmake -B build -DGUOMI_BUILD_CROSSOVER_BENCH=ON && cmake --build build --target bench_crossover
 //
 // Modes:
-//   --mode paired_sm3 [--threads 8] [--reps 11] [--proc 1] [--csv out.csv]
+//   --mode paired_sm3 [--threads 8] [--reps 11] [--proc 1] [--csv out.csv] [--append] [--no-header]
 //       Randomized paired trials on identical 1 KiB messages comparing:
 //         - OpenSSL EVP_sm3 (1 thread, reused EVP_MD_CTX)
-//         - OpenSSL EVP_sm3 (T threads via OpenMP, reused per-thread EVP_MD_CTX)
+//         - OpenSSL EVP_sm3 (T threads via OpenMP, T >= 2, reused per-thread EVP_MD_CTX)
 //         - OpenSMX sm3::hash_messages_batch_cuda (full host-to-host public API)
 //       Every single trial verifies all N output digests against sm3_cpu.
-//   --mode batch_sweep [--reps 31] [--csv out.csv]
+//   --mode batch_sweep [--reps 31] [--csv out.csv] [--append] [--no-header]
 //       Host-to-host batch latency sweep (median, p95, amortized us/item) for:
 //         - SM2 64B message signing & verification (N = 1, 8, 32, 64, 256, 1024, 4096)
 //         - SM9-IBS 64B signing & verification (N = 1, 8, 32, 64, 256, 1024)
@@ -48,7 +48,11 @@ static double median_val(std::vector<double> v) {
     return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
-static int run_paired_sm3(int threads, int reps, int proc_id, FILE* csv_fp) {
+static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header, FILE* csv_fp) {
+    if (threads < 2) {
+        std::fprintf(stderr, "ERROR: paired_sm3 requires --threads >= 2 (to compare against 1-thread EVP1).\n");
+        return 1;
+    }
     std::mt19937_64 rng(2026121700ULL + (uint64_t)proc_id);
     EVP_MD* md = EVP_MD_fetch(nullptr, "SM3", nullptr);
     CHECK(md != nullptr);
@@ -66,7 +70,7 @@ static int run_paired_sm3(int threads, int reps, int proc_id, FILE* csv_fp) {
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
     CHECK(dev.available);
 
-    std::fprintf(csv_fp, "gpu,threads,process,batch,rep,position,method,us\n");
+    if (write_header) std::fprintf(csv_fp, "gpu,threads,process,batch,rep,position,method,us\n");
     std::array<int, 13> sizes = {1, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536};
     std::shuffle(sizes.begin(), sizes.end(), rng);
 
@@ -123,12 +127,12 @@ static int run_paired_sm3(int threads, int reps, int proc_id, FILE* csv_fp) {
     return 0;
 }
 
-static int run_batch_sweep(int reps, FILE* csv_fp) {
+static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
     CHECK(dev.available);
     std::mt19937_64 rng(2026121799ULL);
 
-    std::fprintf(csv_fp, "gpu,operation,batch_units,reps,median_us,p95_nearest_rank_us,mean_us,amortized_median_us\n");
+    if (write_header) std::fprintf(csv_fp, "gpu,operation,batch_units,reps,median_us,p95_nearest_rank_us,mean_us,amortized_median_us\n");
 
     auto emit = [&](const char* op, size_t n, const std::vector<double>& us_list) {
         double med = median_val(us_list);
@@ -149,11 +153,16 @@ static int run_batch_sweep(int reps, FILE* csv_fp) {
         };
         Bytes priv(MAX_N * 32), pub(MAX_N * 64), sig(MAX_N * 64), valid(MAX_N), msgs(MAX_N * 64), ids(MAX_N * 16);
         std::vector<size_t> ioff(MAX_N), ilen(MAX_N, 12), moff(MAX_N), mlen(MAX_N, 64);
+        auto is_zero32 = [](const uint8_t p[32]) {
+            uint8_t nz = 0;
+            for (int j = 0; j < 32; ++j) nz |= p[j];
+            return nz == 0u;
+        };
         for (size_t i = 0; i < MAX_N; ++i) {
             uint8_t* k = priv.data() + i * 32;
             do {
                 for (int w = 0; w < 4; ++w) { uint64_t v = rng(); std::memcpy(k + w * 8, &v, 8); }
-            } while (std::memcmp(k, NM1, 32) >= 0 || (k[0] == 0 && k[31] == 0));
+            } while (std::memcmp(k, NM1, 32) >= 0 || is_zero32(k));
             std::snprintf(reinterpret_cast<char*>(ids.data() + i * 16), 16, "uid_%08zu", i);
             ioff[i] = i * 16; moff[i] = i * 64;
             for (size_t j = 0; j < 64; ++j) msgs[i * 64 + j] = (uint8_t)rng();
@@ -237,32 +246,73 @@ static int run_batch_sweep(int reps, FILE* csv_fp) {
     return 0;
 }
 
+static bool parse_pos_int(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (!end || *end != '\0' || v <= 0 || v > 1000000L) return false;
+    out = (int)v;
+    return true;
+}
+
+static void print_usage(const char* prog) {
+    std::printf("Usage: %s --mode paired_sm3|batch_sweep [--threads 8] [--reps 11] [--proc 1] [--csv out.csv] [--append] [--no-header]\n", prog);
+}
+
 int main(int argc, char** argv) {
     std::string mode = "paired_sm3";
     int threads = 8;
     int reps = 11;
     int proc_id = 1;
+    bool append = false;
+    bool no_header = false;
     std::string csv_path;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--mode" && i + 1 < argc) mode = argv[++i];
-        else if (a == "--threads" && i + 1 < argc) threads = std::max(1, std::atoi(argv[++i]));
-        else if (a == "--reps" && i + 1 < argc) reps = std::max(1, std::atoi(argv[++i]));
-        else if (a == "--proc" && i + 1 < argc) proc_id = std::atoi(argv[++i]);
-        else if (a == "--csv" && i + 1 < argc) csv_path = argv[++i];
+        else if (a.rfind("--mode=", 0) == 0) mode = a.substr(7);
+        else if (a == "--threads" && i + 1 < argc) {
+            if (!parse_pos_int(argv[++i], threads)) { std::fprintf(stderr, "Invalid --threads\n"); return 1; }
+        } else if (a.rfind("--threads=", 0) == 0) {
+            if (!parse_pos_int(a.substr(10), threads)) { std::fprintf(stderr, "Invalid --threads\n"); return 1; }
+        } else if (a == "--reps" && i + 1 < argc) {
+            if (!parse_pos_int(argv[++i], reps)) { std::fprintf(stderr, "Invalid --reps\n"); return 1; }
+        } else if (a.rfind("--reps=", 0) == 0) {
+            if (!parse_pos_int(a.substr(7), reps)) { std::fprintf(stderr, "Invalid --reps\n"); return 1; }
+        } else if (a == "--proc" && i + 1 < argc) {
+            if (!parse_pos_int(argv[++i], proc_id)) { std::fprintf(stderr, "Invalid --proc\n"); return 1; }
+        } else if (a.rfind("--proc=", 0) == 0) {
+            if (!parse_pos_int(a.substr(7), proc_id)) { std::fprintf(stderr, "Invalid --proc\n"); return 1; }
+        } else if (a == "--csv" && i + 1 < argc) csv_path = argv[++i];
+        else if (a.rfind("--csv=", 0) == 0) csv_path = a.substr(6);
+        else if (a == "--append") append = true;
+        else if (a == "--no-header") no_header = true;
         else if (a == "-h" || a == "--help") {
-            std::printf("Usage: %s --mode paired_sm3|batch_sweep [--threads 8] [--reps 11] [--proc 1] [--csv out.csv]\n", argv[0]);
+            print_usage(argv[0]);
             return 0;
+        } else {
+            std::fprintf(stderr, "Unknown argument: %s\n", a.c_str());
+            print_usage(argv[0]);
+            return 1;
         }
+    }
+    if (mode != "paired_sm3" && mode != "batch_sweep") {
+        std::fprintf(stderr, "Invalid --mode '%s' (expected 'paired_sm3' or 'batch_sweep')\n", mode.c_str());
+        return 1;
     }
 
     FILE* fp = stdout;
     if (!csv_path.empty()) {
-        fp = std::fopen(csv_path.c_str(), "w");
-        CHECK(fp != nullptr);
+        fp = std::fopen(csv_path.c_str(), append ? "a" : "w");
+        if (!fp) {
+            std::fprintf(stderr, "ERROR: Cannot open CSV output path: %s\n", csv_path.c_str());
+            return 1;
+        }
     }
-    int rc = (mode == "batch_sweep") ? run_batch_sweep(reps, fp) : run_paired_sm3(threads, reps, proc_id, fp);
+    bool write_header = !no_header;
+    int rc = (mode == "batch_sweep") ? run_batch_sweep(reps, write_header, fp)
+                                     : run_paired_sm3(threads, reps, proc_id, write_header, fp);
     if (fp != stdout) std::fclose(fp);
     return rc;
 }

@@ -42,7 +42,9 @@ bool BackendSelector::is_available(BackendType type) {
         case BackendType::Cuda: {
 #ifdef GUOMI_ENABLE_CUDA
             int count = 0;
-            return (cudaGetDeviceCount(&count) == cudaSuccess && count > 0);
+            cudaError_t err = cudaGetDeviceCount(&count);
+            if (err != cudaSuccess) { (void)cudaGetLastError(); return false; }
+            return count > 0;
 #else
             return false;
 #endif
@@ -76,9 +78,15 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
     if (type == BackendType::Cuda) {
 #ifdef GUOMI_ENABLE_CUDA
         int count = 0;
-        if (cudaGetDeviceCount(&count) == cudaSuccess && count > 0) {
+        cudaError_t cerr = cudaGetDeviceCount(&count);
+        if (cerr != cudaSuccess) {
+            (void)cudaGetLastError();
+        } else if (count > 0) {
             int dev = 0;
-            if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= count) dev = 0;
+            if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= count) {
+                (void)cudaGetLastError();
+                dev = 0;
+            }
             cudaDeviceProp p{};
             if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
                 info.available = true;
@@ -90,6 +98,8 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
                 info.l2_cache_bytes = p.l2CacheSize;
                 info.persisting_l2_max_bytes = p.persistingL2CacheMaxSize;
                 info.global_mem_bytes = p.totalGlobalMem;
+            } else {
+                (void)cudaGetLastError();
             }
         }
 #endif

@@ -42,7 +42,7 @@ void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len
 void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
                             const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]) {
     if (!pubkey64 || !digest32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg)) {
+    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg) || msg_len > SIZE_MAX - 32u) {
         std::memset(digest32_out, 0, 32);
         return;
     }
@@ -117,7 +117,9 @@ bool sig_der_to_raw_cpu(const uint8_t* der, size_t der_len, uint8_t sig64_out[64
         std::memcpy(out + (32 - len), p, len);
         return true;
     };
-    if (!dec_int(sig64_out) || !dec_int(sig64_out + 32) || pos != der_len) return false;
+    uint8_t tmp[64];
+    if (!dec_int(tmp) || !dec_int(tmp + 32) || pos != der_len) return false;
+    std::memcpy(sig64_out, tmp, 64);
     return true;
 }
 
