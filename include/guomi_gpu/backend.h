@@ -10,16 +10,16 @@ namespace guomi {
 enum class BackendType : int {
     Auto   = 0,
     Cuda   = 1,
-    OpenCL = 2,  // [待完成]
-    Kuda   = 3,  // [待完成]
-    Cpu    = 4
+    OpenCL = 2,  // [Planned]
+    Kuda   = 3,  // [Planned]
+    Cpu    = 4   // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
 };
 
 enum class AlgorithmType : int {
-    Sm2 = 0,  // GM/T 0003-2012 (Elliptic Curve Public Key Cryptography)
-    Sm3 = 1,  // GM/T 0004-2012 (Cryptographic Hash Algorithm)
-    Sm4 = 2,  // GM/T 0002-2016 (Block Cipher Algorithm)
-    Sm9 = 3   // GM/T 0044-2016 (Identity-Based Cryptographic Algorithms)
+    Sm2 = 0,  // GB/T 32918.2-2016 / GM/T 0003-2012 (Elliptic Curve Digital Signature)
+    Sm3 = 1,  // GB/T 32905-2016 / GM/T 0004-2012 (Cryptographic Hash Algorithm)
+    Sm4 = 2,  // GB/T 32907-2016 / GB/T 17964-2021 (Block Cipher & CTR/ECB Modes)
+    Sm9 = 3   // GB/T 38635.2-2020 / GM/T 0044-2016 (Identity-Based Cryptographic Algorithms)
 };
 
 struct AlgorithmDescriptor {
@@ -47,12 +47,15 @@ struct BenchResult {
     std::string name;
     size_t batch_size = 0;
     double mean_ms = 0.0;
+    double median_ms = 0.0;
+    double p95_ms = 0.0;
     double min_ms = 0.0;
     double max_ms = 0.0;
     double std_ms = 0.0;
     double cv_pct = 0.0;
     double throughput_ops = 0.0;   // ops/s
     double throughput_gbps = 0.0;  // Gbps (for symmetric / hash)
+    std::vector<double> raw_ms;    // Per-run elapsed milliseconds
 };
 
 class BackendSelector {

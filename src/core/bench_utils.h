@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 #include <algorithm>
 #include <cerrno>
@@ -18,6 +19,8 @@
 #include "guomi_gpu/backend.h"
 
 namespace guomi {
+
+static constexpr const char* GUOMI_VERSION_STR = "v12.1";
 
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \
@@ -89,6 +92,33 @@ inline void secure_zero(void* p, size_t len) {
     for (size_t i = 0; i < len; ++i) vp[i] = 0u;
 #endif
 }
+
+// RAII guard for stack-allocated host secret structs/arrays: guarantees wipe on EVERY exit path.
+struct SecureZeroGuard {
+    void* ptr = nullptr;
+    size_t len = 0;
+    SecureZeroGuard(void* p, size_t n) noexcept : ptr(p), len(n) {}
+    SecureZeroGuard(const SecureZeroGuard&) = delete;
+    SecureZeroGuard& operator=(const SecureZeroGuard&) = delete;
+    ~SecureZeroGuard() { secure_zero(ptr, len); }
+};
+
+// RAII heap byte buffer for host secret scalars/nonces: wipes contents unconditionally on destruction.
+struct SecureByteVector {
+    std::vector<uint8_t> buf;
+    SecureByteVector() = default;
+    explicit SecureByteVector(size_t n) : buf(n, 0u) {}
+    SecureByteVector(const SecureByteVector&) = delete;
+    SecureByteVector& operator=(const SecureByteVector&) = delete;
+    ~SecureByteVector() { wipe(); }
+    void wipe() noexcept {
+        if (!buf.empty()) secure_zero(buf.data(), buf.size());
+    }
+    uint8_t* data() noexcept { return buf.data(); }
+    const uint8_t* data() const noexcept { return buf.data(); }
+    size_t size() const noexcept { return buf.size(); }
+    bool empty() const noexcept { return buf.empty(); }
+};
 
 // Unbiased OS CSPRNG reader using getrandom(2) with EINTR/short-read handling (unbuffered fallback to /dev/urandom).
 inline bool fill_csprng_bytes(uint8_t* dst, size_t len) {
@@ -200,6 +230,112 @@ inline void reset_l2_persisting_window(cudaStream_t stream) {
         (void)cudaGetLastError();
 }
 
+// Compute median and nearest-rank p95 from a non-empty vector of timings (milliseconds).
+inline void compute_percentiles(const std::vector<double>& samples, double& median_out, double& p95_out) {
+    if (samples.empty()) { median_out = 0.0; p95_out = 0.0; return; }
+    std::vector<double> sorted = samples;
+    std::sort(sorted.begin(), sorted.end());
+    size_t n = sorted.size();
+    if (n % 2 == 1) median_out = sorted[n / 2];
+    else            median_out = 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
+    size_t p95_idx = (size_t)std::ceil(0.95 * (double)n);
+    if (p95_idx == 0) p95_idx = 1;
+    if (p95_idx > n)  p95_idx = n;
+    p95_out = sorted[p95_idx - 1];
+}
+
+// Optional structured JSONL benchmark output path (controlled via --json <path> or GUOMI_BENCH_JSONL env).
+inline std::string& bench_jsonl_path_storage() {
+    static std::string path;
+    return path;
+}
+
+inline void set_bench_jsonl_path(const std::string& path, bool truncate = true) {
+    bench_jsonl_path_storage() = path;
+    if (truncate && !path.empty()) {
+        FILE* fp = std::fopen(path.c_str(), "w");
+        if (fp) std::fclose(fp);
+    }
+}
+
+inline std::string get_bench_jsonl_path() {
+    if (!bench_jsonl_path_storage().empty()) return bench_jsonl_path_storage();
+    const char* env = std::getenv("GUOMI_BENCH_JSONL");
+    return (env && env[0]) ? std::string(env) : std::string();
+}
+
+inline std::string json_escape_str(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == '"') out += "\\\"";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out += c;
+    }
+    return out;
+}
+
+struct BenchLogRecord {
+    std::string tier;          // "T1", "T2", "T3", "T3_N1", "cold"
+    std::string family;        // "SM2", "SM3", "SM4", "SM9 Core", "SM9 Schemes"
+    std::string operation;
+    std::string kernel_path;   // e.g., "w=26", "w26+J12", "GT26J", "BS32", "0-BC-32KB", "api-0MB-persistent"
+    size_t batch_size = 0;
+    size_t n_unique = 0;
+    size_t n_checked = 0;
+    size_t payload_bytes = 0;
+    double table_mb = 0.0;
+    double precomp_ms = 0.0;
+    bool includes_h2d_d2h = false;
+    bool includes_csprng = false;
+    bool verified = true;
+    double first_ms = -1.0;    // >= 0 when recorded (T3/cold)
+    BenchResult res;
+};
+
+inline void append_bench_jsonl(const BenchLogRecord& rec) {
+    std::string path = get_bench_jsonl_path();
+    if (path.empty()) return;
+    FILE* fp = std::fopen(path.c_str(), "a");
+    if (!fp) return;
+    GpuHwInfo hw = query_gpu_hw_info();
+    fprintf(fp,
+            "{\"version\":\"%s\",\"gpu\":\"%s\",\"cc\":\"%d.%d\",\"sm_count\":%d,\"vram_mib\":%.1f,"
+            "\"tier\":\"%s\",\"family\":\"%s\",\"operation\":\"%s\",\"kernel_path\":\"%s\","
+            "\"batch_size\":%zu,\"n_unique\":%zu,\"n_checked\":%zu,\"payload_bytes\":%zu,"
+            "\"table_mb\":%.2f,\"precomp_ms\":%.3f,\"includes_h2d_d2h\":%s,\"includes_csprng\":%s,"
+            "\"verified\":%s,\"runs\":%zu,\"mean_ms\":%.6f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
+            "\"min_ms\":%.6f,\"max_ms\":%.6f,\"cv_pct\":%.4f,\"throughput_ops\":%.3f,\"throughput_gbps\":%.4f",
+            GUOMI_VERSION_STR,
+            json_escape_str(hw.name).c_str(), hw.cc_major, hw.cc_minor, hw.num_sms,
+            (double)hw.vram_bytes / 1048576.0,
+            json_escape_str(rec.tier).c_str(),
+            json_escape_str(rec.family).c_str(),
+            json_escape_str(rec.operation).c_str(),
+            json_escape_str(rec.kernel_path).c_str(),
+            rec.batch_size, rec.n_unique, rec.n_checked, rec.payload_bytes,
+            rec.table_mb, rec.precomp_ms,
+            rec.includes_h2d_d2h ? "true" : "false",
+            rec.includes_csprng ? "true" : "false",
+            rec.verified ? "true" : "false",
+            rec.res.raw_ms.size(),
+            rec.res.mean_ms, rec.res.median_ms, rec.res.p95_ms,
+            rec.res.min_ms, rec.res.max_ms, rec.res.cv_pct,
+            rec.res.throughput_ops, rec.res.throughput_gbps);
+    if (rec.first_ms >= 0.0) {
+        fprintf(fp, ",\"first_ms\":%.6f", rec.first_ms);
+    }
+    fprintf(fp, ",\"raw_ms\":[");
+    for (size_t i = 0; i < rec.res.raw_ms.size(); ++i) {
+        fprintf(fp, "%s%.6f", (i ? "," : ""), rec.res.raw_ms[i]);
+    }
+    fprintf(fp, "]}\n");
+    std::fclose(fp);
+}
+
 template<typename Fn>
 inline BenchResult run_cuda_benchmark(const char* name, size_t batch_size, double total_bytes,
                                       Fn&& fn, int warmup = 5, int runs = 20, cudaStream_t stream = 0) {
@@ -241,17 +377,22 @@ inline BenchResult run_cuda_benchmark(const char* name, size_t batch_size, doubl
     double cv = (mean > 0.0) ? (sd / mean * 100.0) : 0.0;
     double mn = *std::min_element(ms_list.begin(), ms_list.end());
     double mx = *std::max_element(ms_list.begin(), ms_list.end());
+    double med = 0.0, p95 = 0.0;
+    compute_percentiles(ms_list, med, p95);
 
     BenchResult res;
     res.name = name;
     res.batch_size = batch_size;
     res.mean_ms = mean;
+    res.median_ms = med;
+    res.p95_ms = p95;
     res.min_ms = mn;
     res.max_ms = mx;
     res.std_ms = sd;
     res.cv_pct = cv;
     res.throughput_ops = (mean > 0.0) ? (double)batch_size / (mean * 1e-3) : 0.0;
     res.throughput_gbps = (total_bytes > 0.0 && mean > 0.0) ? (total_bytes * 8.0) / (mean * 1e6) : 0.0;
+    res.raw_ms = std::move(ms_list);
     return res;
 }
 

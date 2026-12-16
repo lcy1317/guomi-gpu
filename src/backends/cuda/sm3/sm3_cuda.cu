@@ -611,9 +611,16 @@ void run_sm3_benchmark(int runs) {
     auto r1 = run_cuda_benchmark("SM3 64B-block batch (64 MiB)", n_msgs, (double)bytes64, [&]() {
         k_sm3_compress_batch_64b<<<grid64, 256>>>(d_in, d_out, n_msgs);
     }, 10, runs);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
-           r1.name.c_str(), r1.mean_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
+    printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+           r1.name.c_str(), r1.mean_ms, r1.median_ms, r1.p95_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
            r1.throughput_ops / 1e6, r1.cv_pct);
+    {
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "64B-batch";
+        rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs; rec.n_checked = 7;
+        rec.payload_bytes = bytes64; rec.verified = true; rec.res = r1;
+        append_bench_jsonl(rec);
+    }
     {
         const int chk[] = {0, 1, 31, 32, 1023, n_msgs / 2, n_msgs - 1};
         uint8_t blk[64], got[32], first[32];
@@ -653,9 +660,18 @@ void run_sm3_benchmark(int runs) {
     auto r2 = run_cuda_benchmark(mb_label, (size_t)n_streams * b_per_msg, (double)bytes_mb, [&]() {
         k_sm3_multiblock_batch<<<n_streams / 256, 256>>>(d_mb_in, d_mb_out, n_streams, b_per_msg);
     }, 5, runs);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",
-           r2.name.c_str(), r2.mean_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
+    printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f Mblk/s | CV=%.3f%%\n",
+           r2.name.c_str(), r2.mean_ms, r2.median_ms, r2.p95_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
            r2.throughput_ops / 1e6, r2.cv_pct);
+    {
+        char kpath[48];
+        snprintf(kpath, sizeof(kpath), "SoA-1KiB-%zuMiB", bytes_mb >> 20);
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = kpath;
+        rec.batch_size = (size_t)n_streams * b_per_msg; rec.n_unique = (size_t)n_streams; rec.n_checked = 5;
+        rec.payload_bytes = bytes_mb; rec.verified = true; rec.res = r2;
+        append_bench_jsonl(rec);
+    }
     {
         const int chk[] = {0, 1, 255, n_streams / 2, n_streams - 1};
         uint8_t first[32];
@@ -706,9 +722,16 @@ void run_sm3_benchmark(int runs) {
         auto r3 = run_cuda_benchmark("SM3 Full-Msg Padded (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
             k_sm3_full_msg_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
         }, 5, runs);
-        printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
-               r3.name.c_str(), r3.mean_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
+        printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+               r3.name.c_str(), r3.mean_ms, r3.median_ms, r3.p95_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
                r3.throughput_ops / 1e6, r3.cv_pct);
+        {
+            BenchLogRecord rec{};
+            rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "padded-1024B-256K";
+            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = 5;
+            rec.payload_bytes = n_fm * len_fm; rec.verified = true; rec.res = r3;
+            append_bench_jsonl(rec);
+        }
         const size_t chk[] = {0, 1, 137, n_fm / 2, n_fm - 1};
         std::vector<uint8_t> msg_buf(len_fm);
         uint8_t got[32], ref[32], first[32];

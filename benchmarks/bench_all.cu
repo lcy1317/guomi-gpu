@@ -1,4 +1,5 @@
 #include "guomi_gpu/guomi_all.h"
+#include "core/bench_utils.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -6,11 +7,12 @@
 #include <vector>
 
 static void print_usage(const char* prog) {
-    printf("Usage: %s [--algo all|sm2|sm3|sm4|sm9] [--runs N] [N]\n", prog);
+    printf("Usage: %s [--algo all|sm2|sm3|sm4|sm9] [--runs N] [--json path.jsonl] [N]\n", prog);
 }
 
 int main(int argc, char** argv) {
     std::string algo_arg = "all";
+    std::string json_path;
     int runs = 0; // 0 => per-algorithm default
 
     for (int i = 1; i < argc; ++i) {
@@ -26,6 +28,10 @@ int main(int argc, char** argv) {
             runs = std::atoi(argv[++i]);
         } else if (arg.rfind("--runs=", 0) == 0) {
             runs = std::atoi(arg.substr(7).c_str());
+        } else if (arg == "--json" && i + 1 < argc) {
+            json_path = argv[++i];
+        } else if (arg.rfind("--json=", 0) == 0) {
+            json_path = arg.substr(7);
         } else if (arg[0] != '-') {
             runs = std::atoi(arg.c_str());
         } else {
@@ -33,6 +39,9 @@ int main(int argc, char** argv) {
             print_usage(argv[0]);
             return 1;
         }
+    }
+    if (!json_path.empty()) {
+        guomi::set_bench_jsonl_path(json_path, true);
     }
 
     std::vector<guomi::AlgorithmType> selected;

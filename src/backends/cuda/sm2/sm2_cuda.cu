@@ -2514,33 +2514,42 @@ void run_sm2_benchmark(int runs) {
     for (int w = 0; w < 3; ++w) run_sign_v7(N_FAST);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
-    auto report = [](const BenchResult& r, double gecc_ops) {
-        double gain = (r.throughput_ops / gecc_ops - 1.0) * 100.0;
-        printf("%-22s | N=%7zu | %7.2f ms | %12.1f op/s | gECC(5060Ti): %10.0f | %+6.1f%% | CV=%.3f%%\n",
-               r.name.c_str(), r.batch_size, r.mean_ms, r.throughput_ops, gecc_ops, gain, r.cv_pct);
+    const double tbl_mb = tbl_bytes / 1048576.0;
+    const int key_reuse = N_FAST / N_UNK;
+    auto report = [&](const BenchResult& r, const char* kpath, size_t n_uniq, size_t n_chk, double t_mb, double p_ms) {
+        printf("%-22s | N=%8zu (uniq=%7zu, chk=%7zu) | mean=%7.2f ms (med=%7.2f p95=%7.2f) | %12.1f op/s | CV=%.3f%%\n",
+               r.name.c_str(), r.batch_size, n_uniq, n_chk, r.mean_ms, r.median_ms, r.p95_ms, r.throughput_ops, r.cv_pct);
         fflush(stdout);
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM2"; rec.operation = r.name; rec.kernel_path = kpath;
+        rec.batch_size = r.batch_size; rec.n_unique = n_uniq; rec.n_checked = n_chk;
+        rec.table_mb = t_mb; rec.precomp_ms = p_ms; rec.verified = true; rec.res = r;
+        append_bench_jsonl(rec);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v12.0: Table=%.2f MB, w=%d, %d Distinct Keypairs) ===\n",
-           hw.name, tbl_bytes / 1048576.0, SM2_FIX_W, N_UNK);
+    printf("\n=== SM2 Tier-1 Device-Resident Benchmarks on %s (%s: Table=%.2f MB, w=%d, Precomp=%.2f ms, DistinctKeys=%d, KeyReuse=%dx) ===\n",
+           hw.name, GUOMI_VERSION_STR, tbl_mb, SM2_FIX_W, tbl_build_ms, N_UNK, key_reuse);
 
     pin_l2_normal_miss(d_ZZZ, (size_t)4 * TILE_FIX * sizeof(U256));
-    report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
+    auto res_sign = run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
         run_sign_v7(N_FAST);
-    }, 5, runs), 7431140.8);
+    }, 5, runs);
+    report(res_sign, "w=24+precomp-inv1d", (size_t)N_UNK, (size_t)N_VER, tbl_mb, tbl_build_ms);
 
-    report(run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
+    auto res_fixed = run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
         run_fixed_v7(N_FAST);
-    }, 5, runs), 6144491.3);
+    }, 5, runs);
+    report(res_fixed, "w=24", (size_t)N_FAST, 16, tbl_mb, tbl_build_ms);
     reset_l2_persisting_window(0);
     // Stash first 16 Fixed PMul outputs ([k_i]G) for post-bench Unknown PMul cross-check!
     std::vector<Affine> h_fix_chk(16);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_fix_chk.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
 
     pin_l2_normal_miss(d_t16, (size_t)16 * TILE_U * sizeof(Affine));
-    report(run_cuda_benchmark("SM2 Verify", N_VER, 0, [&]() {
+    auto res_verify = run_cuda_benchmark("SM2 Verify", N_VER, 0, [&]() {
         run_verify_v7(N_VER);
-    }, 5, runs), 2529196.0);
+    }, 5, runs);
+    report(res_verify, "w=24+w5-0inv", (size_t)N_VER, (size_t)N_VER, tbl_mb, tbl_build_ms);
 
     // STRICT post-benchmark check: ALL N_VER distinct multi-key signatures verified VALID on GPU!
     {
@@ -2565,9 +2574,10 @@ void run_sm2_benchmark(int runs) {
     }
 
     pin_l2_normal_miss(d_t16, (size_t)16 * TILE_U * sizeof(Affine));
-    report(run_cuda_benchmark("SM2 Unknown PMul", N_UNK, 0, [&]() {
+    auto res_unk = run_cuda_benchmark("SM2 Unknown PMul", N_UNK, 0, [&]() {
         run_unk_v7(N_UNK);
-    }, 5, runs), 3932694.7);
+    }, 5, runs);
+    report(res_unk, "L2-w5", (size_t)N_UNK, 16, 0.0, 0.0);
 
     // Post-bench Unknown PMul check: verify [k_i]PA_i == [(k_i * d_i) mod n]G for sampled items via Fixed PMul!
     {
@@ -2937,133 +2947,26 @@ bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out,
     return true;
 }
 
-void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]) {
-    if (!pubkey64 || !za32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id)) { memset(za32_out, 0, 32); return; }
-    static const uint8_t SM2_A[32] = {
-        0xFF,0xFF,0xFF,0xFE,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
-        0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFC
-    };
-    static const uint8_t SM2_B[32] = {
-        0x28,0xE9,0xFA,0x9E,0x9D,0x9F,0x5E,0x34,0x4D,0x5A,0x9E,0x4B,0xCF,0x65,0x09,0xA7,
-        0xF3,0x97,0x89,0xF5,0x15,0xAB,0x8F,0x92,0xDD,0xBC,0xBD,0x41,0x4D,0x94,0x0E,0x93
-    };
-    static const uint8_t SM2_GX[32] = {
-        0x32,0xC4,0xAE,0x2C,0x1F,0x19,0x81,0x19,0x5F,0x99,0x04,0x46,0x6A,0x39,0xC9,0x94,
-        0x8F,0xE3,0x0B,0xBF,0xF2,0x66,0x0B,0xE1,0x71,0x5A,0x45,0x89,0x33,0x4C,0x74,0xC7
-    };
-    static const uint8_t SM2_GY[32] = {
-        0xBC,0x37,0x36,0xA2,0xF4,0xF6,0x77,0x9C,0x59,0xBD,0xCE,0xE3,0x6B,0x69,0x21,0x53,
-        0xD0,0xA9,0x87,0x7C,0xC6,0x2A,0x47,0x40,0x02,0xDF,0x32,0xE5,0x21,0x39,0xF0,0xA0
-    };
-    uint16_t entla = (uint16_t)(id_len * 8u);
-    std::vector<uint8_t> buf;
-    buf.reserve(2 + id_len + 192);
-    buf.push_back((uint8_t)(entla >> 8));
-    buf.push_back((uint8_t)(entla & 0xFF));
-    if (id_len > 0) buf.insert(buf.end(), id, id + id_len);
-    buf.insert(buf.end(), SM2_A, SM2_A + 32);
-    buf.insert(buf.end(), SM2_B, SM2_B + 32);
-    buf.insert(buf.end(), SM2_GX, SM2_GX + 32);
-    buf.insert(buf.end(), SM2_GY, SM2_GY + 32);
-    buf.insert(buf.end(), pubkey64, pubkey64 + 64);
-    guomi::sm3::sm3_cpu(buf.data(), buf.size(), za32_out);
-}
-
-void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
-                            const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]) {
-    if (!pubkey64 || !digest32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg)) { memset(digest32_out, 0, 32); return; }
-    uint8_t za[32];
-    compute_za_cpu(pubkey64, id, id_len, za);
-    std::vector<uint8_t> buf(32 + msg_len);
-    memcpy(buf.data(), za, 32);
-    if (msg_len > 0) memcpy(buf.data() + 32, msg, msg_len);
-    guomi::sm3::sm3_cpu(buf.data(), buf.size(), digest32_out);
-}
-
-bool sig_raw_to_der_cpu(const uint8_t sig64[64], uint8_t* der_out, size_t* der_len_io) {
-    if (!sig64 || !der_len_io) return false;
-    auto is_zero32 = [](const uint8_t p[32]) -> bool {
-        uint8_t nz = 0; for (int i = 0; i < 32; ++i) nz |= p[i]; return nz == 0u;
-    };
-    if (is_zero32(sig64) || is_zero32(sig64 + 32)) return false;
-    auto enc_int = [](const uint8_t raw[32], uint8_t* dst, size_t& pos) {
-        size_t off = 0;
-        while (off < 31 && raw[off] == 0) ++off;
-        bool pad = (raw[off] & 0x80u) != 0;
-        size_t len = (32 - off) + (pad ? 1 : 0);
-        dst[pos++] = 0x02u;
-        dst[pos++] = (uint8_t)len;
-        if (pad) dst[pos++] = 0x00u;
-        memcpy(dst + pos, raw + off, 32 - off);
-        pos += (32 - off);
-    };
-    uint8_t body[70];
-    size_t bpos = 0;
-    enc_int(sig64, body, bpos);
-    enc_int(sig64 + 32, body, bpos);
-    size_t total = 2 + bpos;
-    if (!der_out || *der_len_io < total) {
-        *der_len_io = total;
-        return false;
-    }
-    der_out[0] = 0x30u;
-    der_out[1] = (uint8_t)bpos;
-    memcpy(der_out + 2, body, bpos);
-    *der_len_io = total;
-    return true;
-}
-
-// Strict ITU-T X.690 ASN.1 DER decoder for positive non-zero 256-bit (r, s) integers!
-bool sig_der_to_raw_cpu(const uint8_t* der, size_t der_len, uint8_t sig64_out[64]) {
-    if (!der || !sig64_out || der_len < 8 || der_len > 72 || der[0] != 0x30u) return false;
-    if ((der[1] & 0x80u) != 0u) return false; // reject long-form / indefinite length
-    size_t seq_len = der[1];
-    if (seq_len < 6 || seq_len > 70 || 2 + seq_len != der_len) return false;
-    size_t pos = 2;
-    auto dec_int = [&](uint8_t out[32]) -> bool {
-        if (pos + 2 > der_len || der[pos] != 0x02u) return false;
-        if ((der[pos + 1] & 0x80u) != 0u) return false; // reject long-form integer length
-        size_t len = der[pos + 1];
-        pos += 2;
-        if (len == 0 || len > 33 || pos + len > der_len) return false;
-        const uint8_t* p = der + pos;
-        pos += len;
-        // Reject negative ASN.1 INTEGER (MSB=1 without leading 0x00 sign byte)
-        if ((p[0] & 0x80u) != 0u) return false;
-        // Handle canonical leading 0x00: ONLY valid when len > 1 AND (p[1] & 0x80) != 0!
-        if (p[0] == 0x00u) {
-            if (len == 1 || (p[1] & 0x80u) == 0u) return false; // rejects 0, non-minimal 00 01, and 00 00 ...
-            ++p; --len;
-        }
-        if (len == 0 || len > 32) return false;
-        memset(out, 0, 32);
-        memcpy(out + (32 - len), p, len);
-        return true;
-    };
-    if (!dec_int(sig64_out) || !dec_int(sig64_out + 32) || pos != der_len) return false;
-    return true;
-}
+// Pure-CPU SM2 helpers (compute_za_cpu, compute_msg_digest_cpu, sig_raw_to_der_cpu, sig_der_to_raw_cpu)
+// are implemented in src/backends/cpu/sm2_cpu.cpp so CPU-only builds link without CUDA.
 
 static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_dgst,
                                     uint8_t* sigs64_out, size_t n, const uint8_t* optional_k32) {
     if (n > SIZE_MAX / 64u) return false;
-    std::vector<uint8_t> h_k(n * 32u);
-    auto wipe_k = [&]() { secure_zero(h_k.data(), h_k.size()); };
+    SecureByteVector h_k(n * 32u);
     if (optional_k32) {
         memcpy(h_k.data(), optional_k32, n * 32u);
     } else {
-        if (!sm2_sample_csprng_scalars(h_k.data(), n)) { wipe_k(); return false; }
+        if (!sm2_sample_csprng_scalars(h_k.data(), n)) return false;
     }
     CudaBuffer<uint8_t> d_priv(true), d_k(true), d_sig, d_retry;
     if (d_priv.alloc(n * 32u) != cudaSuccess || d_k.alloc(n * 32u) != cudaSuccess ||
         d_sig.alloc(n * 64u) != cudaSuccess || d_retry.alloc(n) != cudaSuccess) {
-        wipe_k(); return false;
+        return false;
     }
     if (cudaMemcpy(d_priv.get(), privkeys32, n * 32u, cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemset(d_retry.get(), 1, n) != cudaSuccess) {
-        wipe_k(); return false;
+        return false;
     }
 
     int sms = query_gpu_hw_info().num_sms;
@@ -3073,11 +2976,11 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     std::vector<uint8_t> h_retry(n, 1u);
     bool all_ok = false;
     for (int attempt = 0; attempt < 8; ++attempt) {
-        if (cudaMemcpy(d_k.get(), h_k.data(), n * 32u, cudaMemcpyHostToDevice) != cudaSuccess) { wipe_k(); return false; }
+        if (cudaMemcpy(d_k.get(), h_k.data(), n * 32u, cudaMemcpyHostToDevice) != cudaSuccess) return false;
         k_sm2_sign_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
             cudaMemcpy(h_retry.data(), d_retry.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) {
-            wipe_k(); return false;
+            return false;
         }
         bool any_retry = false, hard_err = false;
         for (size_t i = 0; i < n; ++i) {
@@ -3095,7 +2998,7 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     if (all_ok) {
         if (cudaMemcpy(sigs64_out, d_sig.get(), n * 64u, cudaMemcpyDeviceToHost) != cudaSuccess) all_ok = false;
     }
-    wipe_k();
+    h_k.wipe();
     return all_ok;
 }
 

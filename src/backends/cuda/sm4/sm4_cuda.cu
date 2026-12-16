@@ -812,17 +812,6 @@ static inline bool ctr_add_blocks_host(uint8_t ctr[16], uint64_t delta, CtrMode 
     }
 }
 
-void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16], CtrMode mode) {
-    if (!key || !iv) { memset(&st, 0, sizeof(st)); st.ks_used = 17; return; }
-    memcpy(st.key, key, 16);
-    memcpy(st.ctr, iv, 16);
-    memset(st.ks_buf, 0, 16);
-    st.ks_used = 16;
-    st.blocks_processed = 0;
-    st.mode = mode;
-    st.ctr128_wrapped = false;
-}
-
 bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
                         size_t len_bytes, bool allow_ctr32_wrap) {
     if (len_bytes == 0) return true;
@@ -831,6 +820,7 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
 
     // Validate counter exhaustion / 128-bit wraparound BEFORE mutating st or out!
     const size_t avail_buf = (size_t)(16u - st.ks_used);
+    const size_t take = std::min(len_bytes, avail_buf);
     const size_t rem_after_buf = (len_bytes > avail_buf) ? (len_bytes - avail_buf) : 0u;
     const uint64_t full_blocks = (uint64_t)(rem_after_buf / 16u);
     const size_t tail = rem_after_buf % 16u;
@@ -852,50 +842,72 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
         }
     }
 
-    size_t pos = 0;
-    // 1. Drain buffered partial-block keystream from previous segmented call
-    if (st.ks_used < 16) {
-        size_t take = std::min(len_bytes, avail_buf);
-        for (size_t i = 0; i < take; ++i) out[i] = in[i] ^ st.ks_buf[st.ks_used + i];
-        st.ks_used += (uint32_t)take;
-        pos += take;
-    }
-    if (rem_after_buf == 0) return true;
+    // Stage all state transitions and sub-block buffers locally so any GPU error leaves
+    // both `st` and `out` (including in-place `in == out`) completely untouched!
+    Sm4CtrState next_st = st;
+    SecureZeroGuard next_st_guard(&next_st, sizeof(next_st));
+    uint8_t prefix_tmp[16] = {0};
+    uint8_t tail_tmp[16]   = {0};
+    SecureZeroGuard prefix_guard(prefix_tmp, sizeof(prefix_tmp));
+    SecureZeroGuard tail_guard(tail_tmp, sizeof(tail_tmp));
 
+    // 1. Stage buffered partial-block keystream without touching `out` or `st` yet
+    if (take > 0) {
+        for (size_t i = 0; i < take; ++i) prefix_tmp[i] = in[i] ^ next_st.ks_buf[next_st.ks_used + i];
+        next_st.ks_used += (uint32_t)take;
+    }
+    if (rem_after_buf == 0) {
+        if (take > 0) memcpy(out, prefix_tmp, take);
+        st = next_st;
+        return true;
+    }
+
+    // 2. Compute round keys (RAII-wiped on every exit path, normal or error)
     Sm4Rk rk_arg{};
-    sm4_set_key_cpu(st.key, rk_arg.rk, false);
+    SecureZeroGuard rk_guard(&rk_arg, sizeof(rk_arg));
+    sm4_set_key_cpu(next_st.key, rk_arg.rk, false);
+
+    size_t full_bytes = (size_t)full_blocks * 16u;
+    CudaBuffer<uint4> d_in, d_out;
     if (full_blocks > 0) {
-        size_t full_bytes = (size_t)full_blocks * 16u;
-        CudaBuffer<uint4> d_in, d_out;
-        GUOMI_CUDA_TRY(d_in.alloc((size_t)full_blocks));
-        GUOMI_CUDA_TRY(d_out.alloc((size_t)full_blocks));
-        GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + pos, full_bytes, cudaMemcpyHostToDevice));
-        uint32_t c0 = ((uint32_t)st.ctr[0]<<24)|((uint32_t)st.ctr[1]<<16)|((uint32_t)st.ctr[2]<<8)|st.ctr[3];
-        uint32_t c1 = ((uint32_t)st.ctr[4]<<24)|((uint32_t)st.ctr[5]<<16)|((uint32_t)st.ctr[6]<<8)|st.ctr[7];
-        uint32_t c2 = ((uint32_t)st.ctr[8]<<24)|((uint32_t)st.ctr[9]<<16)|((uint32_t)st.ctr[10]<<8)|st.ctr[11];
-        uint32_t c3 = ((uint32_t)st.ctr[12]<<24)|((uint32_t)st.ctr[13]<<16)|((uint32_t)st.ctr[14]<<8)|st.ctr[15];
+        if (d_in.alloc((size_t)full_blocks) != cudaSuccess ||
+            d_out.alloc((size_t)full_blocks) != cudaSuccess) {
+            return false;
+        }
+        GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, full_bytes, cudaMemcpyHostToDevice));
+        uint32_t c0 = ((uint32_t)next_st.ctr[0]<<24)|((uint32_t)next_st.ctr[1]<<16)|((uint32_t)next_st.ctr[2]<<8)|next_st.ctr[3];
+        uint32_t c1 = ((uint32_t)next_st.ctr[4]<<24)|((uint32_t)next_st.ctr[5]<<16)|((uint32_t)next_st.ctr[6]<<8)|next_st.ctr[7];
+        uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
+        uint32_t c3 = ((uint32_t)next_st.ctr[12]<<24)|((uint32_t)next_st.ctr[13]<<16)|((uint32_t)next_st.ctr[14]<<8)|next_st.ctr[15];
         int sms = query_gpu_hw_info().num_sms;
         uint64_t grid = std::min<uint64_t>((full_blocks + 511) / 512, (uint64_t)sms * 3 * 16);
         if (grid == 0) grid = 1;
-        if (st.mode == CtrMode::CTR128)
+        if (next_st.mode == CtrMode::CTR128)
             k_sm4_ctr_std_blocks<true><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         else
             k_sm4_ctr_std_blocks<false><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         GUOMI_CUDA_TRY(cudaGetLastError());
         GUOMI_CUDA_TRY(cudaDeviceSynchronize());
-        GUOMI_CUDA_TRY(cudaMemcpy(out + pos, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
-        if (ctr_add_blocks_host(st.ctr, full_blocks, st.mode)) st.ctr128_wrapped = true;
-        st.blocks_processed += full_blocks;
-        pos += full_bytes;
+        if (ctr_add_blocks_host(next_st.ctr, full_blocks, next_st.mode)) next_st.ctr128_wrapped = true;
+        next_st.blocks_processed += full_blocks;
     }
+
+    // 3. Stage trailing partial block before any write to `out` (in-place safe!)
     if (tail > 0) {
-        sm4_ecb_block_cpu(st.ctr, st.ks_buf, rk_arg.rk);
-        if (ctr_add_blocks_host(st.ctr, 1ULL, st.mode)) st.ctr128_wrapped = true;
-        st.blocks_processed += 1ULL;
-        for (size_t i = 0; i < tail; ++i) out[pos + i] = in[pos + i] ^ st.ks_buf[i];
-        st.ks_used = (uint32_t)tail;
+        sm4_ecb_block_cpu(next_st.ctr, next_st.ks_buf, rk_arg.rk);
+        if (ctr_add_blocks_host(next_st.ctr, 1ULL, next_st.mode)) next_st.ctr128_wrapped = true;
+        next_st.blocks_processed += 1ULL;
+        for (size_t i = 0; i < tail; ++i) tail_tmp[i] = in[take + full_bytes + i] ^ next_st.ks_buf[i];
+        next_st.ks_used = (uint32_t)tail;
     }
-    secure_zero(&rk_arg, sizeof(rk_arg));
+
+    // 4. Commit outputs and state only after all GPU operations succeeded
+    if (full_blocks > 0) {
+        GUOMI_CUDA_TRY(cudaMemcpy(out + take, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
+    }
+    if (take > 0) memcpy(out, prefix_tmp, take);
+    if (tail > 0) memcpy(out + take + full_bytes, tail_tmp, tail);
+    st = next_st;
     return true;
 }
 
@@ -904,6 +916,7 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     if (len_bytes == 0) return true;
     if (!key || !in || !out || (len_bytes % 16) != 0) return false;
     Sm4Rk rk_arg{};
+    SecureZeroGuard rk_guard(&rk_arg, sizeof(rk_arg));
     sm4_set_key_cpu(key, rk_arg.rk, decrypt);
     uint64_t n_blocks = len_bytes / 16u;
     CudaBuffer<uint4> d_in, d_out;
@@ -917,7 +930,6 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), len_bytes, cudaMemcpyDeviceToHost));
-    secure_zero(&rk_arg, sizeof(rk_arg));
     return true;
 }
 
@@ -1076,6 +1088,33 @@ bool verify_sm4_cuda(bool verbose) {
         ok_ctr_api &= !sm4_ctr_crypt_cuda(s32, buf32, out32, 16, false); // needs 1 new block -> MUST fail!
         ok_ctr_api &= (s32.ks_used == saved_ks_used); // state must NOT be mutated!
         ok_ctr_api &= sm4_ctr_crypt_cuda(s32, buf32, out32, 11, false);  // fits in remaining 11B of ks_buf -> succeeds!
+
+        // In-place segmented streaming + GPU allocation failure atomicity (prefix buffered, in == out)
+        {
+            uint8_t ip_buf[70], ip_ref[70];
+            for (size_t i = 0; i < sizeof(ip_buf); ++i) ip_buf[i] = (uint8_t)(i * 19u + 7u);
+            Sm4CtrState s_ip, s_ref;
+            sm4_ctr_init(s_ip,  key, iv_wrap, CtrMode::CTR128);
+            sm4_ctr_init(s_ref, key, iv_wrap, CtrMode::CTR128);
+            ok_ctr_api &= sm4_ctr_crypt_cuda(s_ref, ip_buf, ip_ref, sizeof(ip_buf));
+            ok_ctr_api &= sm4_ctr_crypt_cuda(s_ip, ip_buf,      ip_buf,      5);  // ks_used = 5 (11B buffered)
+            // Trigger deterministic cudaMalloc failure while ks_used < 16 (before any H2D):
+            // size_t::max() / 2 triggers CudaBuffer overflow guard without touching host memory!
+            Sm4CtrState s_before = s_ip;
+            uint8_t snap_before[70];
+            memcpy(snap_before, ip_buf, sizeof(ip_buf));
+            const size_t impossible_len = (size_t(1) << 62);
+            bool fail_res = sm4_ctr_crypt_cuda(s_ip, ip_buf + 5, ip_buf + 5, impossible_len);
+            (void)cudaGetLastError(); // clear any sticky CUDA error from intentional failure test
+            ok_ctr_api &= !fail_res;
+            ok_ctr_api &= (memcmp(&s_ip, &s_before, sizeof(Sm4CtrState)) == 0);
+            ok_ctr_api &= (memcmp(ip_buf, snap_before, sizeof(ip_buf)) == 0);
+            // Retry the real segmented in-place chunks after failure -> must still produce exact ciphertext!
+            ok_ctr_api &= sm4_ctr_crypt_cuda(s_ip, ip_buf + 5,  ip_buf + 5,  19);
+            ok_ctr_api &= sm4_ctr_crypt_cuda(s_ip, ip_buf + 24, ip_buf + 24, 13);
+            ok_ctr_api &= sm4_ctr_crypt_cuda(s_ip, ip_buf + 37, ip_buf + 37, 33);
+            ok_ctr_api &= (memcmp(ip_buf, ip_ref, sizeof(ip_buf)) == 0);
+        }
     }
 
     if (verbose) {
@@ -1140,13 +1179,23 @@ void run_sm4_benchmark(int runs) {
     int grid_bs  = n_blk / (64 * 32); // exact full waves at 4 blocks/SM!
     char lbl[64];
 
+    auto report_sm4 = [&](const BenchResult& r, const char* op_name, const char* kpath) {
+        printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
+               r.name.c_str(), r.mean_ms, r.median_ms, r.p95_ms,
+               r.throughput_gbps, r.throughput_gbps / 8.0, r.cv_pct);
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM4"; rec.operation = op_name; rec.kernel_path = kpath;
+        rec.batch_size = (size_t)n_blk; rec.n_unique = (size_t)n_blk; rec.n_checked = 6;
+        rec.payload_bytes = bytes; rec.verified = true; rec.res = r;
+        append_bench_jsonl(rec);
+    };
+
     snprintf(lbl, sizeof(lbl), "SM4-CTR 0-BC 32KB (%zu MiB)", mib);
     auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 30, runs);
     verify_bench_out(lbl, true);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_ctr_0bc.name.c_str(), r_ctr_0bc.mean_ms, r_ctr_0bc.throughput_gbps, r_ctr_0bc.throughput_gbps / 8.0, r_ctr_0bc.cv_pct);
+    report_sm4(r_ctr_0bc, "SM4-CTR (0-BC 32KB)", "0-BC-32KB");
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB 0-BC 32KB rand (%zu MiB)", mib);
     int grid_0bc_ecb = sms * 3 * 4; // 4 full waves x 512 threads (48 warps/SM = 100% occ, 256-bit LDG/STG!)
@@ -1154,8 +1203,7 @@ void run_sm4_benchmark(int runs) {
         k_sm4_ecb_0bc<<<grid_0bc_ecb, 512>>>(d_in, d_out, n_blk);
     }, 30, runs);
     verify_bench_out(lbl, false);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_ecb_0bc.name.c_str(), r_ecb_0bc.mean_ms, r_ecb_0bc.throughput_gbps, r_ecb_0bc.throughput_gbps / 8.0, r_ecb_0bc.cv_pct);
+    report_sm4(r_ecb_0bc, "SM4-ECB (0-BC 32KB)", "0-BC-32KB");
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR Bitsliced-32 (%zu MiB)", mib);
     auto r_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
@@ -1163,32 +1211,28 @@ void run_sm4_benchmark(int runs) {
                                              0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, n_blk);
     }, 30, runs);
     verify_bench_out(lbl, true);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_bs.name.c_str(), r_bs.mean_ms, r_bs.throughput_gbps, r_bs.throughput_gbps / 8.0, r_bs.cv_pct);
+    report_sm4(r_bs, "SM4-CTR (Bitsliced-32)", "BS32");
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB Bitsliced-32 rand (%zuMiB)", mib);
     auto r_ecb_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ecb_bitsliced<<<grid_bs, 64>>>(d_in, d_out, n_blk);
     }, 10, runs);
     verify_bench_out(lbl, false);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_ecb_bs.name.c_str(), r_ecb_bs.mean_ms, r_ecb_bs.throughput_gbps, r_ecb_bs.throughput_gbps / 8.0, r_ecb_bs.cv_pct);
+    report_sm4(r_ecb_bs, "SM4-ECB (Bitsliced-32)", "BS32");
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR T4-ILP2 (%zu MiB)", mib);
     auto r_ctr = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 10, runs);
     verify_bench_out(lbl, true);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_ctr.name.c_str(), r_ctr.mean_ms, r_ctr.throughput_gbps, r_ctr.throughput_gbps / 8.0, r_ctr.cv_pct);
+    report_sm4(r_ctr, "SM4-CTR (T4-ILP2)", "T4-ILP2");
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB T4-ILP2 rand (%zu MiB)", mib);
     auto r_ecb = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ecb_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, n_blk);
     }, 10, runs);
     verify_bench_out(lbl, false);
-    printf("%-34s | %7.3f ms | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
-           r_ecb.name.c_str(), r_ecb.mean_ms, r_ecb.throughput_gbps, r_ecb.throughput_gbps / 8.0, r_ecb.cv_pct);
+    report_sm4(r_ecb, "SM4-ECB (T4-ILP2)", "T4-ILP2");
 
     printf("[SM4 Batch Check] All 6 CTR/ECB Tier-1 kernels post-bench GPU outputs == CPU (6/6 each): PASS\n");
     cudaFree(d_in); cudaFree(d_out);

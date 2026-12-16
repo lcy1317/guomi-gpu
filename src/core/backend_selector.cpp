@@ -59,13 +59,10 @@ bool BackendSelector::is_available(BackendType type) {
 }
 
 BackendType BackendSelector::select_best(BackendType requested, size_t batch_size) {
+    (void)batch_size; // Host-vs-GPU batch crossover depends on host CPU, PCIe, and algorithm; do not hardcode a universal threshold.
     BackendType pref = parse_env_or_default(requested);
     if (pref != BackendType::Auto) {
         return is_available(pref) ? pref : BackendType::Cpu;
-    }
-    // GAPS-style heterogeneous threshold: very small sporadic batches take CPU fast path
-    if (batch_size > 0 && batch_size < 16) {
-        return BackendType::Cpu;
     }
     if (is_available(BackendType::Cuda))   return BackendType::Cuda;
     if (is_available(BackendType::Kuda))   return BackendType::Kuda;
@@ -97,13 +94,13 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
         }
 #endif
     } else if (type == BackendType::OpenCL) {
-        info.name = "OpenCL Backend [待完成]";
+        info.name = "OpenCL Backend [Planned]";
         info.available = opencl_backend_available();
     } else if (type == BackendType::Kuda) {
-        info.name = "KUDA Cross-Hardware Backend [待完成]";
+        info.name = "KUDA Cross-Hardware Backend [Planned]";
         info.available = kuda_backend_available();
     } else if (type == BackendType::Cpu) {
-        info.name = "CPU Reference Fallback";
+        info.name = "CPU Reference Helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)";
         info.available = true;
     }
     return info;

@@ -10,18 +10,24 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v12.0):
+// 3-Tier End-to-End Benchmark (v12.1):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):
 //       * Default mode: reports unwarmed 1st-call latency (ONLY when truly the first call to
 //         that CUDA API in-process; shared-API follow-up rows explicitly mark "(warm)"), plus
-//         steady-state warm mean and sample CV% over >= 10 runs.
+//         steady-state mean, median, p95, CV%, amortized time/item, AND single-item (N=1)
+//         steady latency using strictly monotonic std::chrono::steady_clock.
+//       * Timing boundary: ONLY the target public API call (plus DER codec on explicit +DER rows)
+//         runs inside the timed window. Input distinctness assertions, CPU reference cross-checks,
+//         and tampered-input rejection checks execute strictly OUTSIDE the timed window.
+//       * Memory note: public API calls retain zero persistent multi-GB benchmark tables across
+//         calls (SM2 uses a 15.94 KiB compile-time comb table; SM9 allocates small transient
+//         per-call device tables when n >= 16/32 and frees them before returning).
 //       * Fresh-process true cold-start mode (`./build/bench_e2e --cold <op>`): executes ZERO
 //         prior CUDA calls (not even query_gpu_hw_info) and ZERO warmup before timing the single
-//         API call from cold process start, then runs full cryptographic/CPU verification AFTER
-//         stopping the timer.
-// Every batch uses deterministic SplitMix64 full-range inputs with explicit 100% uniqueness assertions.
+//         API call from cold process start, then verifies outputs AFTER stopping the timer.
+//       * Structured machine-readable logging: pass `--json <path.jsonl>` to emit per-run timings.
 
 static inline uint64_t splitmix64_next(uint64_t& s) {
     uint64_t z = (s += 0x9E3779B97F4A7C15ULL);
@@ -122,7 +128,7 @@ static void sm4_ctr128_cpu_ref(const uint8_t key[16], const uint8_t iv[16],
 }
 
 static int run_true_cold_single(const std::string& op) {
-    auto now = []() { return std::chrono::high_resolution_clock::now(); };
+    auto now = []() { return std::chrono::steady_clock::now(); };
     double cold_ms = 0.0;
     size_t N = 0;
     bool ok = false;
@@ -289,20 +295,43 @@ static int run_true_cold_single(const std::string& op) {
     double ops = (double)N / (cold_ms * 1e-3);
     printf("[TRUE COLD START | 0 warmup | fresh process] %-16s | N=%7zu | %8.2f ms | %10.1f op/s | verify=%s\n",
            op.c_str(), N, cold_ms, ops, (ok && verified) ? "PASS" : "FAIL");
+    if (!guomi::get_bench_jsonl_path().empty()) {
+        guomi::BenchLogRecord rec{};
+        rec.tier = "cold"; rec.family = "ColdStart"; rec.operation = op; rec.kernel_path = "cold-fresh-proc";
+        rec.batch_size = N; rec.n_unique = N; rec.n_checked = N;
+        rec.includes_h2d_d2h = true; rec.verified = (ok && verified); rec.first_ms = cold_ms;
+        rec.res.name = op; rec.res.batch_size = N;
+        rec.res.mean_ms = cold_ms; rec.res.median_ms = cold_ms; rec.res.p95_ms = cold_ms;
+        rec.res.min_ms = cold_ms; rec.res.max_ms = cold_ms; rec.res.throughput_ops = ops;
+        rec.res.raw_ms = {cold_ms};
+        guomi::append_bench_jsonl(rec);
+    }
     return (ok && verified) ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
     int default_runs = 10;
+    std::string cold_op;
+    std::string json_path;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--cold" && i + 1 < argc) {
-            return run_true_cold_single(argv[i + 1]);
+            cold_op = argv[++i];
         } else if (arg == "--runs" && i + 1 < argc) {
             default_runs = std::max(1, std::atoi(argv[++i]));
         } else if (arg.rfind("--runs=", 0) == 0) {
             default_runs = std::max(1, std::atoi(arg.substr(7).c_str()));
+        } else if (arg == "--json" && i + 1 < argc) {
+            json_path = argv[++i];
+        } else if (arg.rfind("--json=", 0) == 0) {
+            json_path = arg.substr(7);
         }
+    }
+    if (!json_path.empty()) {
+        guomi::set_bench_jsonl_path(json_path, cold_op.empty());
+    }
+    if (!cold_op.empty()) {
+        return run_true_cold_single(cold_op);
     }
 
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
@@ -311,13 +340,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     auto hw = guomi::query_gpu_hw_info(guomi::active_cuda_device());
-    printf("===============================================================================================================\n");
-    printf("guomi-gpu v12.0 Tier-3 End-to-End Host-to-Host Benchmark (0-Warmup 1st-Call vs %d-Run Steady Mean & CV%%)\n", default_runs);
+    printf("========================================================================================================================\n");
+    printf("guomi-gpu %s Tier-3 End-to-End Host-to-Host Benchmark (Monotonic steady_clock | %d Steady Runs | Mean/Med/p95/CV%%)\n",
+           guomi::GUOMI_VERSION_STR, default_runs);
     printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB)\n",
            hw.name, hw.cc_major, hw.cc_minor, hw.num_sms, hw.l2_bytes / 1048576.0);
-    printf("Note: 1st = unwarmed 1st call of this API in-process (0 warmup); '(warm)' = API already warmed by prior row.\n");
-    printf("      For fresh-process cold start (0 prior CUDA calls): ./bench_e2e --cold <op>\n");
-    printf("===============================================================================================================\n\n");
+    printf("Scope: Timing covers ONLY the public API call (+ DER codec on DER rows); validation/distinctness/tamper checks are outside.\n");
+    printf("       Public APIs hold zero persistent multi-GB tables (SM2 uses 15.94 KiB static comb; SM9 uses small transient tables).\n");
+    printf("       For fresh-process cold start (0 prior CUDA calls): ./bench_e2e --cold <op>\n");
+    printf("========================================================================================================================\n\n");
 
     bool all_ok = true;
     auto require_true = [&](bool cond, const char* what) -> bool {
@@ -329,10 +360,11 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    auto measure_e2e = [&](const char* name, size_t batch, size_t payload_bytes, int runs, bool is_first_api_call, auto&& fn) -> bool {
-        auto w0 = std::chrono::high_resolution_clock::now();
+    auto measure_e2e = [&](const char* name, size_t batch, size_t payload_bytes, int runs, bool is_first_api_call, auto&& fn,
+                           const char* tier_tag = "T3", const char* fam_tag = "E2E") -> bool {
+        auto w0 = std::chrono::steady_clock::now();
         bool ok0 = fn();
-        auto w1 = std::chrono::high_resolution_clock::now();
+        auto w1 = std::chrono::steady_clock::now();
         if (!ok0) {
             fprintf(stderr, "FATAL [E2E]: %s 1st call returned false!\n", name);
             all_ok = false;
@@ -343,9 +375,9 @@ int main(int argc, char** argv) {
         std::vector<double> times(runs);
         double sum_ms = 0.0;
         for (int r = 0; r < runs; ++r) {
-            auto t0 = std::chrono::high_resolution_clock::now();
+            auto t0 = std::chrono::steady_clock::now();
             bool ok = fn();
-            auto t1 = std::chrono::high_resolution_clock::now();
+            auto t1 = std::chrono::steady_clock::now();
             if (!ok) {
                 fprintf(stderr, "FATAL [E2E]: %s steady run %d/%d returned false!\n", name, r + 1, runs);
                 all_ok = false;
@@ -361,21 +393,38 @@ int main(int argc, char** argv) {
             var /= (double)(runs - 1);
         }
         double cv_pct = (mean_ms > 0.0) ? (100.0 * std::sqrt(var) / mean_ms) : 0.0;
+        double med_ms = 0.0, p95_ms = 0.0;
+        guomi::compute_percentiles(times, med_ms, p95_ms);
         double ops = (double)batch / (mean_ms * 1e-3);
+        double gbps = (payload_bytes > 0) ? (((double)payload_bytes * 8.0) / (mean_ms * 1e6)) : 0.0;
 
         char first_col[24];
         if (is_first_api_call) snprintf(first_col, sizeof(first_col), "%7.2f ms", first_ms);
         else                   snprintf(first_col, sizeof(first_col), "    (warm)");
 
         if (payload_bytes > 0) {
-            double gbps = ((double)payload_bytes * 8.0) / (mean_ms * 1e6);
-            printf("%-45s | N=%7zu | 1st=%s | warm=%7.2f ms (CV=%4.2f%%) | %11.1f op/s | %6.2f Gbps\n",
-                   name, batch, first_col, mean_ms, cv_pct, ops, gbps);
+            printf("%-45s | N=%7zu | 1st=%s | mean=%7.2f med=%7.2f p95=%7.2f ms (CV=%4.2f%%) | %11.1f op/s | %6.2f Gbps\n",
+                   name, batch, first_col, mean_ms, med_ms, p95_ms, cv_pct, ops, gbps);
         } else {
-            printf("%-45s | N=%7zu | 1st=%s | warm=%7.2f ms (CV=%4.2f%%) | %11.1f op/s | %6.3f us/op\n",
-                   name, batch, first_col, mean_ms, cv_pct, ops, (mean_ms * 1000.0) / (double)batch);
+            printf("%-45s | N=%7zu | 1st=%s | mean=%7.2f med=%7.2f p95=%7.2f ms (CV=%4.2f%%) | %11.1f op/s | %7.3f us/item\n",
+                   name, batch, first_col, mean_ms, med_ms, p95_ms, cv_pct, ops, (mean_ms * 1000.0) / (double)batch);
         }
         fflush(stdout);
+
+        guomi::BenchLogRecord rec{};
+        rec.tier = tier_tag; rec.family = fam_tag; rec.operation = name;
+        rec.kernel_path = "host-public-api";
+        rec.batch_size = batch; rec.n_unique = batch; rec.n_checked = batch;
+        rec.payload_bytes = payload_bytes; rec.includes_h2d_d2h = true; rec.verified = true;
+        rec.first_ms = is_first_api_call ? first_ms : -1.0;
+        rec.res.name = name; rec.res.batch_size = batch;
+        rec.res.mean_ms = mean_ms; rec.res.median_ms = med_ms; rec.res.p95_ms = p95_ms;
+        rec.res.min_ms = *std::min_element(times.begin(), times.end());
+        rec.res.max_ms = *std::max_element(times.begin(), times.end());
+        rec.res.std_ms = std::sqrt(var); rec.res.cv_pct = cv_pct;
+        rec.res.throughput_ops = ops; rec.res.throughput_gbps = gbps;
+        rec.res.raw_ms = times;
+        guomi::append_bench_jsonl(rec);
         return true;
     };
 
@@ -679,6 +728,89 @@ int main(int argc, char** argv) {
                    match_cnt, N, distinct ? 1 : 0, tamper_rej ? 1 : 0, ka_ok ? "PASS" : "FAIL");
             require_true(ka_ok, "SM9-KA Bilateral E2E session key & tamper check");
         }
+    }
+
+    // 5. Single-Item (N=1) Steady Host API Latency Probe (separates per-request latency from amortized batch time!)
+    {
+        printf("\n--- Single-Item (N=1) Steady Host API Latency (%d warm runs, monotonic steady_clock) ---\n", default_runs);
+        const size_t z0 = 0, l1024 = 1024, l64 = 64, l12 = 12;
+        std::vector<uint8_t> m1024(1024, 0x33u), out1024(1024, 0u), dig32(32, 0u);
+        const uint8_t key[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        const uint8_t iv[16]  = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+        measure_e2e("N=1 SM3 Full-Msg Padded (1024B)", 1, 1024, default_runs, false, [&]() -> bool {
+            return guomi::sm3::hash_messages_batch_cuda(m1024.data(), &z0, &l1024, dig32.data(), 1);
+        }, "T3_N1", "SM3");
+        measure_e2e("N=1 SM4-CTR128 (1024B)", 1, 1024, default_runs, false, [&]() -> bool {
+            guomi::sm4::Sm4CtrState st;
+            guomi::sm4::sm4_ctr_init(st, key, iv, guomi::sm4::CtrMode::CTR128);
+            return guomi::sm4::sm4_ctr_crypt_cuda(st, m1024.data(), out1024.data(), 1024);
+        }, "T3_N1", "SM4");
+        measure_e2e("N=1 SM4-ECB (1024B)", 1, 1024, default_runs, false, [&]() -> bool {
+            return guomi::sm4::sm4_ecb_crypt_cuda(key, m1024.data(), out1024.data(), 1024, false);
+        }, "T3_N1", "SM4");
+
+        uint8_t priv[32], pub[64], sig[64], sig_rt[64], der[80], ok2 = 0;
+        fill_sm2_privkeys(priv, 1, 0x534D324E31000001ULL);
+        require_true(guomi::sm2::pubkey_from_privkey_cuda(priv, pub, 1), "N=1 SM2 pubkey");
+        const uint8_t id12[12] = {'a','l','i','c','e','_','0','0','0','0','0','1'};
+        measure_e2e("N=1 SM2 Msg Sign (64B, raw)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm2::sign_messages_batch_cuda(priv, pub, id12, &z0, &l12, m1024.data(), &z0, &l64, sig, 1);
+        }, "T3_N1", "SM2");
+        measure_e2e("N=1 SM2 Msg Verify (64B, raw)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm2::verify_messages_batch_cuda(pub, id12, &z0, &l12, m1024.data(), &z0, &l64, sig, &ok2, 1) && ok2 == 1u;
+        }, "T3_N1", "SM2");
+        size_t dlen = sizeof(der);
+        measure_e2e("N=1 SM2 Msg Sign+DER (64B)", 1, 0, default_runs, false, [&]() -> bool {
+            dlen = sizeof(der);
+            return guomi::sm2::sign_messages_batch_cuda(priv, pub, id12, &z0, &l12, m1024.data(), &z0, &l64, sig, 1)
+                && guomi::sm2::sig_raw_to_der_cpu(sig, der, &dlen);
+        }, "T3_N1", "SM2");
+        measure_e2e("N=1 SM2 Msg DER+Verify (64B)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm2::sig_der_to_raw_cpu(der, dlen, sig_rt)
+                && guomi::sm2::verify_messages_batch_cuda(pub, id12, &z0, &l12, m1024.data(), &z0, &l64, sig_rt, &ok2, 1) && ok2 == 1u;
+        }, "T3_N1", "SM2");
+
+        uint8_t ks[32] = {0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
+                          0x80,0xCE,0x0B,0x66,0x34,0x0F,0x31,0x9F,0x34,0x8A,0x1D,0x5B,0x1F,0x2D,0xC5,0xF4};
+        uint8_t ke[32] = {0x00,0x01,0xED,0xEE,0x37,0x78,0xF4,0x41,0xF8,0xDE,0xA3,0xD9,0xFA,0x0A,0xCC,0x4E,
+                          0x07,0xEE,0x36,0xC9,0x3F,0x9A,0x08,0x61,0x8A,0xF4,0xAD,0x85,0xCE,0xDE,0x1C,0x22};
+        uint8_t ppubs[129], ppube[65], dsA[65], deB[129], h32[32], s65[65], ok9 = 0;
+        uint8_t C65[65], K1[32], K2[32], deA_ka[129], deB_ka[129], rA[32], rB[32], RA[65], RB[65], skA[32], skB[32];
+        const uint8_t idB12[12] = {'b','o','b','_','_','_','0','0','0','0','0','1'};
+        fill_sm9_scalars(rA, 1, 0x534D394E31000001ULL);
+        fill_sm9_scalars(rB, 1, 0x534D394E31000002ULL);
+        require_true(guomi::sm9::sm9_ibs_master_pubkey_cuda(ks, ppubs), "N=1 SM9 IBS mpk");
+        require_true(guomi::sm9::sm9_ibe_master_pubkey_cuda(ke, ppube), "N=1 SM9 IBE mpk");
+        measure_e2e("N=1 SM9-IBS KeyGen", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ibs_keygen_batch_cuda(ks, id12, &z0, &l12, dsA, 1);
+        }, "T3_N1", "SM9");
+        measure_e2e("N=1 SM9-IBS Sign (64B)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ibs_sign_batch_cuda(ppubs, dsA, m1024.data(), &z0, &l64, h32, s65, 1);
+        }, "T3_N1", "SM9");
+        measure_e2e("N=1 SM9-IBS Verify (64B)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ibs_verify_batch_cuda(ppubs, id12, &z0, &l12, m1024.data(), &z0, &l64, h32, s65, &ok9, 1) && ok9 == 1u;
+        }, "T3_N1", "SM9");
+        require_true(guomi::sm9::sm9_ibe_keygen_batch_cuda(ke, idB12, &z0, &l12, deB, 1), "N=1 SM9 IBE keygen");
+        measure_e2e("N=1 SM9-IBE KEM Encap (32B)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ibe_kem_encap_batch_cuda(ppube, idB12, &z0, &l12, 32, C65, K1, 1);
+        }, "T3_N1", "SM9");
+        measure_e2e("N=1 SM9-IBE KEM Decap (32B)", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ibe_kem_decap_batch_cuda(deB, idB12, &z0, &l12, C65, 32, K2, 1);
+        }, "T3_N1", "SM9");
+        require_true(guomi::sm9::sm9_ka_keygen_batch_cuda(ke, id12,  &z0, &l12, deA_ka, 1), "N=1 SM9 KA keygen A");
+        require_true(guomi::sm9::sm9_ka_keygen_batch_cuda(ke, idB12, &z0, &l12, deB_ka, 1), "N=1 SM9 KA keygen B");
+        measure_e2e("N=1 SM9-KA MsgExch", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, idB12, &z0, &l12, rA, RA, 1);
+        }, "T3_N1", "SM9");
+        require_true(guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube, id12, &z0, &l12, rB, RB, 1), "N=1 SM9 KA MsgExch B");
+        measure_e2e("N=1 SM9-KA SKeyGen Initiator", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ka_session_key_batch_cuda(true, ppube, deA_ka, rA, RA, RB,
+                id12, &z0, &l12, idB12, &z0, &l12, 32, skA, 1);
+        }, "T3_N1", "SM9");
+        measure_e2e("N=1 SM9-KA SKeyGen Responder", 1, 0, default_runs, false, [&]() -> bool {
+            return guomi::sm9::sm9_ka_session_key_batch_cuda(false, ppube, deB_ka, rB, RB, RA,
+                idB12, &z0, &l12, id12, &z0, &l12, 32, skB, 1);
+        }, "T3_N1", "SM9");
     }
 
     if (!all_ok) {

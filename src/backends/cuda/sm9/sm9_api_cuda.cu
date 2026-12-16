@@ -1009,25 +1009,21 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (!h_ok) return false;
 
-    std::vector<uint8_t> h_r(n * 32);
+    SecureByteVector h_r(n * 32);
     if (optional_r32) {
         std::memcpy(h_r.data(), optional_r32, n * 32);
     } else {
-        if (!sm9_sample_csprng_scalars(h_r.data(), n)) {
-            secure_zero(h_r.data(), h_r.size());
-            return false;
-        }
+        if (!sm9_sample_csprng_scalars(h_r.data(), n)) return false;
     }
 
     CudaBuffer<uint8_t> d_dsa(true), d_msgs, d_r(true), d_h, d_s, d_ret;
     CudaBuffer<size_t> d_off, d_len;
     if ((d_dsa.alloc(n * 65) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) ||
         (d_r.alloc(n * 32) != cudaSuccess) || (d_h.alloc(n * 32) != cudaSuccess) || (d_s.alloc(n * 65) != cudaSuccess) || (d_ret.alloc(n) != cudaSuccess)) {
-        secure_zero(h_r.data(), h_r.size());
         return false;
     }
     if (msg_bytes) {
-        if ((d_msgs.alloc(msg_bytes) != cudaSuccess)) { secure_zero(h_r.data(), h_r.size()); return false; }
+        if ((d_msgs.alloc(msg_bytes) != cudaSuccess)) return false;
         GUOMI_CUDA_TRY(cudaMemcpyAsync(d_msgs.get(), msgs, msg_bytes, cudaMemcpyHostToDevice));
     }
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_dsa.get(), dsa65_list,  n * 65,             cudaMemcpyHostToDevice));
@@ -1057,7 +1053,7 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
         if (hard_err) break;
         if (!any_retry) { success = true; break; }
     }
-    secure_zero(h_r.data(), h_r.size());
+    h_r.wipe();
     if (success) {
         GUOMI_CUDA_TRY(cudaMemcpy(h32_out, d_h.get(), n * 32, cudaMemcpyDeviceToHost));
         GUOMI_CUDA_TRY(cudaMemcpy(s65_out, d_s.get(), n * 65, cudaMemcpyDeviceToHost));
@@ -1166,25 +1162,21 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
         GUOMI_CUDA_TRY(cudaGetLastError());
     }
 
-    std::vector<uint8_t> h_r(n * 32);
+    SecureByteVector h_r(n * 32);
     if (optional_r32) {
         std::memcpy(h_r.data(), optional_r32, n * 32);
     } else {
-        if (!sm9_sample_csprng_scalars(h_r.data(), n)) {
-            secure_zero(h_r.data(), h_r.size());
-            return false;
-        }
+        if (!sm9_sample_csprng_scalars(h_r.data(), n)) return false;
     }
 
     CudaBuffer<uint8_t> d_ids, d_r(true), d_c, d_k(true), d_ret;
     CudaBuffer<size_t> d_off, d_len;
     if ((d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) || (d_r.alloc(n * 32) != cudaSuccess) ||
         (d_c.alloc(n * 65) != cudaSuccess) || (d_k.alloc(n * klen) != cudaSuccess) || (d_ret.alloc(n) != cudaSuccess)) {
-        secure_zero(h_r.data(), h_r.size());
         return false;
     }
     if (id_bytes) {
-        if ((d_ids.alloc(id_bytes) != cudaSuccess)) { secure_zero(h_r.data(), h_r.size()); return false; }
+        if ((d_ids.alloc(id_bytes) != cudaSuccess)) return false;
         GUOMI_CUDA_TRY(cudaMemcpyAsync(d_ids.get(), ids, id_bytes, cudaMemcpyHostToDevice));
     }
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
@@ -1214,7 +1206,7 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
         if (hard_err) break;
         if (!any_retry) { success = true; break; }
     }
-    secure_zero(h_r.data(), h_r.size());
+    h_r.wipe();
     if (success) {
         GUOMI_CUDA_TRY(cudaMemcpy(c65_out, d_c.get(), n * 65,   cudaMemcpyDeviceToHost));
         GUOMI_CUDA_TRY(cudaMemcpy(key_out, d_k.get(), n * klen, cudaMemcpyDeviceToHost));

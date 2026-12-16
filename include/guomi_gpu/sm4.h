@@ -19,6 +19,11 @@ enum class CtrMode {
 };
 
 // Streaming SM4-CTR context supporting arbitrary byte lengths and segmented multi-call encryption/decryption.
+// Thread safety: independent threads may call sm4_ctr_crypt_cuda concurrently on distinct Sm4CtrState instances;
+// concurrent calls sharing the same Sm4CtrState instance require external synchronization.
+// Failure contract: if sm4_ctr_crypt_cuda returns false (invalid args, counter exhaustion, or CUDA allocation/
+// execution error prior to D2H copy), `st` is left completely unchanged and `out` (including in-place `in == out`)
+// is untouched so callers can safely diagnose or retry.
 // Caller MUST NEVER reuse a (key, iv) pair; in CTR32 mode, blocks_processed is capped at 2^32 unless
 // allow_ctr32_wrap=true is explicitly requested.
 struct Sm4CtrState {

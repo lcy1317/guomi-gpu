@@ -104,6 +104,12 @@ static inline uint32_t tau(uint32_t a) {
 static inline uint32_t L1(uint32_t b) { return b ^ rotl32(b, 2) ^ rotl32(b, 10) ^ rotl32(b, 18) ^ rotl32(b, 24); }
 static inline uint32_t L2(uint32_t b) { return b ^ rotl32(b, 13) ^ rotl32(b, 23); }
 
+static inline void cpu_secure_zero(void* p, size_t len) {
+    if (!p || len == 0) return;
+    volatile uint8_t* vp = static_cast<volatile uint8_t*>(p);
+    for (size_t i = 0; i < len; ++i) vp[i] = 0u;
+}
+
 void sm4_set_key_cpu(const uint8_t key[16], uint32_t rk[32], bool decrypt) {
     if (!key || !rk) return;
     uint32_t K[4];
@@ -118,6 +124,8 @@ void sm4_set_key_cpu(const uint8_t key[16], uint32_t rk[32], bool decrypt) {
         K[0] = K[1]; K[1] = K[2]; K[2] = K[3]; K[3] = v;
     }
     for (int r = 0; r < 32; ++r) rk[r] = decrypt ? tmp[31 - r] : tmp[r];
+    cpu_secure_zero(K, sizeof(K));
+    cpu_secure_zero(tmp, sizeof(tmp));
 }
 
 void sm4_ecb_block_cpu(const uint8_t in[16], uint8_t out[16], const uint32_t rk[32]) {
@@ -137,6 +145,21 @@ void sm4_ecb_block_cpu(const uint8_t in[16], uint8_t out[16], const uint32_t rk[
         out[4*i]   = (uint8_t)(y[i] >> 24); out[4*i+1] = (uint8_t)(y[i] >> 16);
         out[4*i+2] = (uint8_t)(y[i] >> 8);  out[4*i+3] = (uint8_t)(y[i]);
     }
+}
+
+void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16], CtrMode mode) {
+    if (!key || !iv) {
+        cpu_secure_zero(&st, sizeof(st));
+        st.ks_used = 17;
+        return;
+    }
+    std::memcpy(st.key, key, 16);
+    std::memcpy(st.ctr, iv, 16);
+    std::memset(st.ks_buf, 0, 16);
+    st.ks_used = 16;
+    st.blocks_processed = 0;
+    st.mode = mode;
+    st.ctr128_wrapped = false;
 }
 
 } // namespace sm4

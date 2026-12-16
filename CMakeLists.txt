@@ -8,14 +8,16 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(GUOMI_ENABLE_CUDA   "Enable NVIDIA CUDA backend" ON)
-option(GUOMI_ENABLE_OPENCL "Enable OpenCL backend [待完成]" OFF)
-option(GUOMI_ENABLE_KUDA   "Enable KUDA cross-hardware backend [待完成]" OFF)
+option(GUOMI_ENABLE_CUDA          "Enable NVIDIA CUDA backend" ON)
+option(GUOMI_ENABLE_OPENCL        "Enable OpenCL backend [Planned]" OFF)
+option(GUOMI_ENABLE_KUDA          "Enable KUDA cross-hardware backend [Planned]" OFF)
+option(GUOMI_BUILD_CROSSOVER_BENCH "Build paired OpenSSL CPU-vs-GPU SM3 and batch-sweep benchmark" OFF)
 
-# Core HAL & Registry + Backend Stubs
+# Core HAL & Registry + Always-Compiled CPU Reference Helpers + Planned Backend Stubs
 set(GUOMI_CORE_SOURCES
     src/core/backend_selector.cpp
     src/core/algorithm_registry.cpp
+    src/backends/cpu/sm2_cpu.cpp
     src/backends/cpu/sm3_sm4_cpu.cpp
     src/backends/opencl/opencl_stub.cpp
     src/backends/kuda/kuda_stub.cpp
@@ -23,20 +25,37 @@ set(GUOMI_CORE_SOURCES
 
 set(GUOMI_CUDA_SOURCES "")
 if(GUOMI_ENABLE_CUDA)
+    # Record whether the caller explicitly supplied CMAKE_CUDA_ARCHITECTURES or CUDAARCHS
+    # BEFORE enable_language(CUDA), because CMake populates a compiler default (e.g., 52/75)
+    # during enable_language(CUDA).
+    set(_GUOMI_USER_CUDA_ARCHS FALSE)
+    if(DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
+        set(_GUOMI_USER_CUDA_ARCHS TRUE)
+    elseif(DEFINED ENV{CUDAARCHS} AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+        set(_GUOMI_USER_CUDA_ARCHS TRUE)
+    endif()
+
     enable_language(CUDA)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     find_package(CUDAToolkit REQUIRED)
-    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+
+    if(NOT _GUOMI_USER_CUDA_ARCHS)
         # Mainstream NVIDIA SM multi-arch fatbin:
         #   sm_80 (A100), sm_86 (RTX 30), sm_89 (RTX 40 Ada), sm_90 (H100),
-        #   sm_100 (B200 Blackwell DC, CUDA >= 12.8), sm_120 (RTX 50 Blackwell, CUDA >= 12.8)
-        if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
-            set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90 100 120)
+        #   sm_100 (B200 Blackwell DC) & sm_120 (RTX 50 Blackwell) enabled by default on CUDA >= 13.0
+        #   (CUDA 12.9.86 ptxas exhibits a known crash compiling sm9_api_cuda.cu for sm_120).
+        if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.0")
+            set(CMAKE_CUDA_ARCHITECTURES "80;86;89;90;100;120" CACHE STRING "Target CUDA SM architectures" FORCE)
         else()
-            set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90)
+            set(CMAKE_CUDA_ARCHITECTURES "80;86;89;90" CACHE STRING "Target CUDA SM architectures" FORCE)
+            if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
+                message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} < 13.0: defaulting to sm_80;86;89;90 "
+                               "(use CUDA >= 13.0 for verified Blackwell sm_100/sm_120 builds, or pass -DCMAKE_CUDA_ARCHITECTURES=...)")
+            endif()
         endif()
     endif()
+
     message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
     # Four symmetric peer GM/T algorithm modules (SM2 | SM3 | SM4 | SM9)
     set(GUOMI_CUDA_SOURCES
@@ -66,13 +85,22 @@ target_compile_options(guomi_gpu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
 )
 
+include(CTest)
+
+# CPU-only reference & registry smoke test (always built, including -DGUOMI_ENABLE_CUDA=OFF)
+add_executable(test_cpu_smoke tests/test_cpu_smoke.cpp)
+target_link_libraries(test_cpu_smoke PRIVATE guomi_gpu)
+add_test(NAME cpu_smoke COMMAND test_cpu_smoke)
+
 if(GUOMI_ENABLE_CUDA)
     # Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
     add_executable(test_all tests/test_all.cu)
     target_link_libraries(test_all PRIVATE guomi_gpu)
+    add_test(NAME compliance_all COMMAND test_all)
 
-    # Unified benchmark runner (--algo all|sm2|sm3|sm4|sm9 --runs N)
+    # Unified benchmark runner (--algo all|sm2|sm3|sm4|sm9 --runs N [--json path])
     add_executable(bench_all benchmarks/bench_all.cu)
+    target_include_directories(bench_all PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(bench_all PRIVATE guomi_gpu)
 
     # Four symmetric peer per-algorithm benchmarks
@@ -89,6 +117,7 @@ if(GUOMI_ENABLE_CUDA)
     # Minimal application integration example
     add_executable(demo_guomi examples/demo_guomi.cpp)
     target_link_libraries(demo_guomi PRIVATE guomi_gpu)
+    add_test(NAME integration_demo COMMAND demo_guomi)
 
     # Optional GmSSL 3.x cross-library interoperability test suite (-DGUOMI_GMSSL_DIR=/path/to/GmSSL)
     set(GUOMI_GMSSL_DIR "" CACHE PATH "Optional path to built GmSSL 3.x root directory for cross-library interop tests")
@@ -99,6 +128,16 @@ if(GUOMI_ENABLE_CUDA)
             add_executable(test_gmssl_interop tests/test_gmssl_interop.cu)
             target_include_directories(test_gmssl_interop PRIVATE "${GUOMI_GMSSL_DIR}/include")
             target_link_libraries(test_gmssl_interop PRIVATE guomi_gpu "${GMSSL_LIB}")
+            add_test(NAME gmssl_interop COMMAND test_gmssl_interop)
         endif()
+    endif()
+
+    # Optional paired OpenSSL 3 CPU-vs-GPU SM3 crossover & batch-latency sweep benchmark
+    if(GUOMI_BUILD_CROSSOVER_BENCH)
+        find_package(OpenSSL REQUIRED)
+        find_package(OpenMP REQUIRED)
+        add_executable(bench_crossover benchmarks/bench_crossover.cpp)
+        target_link_libraries(bench_crossover PRIVATE guomi_gpu OpenSSL::Crypto OpenMP::OpenMP_CXX)
+        message(STATUS "[guomi-gpu] Enabling bench_crossover (OpenSSL ${OPENSSL_VERSION} + OpenMP)")
     endif()
 endif()

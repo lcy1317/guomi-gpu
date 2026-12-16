@@ -7,10 +7,10 @@ namespace guomi {
 
 const std::vector<AlgorithmDescriptor>& AlgorithmRegistry::all() {
     static const std::vector<AlgorithmDescriptor> kAlgos = {
-        { AlgorithmType::Sm2, "sm2", "GM/T 0003-2012", "Elliptic Curve Public Key Cryptography (Sign / Verify / Fixed & Unknown PMul)", 15 },
-        { AlgorithmType::Sm3, "sm3", "GM/T 0004-2012", "Cryptographic Hash Algorithm (64B Batch / Multi-Block Coalesced)", 20 },
-        { AlgorithmType::Sm4, "sm4", "GM/T 0002-2016", "Block Cipher Algorithm (91-LOP3 Bitsliced-32 CTR / 0-BC Streaming ECB)", 20 },
-        { AlgorithmType::Sm9, "sm9", "GM/T 0044-2016", "Identity-Based Cryptography (Pairing / G1 / G2 / GT / IBS / IBE / KA)", 10 },
+        { AlgorithmType::Sm2, "sm2", "GB/T 32918.2-2016", "Elliptic Curve Digital Signature (Sign / Verify / Fixed & Unknown PMul)", 15 },
+        { AlgorithmType::Sm3, "sm3", "GB/T 32905-2016",   "Cryptographic Hash Algorithm (64B Batch / Multi-Block / Full-Msg Padded)", 20 },
+        { AlgorithmType::Sm4, "sm4", "GB/T 32907-2016",   "Block Cipher Algorithm (Streaming CTR128/CTR32 & ECB)", 20 },
+        { AlgorithmType::Sm9, "sm9", "GB/T 38635.2-2020", "Identity-Based Cryptography (Pairing / G1 / G2 / GT / IBS / IBE-KEM / KA)", 10 },
     };
     return kAlgos;
 }
@@ -32,6 +32,7 @@ bool AlgorithmRegistry::parse_name(const std::string& name, AlgorithmType& out) 
 }
 
 bool AlgorithmRegistry::verify(AlgorithmType algo, bool verbose) {
+#ifdef GUOMI_ENABLE_CUDA
     switch (algo) {
         case AlgorithmType::Sm2: return sm2::verify_cuda(verbose);
         case AlgorithmType::Sm3: return sm3::verify_cuda(verbose);
@@ -39,10 +40,20 @@ bool AlgorithmRegistry::verify(AlgorithmType algo, bool verbose) {
         case AlgorithmType::Sm9: return sm9::verify_cuda(verbose);
         default:                 return false;
     }
+#else
+    const auto& desc = describe(algo);
+    if (verbose) {
+        fprintf(stderr, "[guomi-gpu] Unsupported: GPU verification for '%s' requires GUOMI_ENABLE_CUDA=ON "
+                        "(CPU-only build provides sm3_cpu, sm4_*_cpu, sm4_ctr_init, and SM2 ZA/DER helpers).\n",
+                desc.id);
+    }
+    return false;
+#endif
 }
 
 void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
     const auto& desc = describe(algo);
+#ifdef GUOMI_ENABLE_CUDA
     int r = (runs > 0) ? runs : desc.default_bench_runs;
     switch (algo) {
         case AlgorithmType::Sm2:
@@ -64,6 +75,10 @@ void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
             sm9::run_benchmark(r);
             break;
     }
+#else
+    (void)runs;
+    fprintf(stderr, "[guomi-gpu] Unsupported: GPU benchmark for '%s' requires GUOMI_ENABLE_CUDA=ON.\n", desc.id);
+#endif
 }
 
 } // namespace guomi
