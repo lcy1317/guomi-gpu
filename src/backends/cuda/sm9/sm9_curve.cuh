@@ -2484,19 +2484,16 @@ __device__ __forceinline__ void g1w_from_affw(G1JacW& R, const G1Affine& Pw) {
     R.X = Pw.x; R.W = Pw.y; fp_set_one(R.Z); R.inf = false;
 }
 __device__ __forceinline__ void g1w_dbl_nz(G1JacW& R, const G1JacW& P) {
-    // v9.0 Fused 6-MontRed G1JacW Doubling: S = X*B, W3 = (2*E)*(S-X3) - B^2 in ONE MontRed!
-    // Saves 125 full MontReds + 500 256-bit add/sub/half ops per G1 PM (hits G1 PM, KA MsgExch, IBS Sign, IBE Encap!)
+    // v11.0 100% ILP=2 Fused 6-MontRed G1JacW Doubling (pairs X^2/W^2, X*B/W*Z, and E2*t/B^2!)
     U256 A, B, S, E, E2, F, X3, W3, Z3, t;
-    fp_sqr(A, P.X);                 // X^2
-    fp_sqr(B, P.W);                 // 4*Y^2
-    fp_mul(S, P.X, B);              // 4*X*Y^2 (0 B^2 dependency, 0 add/sub/half!)
-    fp_tpl(E, A);                   // 3*X^2
-    fp_sqr(F, E);                   // 9*X^4
-    fp_dbl(t, S); fp_sub(X3, F, t); // X3 = 9*X^4 - 8*X*Y^2
-    fp_mul(Z3, P.W, P.Z);           // Z3 = 2*Y*Z
+    fp_sqr_x2(A, P.X, B, P.W);              // X^2 & 4*Y^2
+    fp_mul_x2(S, P.X, B, Z3, P.W, P.Z);     // 4*X*Y^2 & 2*Y*Z
+    fp_tpl(E, A);                           // 3*X^2
+    fp_sqr(F, E);                           // 9*X^4
+    fp_dbl(t, S); fp_sub(X3, F, t);         // X3 = 9*X^4 - 8*X*Y^2
     fp_sub(t, S, X3);
     fp_dbl(E2, E);
-    fp_mul_sub_sqr_lazy(W3, E2, t, B); // W3 = 2*E*(S-X3) - B^2 in ONE MontRed!
+    fp_mul_sub_sqr_lazy(W3, E2, t, B);      // W3 = 2*E*(S-X3) - B^2 in ONE MontRed (ILP=2)!
     R.X = X3; R.W = W3; R.Z = Z3; R.inf = false;
 }
 __device__ __forceinline__ void g1w_dbl_in(G1JacW& R, const G1JacW& P) {
@@ -2505,25 +2502,25 @@ __device__ __forceinline__ void g1w_dbl_in(G1JacW& R, const G1JacW& P) {
 }
 __device__ __forceinline__ void g1w_add_mixed_in(G1JacW& R, const G1JacW& P, const G1Affine& Qw) {
     if (P.inf) { g1w_from_affw(R, Qw); return; }
-    U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, W3, Z3, t;
+    U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, W3, Z3, t, tz;
     fp_sqr(Z1Z1, P.Z);
-    fp_mul(U2, Qw.x, Z1Z1);
-    fp_mul(t, P.Z, Z1Z1);
-    fp_mul(S2, Qw.y, t);            // 2*y2*Z1^3
+    fp_mul_x2(U2, Qw.x, Z1Z1, t, P.Z, Z1Z1); // Qw.x*Z1^2 & Z1^3 (ILP=2!)
+    fp_mul(S2, Qw.y, t);                     // 2*y2*Z1^3
     fp_sub(H, U2, P.X);
-    fp_sub(r, S2, P.W);             // 2*(y2*Z1^3 - Y1) (0 dbl!)
+    fp_sub(r, S2, P.W);                      // 2*(y2*Z1^3 - Y1) (0 dbl!)
     if (u256_is_zero(H)) {
         if (u256_is_zero(r)) { g1w_dbl_in(R, P); return; }
         g1w_set_inf(R); return;
     }
     fp_sqr(HH, H);
     fp_dbl(I, HH); fp_dbl(I, I);
-    fp_mul(J, H, I);
-    fp_mul(V, P.X, I);
-    fp_sqr(X3, r); fp_sub(X3, X3, J); fp_dbl(t, V); fp_sub(X3, X3, t);
+    fp_mul_x2(J, H, I, V, P.X, I);           // H*I & P.X*I (ILP=2!)
+    fp_add(tz, P.Z, H);
+    fp_sqr_x2(X3, r, Z3, tz);                // r^2 & (P.Z+H)^2 (ILP=2!)
+    fp_sub(X3, X3, J); fp_dbl(t, V); fp_sub(X3, X3, t);
+    fp_sub(Z3, Z3, Z1Z1); fp_sub(Z3, Z3, HH);
     fp_sub(t, V, X3);
-    fp_mul_sub_dbl_lazy(W3, r, t, P.W, J); // W3 = 2*(r*(V-X3) - W1*J) in 1 MontRed!
-    fp_add(t, P.Z, H); fp_sqr(Z3, t); fp_sub(Z3, Z3, Z1Z1); fp_sub(Z3, Z3, HH);
+    fp_mul_sub_dbl_lazy(W3, r, t, P.W, J);   // W3 = 2*(r*(V-X3) - W1*J) in 1 MontRed (ILP=2)!
     R.X = X3; R.W = W3; R.Z = Z3; R.inf = false;
 }
 

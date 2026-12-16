@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v10.0):
+// 3-Tier End-to-End Benchmark (v11.0):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):
@@ -312,7 +312,7 @@ int main(int argc, char** argv) {
     }
     auto hw = guomi::query_gpu_hw_info(guomi::active_cuda_device());
     printf("===============================================================================================================\n");
-    printf("guomi-gpu v10.0 Tier-3 End-to-End Host-to-Host Benchmark (0-Warmup 1st-Call vs %d-Run Steady Mean & CV%%)\n", default_runs);
+    printf("guomi-gpu v11.0 Tier-3 End-to-End Host-to-Host Benchmark (0-Warmup 1st-Call vs %d-Run Steady Mean & CV%%)\n", default_runs);
     printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB)\n",
            hw.name, hw.cc_major, hw.cc_minor, hw.num_sms, hw.l2_bytes / 1048576.0);
     printf("Note: 1st = unwarmed 1st call of this API in-process (0 warmup); '(warm)' = API already warmed by prior row.\n");

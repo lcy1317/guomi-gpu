@@ -480,6 +480,114 @@ __device__ __forceinline__ void fp_sqr_u512(U512& s, const U256& a) {
     );
 }
 
+// v11.0 Interleaved Dual-Chain ILP=2 Comba 8x32 -> 512 squaring (2 independent squares in lockstep!)
+__device__ __forceinline__ void fp_sqr_u512_x2(U512& s1, const U256& a, U512& s2, const U256& b) {
+    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
+    #define SQ2(i, j) \
+        SM9_MAD96(l1, m1, h1, a.v[i], a.v[j]); \
+        SM9_MAD96(l2, m2, h2, b.v[i], b.v[j]);
+    #define SN2(k) \
+        s1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0; \
+        s2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0;
+    SQ2(0,1); SN2(1);
+    SQ2(0,2); SN2(2);
+    SQ2(0,3); SQ2(1,2); SN2(3);
+    SQ2(0,4); SQ2(1,3); SN2(4);
+    SQ2(0,5); SQ2(1,4); SQ2(2,3); SN2(5);
+    SQ2(0,6); SQ2(1,5); SQ2(2,4); SN2(6);
+    SQ2(0,7); SQ2(1,6); SQ2(2,5); SQ2(3,4); SN2(7);
+    SQ2(1,7); SQ2(2,6); SQ2(3,5); SN2(8);
+    SQ2(2,7); SQ2(3,6); SQ2(4,5); SN2(9);
+    SQ2(3,7); SQ2(4,6); SN2(10);
+    SQ2(4,7); SQ2(5,6); SN2(11);
+    SQ2(5,7); SN2(12);
+    SQ2(6,7); SN2(13);
+    s1.v[14] = l1; s2.v[14] = l2;
+    #undef SQ2
+    #undef SN2
+    s1.v[15] = s1.v[14] >> 31; s2.v[15] = s2.v[14] >> 31;
+    #pragma unroll
+    for (int i = 14; i >= 2; --i) {
+        s1.v[i] = __funnelshift_l(s1.v[i-1], s1.v[i], 1);
+        s2.v[i] = __funnelshift_l(s2.v[i-1], s2.v[i], 1);
+    }
+    s1.v[1] <<= 1; s2.v[1] <<= 1;
+    asm volatile(
+        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
+        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
+        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
+        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
+        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
+        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
+        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
+        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
+        : "=r"(s1.v[0]),"+r"(s1.v[1]),"+r"(s1.v[2]),"+r"(s1.v[3]),"+r"(s1.v[4]),"+r"(s1.v[5]),"+r"(s1.v[6]),"+r"(s1.v[7]),
+          "+r"(s1.v[8]),"+r"(s1.v[9]),"+r"(s1.v[10]),"+r"(s1.v[11]),"+r"(s1.v[12]),"+r"(s1.v[13]),"+r"(s1.v[14]),"+r"(s1.v[15])
+        : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(a.v[4]),"r"(a.v[5]),"r"(a.v[6]),"r"(a.v[7])
+    );
+    asm volatile(
+        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
+        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
+        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
+        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
+        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
+        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
+        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
+        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
+        : "=r"(s2.v[0]),"+r"(s2.v[1]),"+r"(s2.v[2]),"+r"(s2.v[3]),"+r"(s2.v[4]),"+r"(s2.v[5]),"+r"(s2.v[6]),"+r"(s2.v[7]),
+          "+r"(s2.v[8]),"+r"(s2.v[9]),"+r"(s2.v[10]),"+r"(s2.v[11]),"+r"(s2.v[12]),"+r"(s2.v[13]),"+r"(s2.v[14]),"+r"(s2.v[15])
+        : "r"(b.v[0]),"r"(b.v[1]),"r"(b.v[2]),"r"(b.v[3]),"r"(b.v[4]),"r"(b.v[5]),"r"(b.v[6]),"r"(b.v[7])
+    );
+}
+
+// v11.0 Interleaved Dual-Chain ILP=2 Comba mul (a*b) + sqr (c^2) in lockstep!
+__device__ __forceinline__ void fp_mul_sqr_u512_x2(
+    U512& p1, const U256& a, const U256& b, U512& p2, const U256& c)
+{
+    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
+    #define M1(i, j) SM9_MAD96(l1, m1, h1, a.v[i], b.v[j])
+    #define S2(i, j) SM9_MAD96(l2, m2, h2, c.v[i], c.v[j])
+    #define F1(k) p1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0
+    #define F2(k) p2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0
+    M1(0,0); F1(0);
+    M1(0,1); S2(0,1); M1(1,0); F1(1); F2(1);
+    M1(0,2); S2(0,2); M1(1,1); M1(2,0); F1(2); F2(2);
+    M1(0,3); S2(0,3); M1(1,2); S2(1,2); M1(2,1); M1(3,0); F1(3); F2(3);
+    M1(0,4); S2(0,4); M1(1,3); S2(1,3); M1(2,2); M1(3,1); M1(4,0); F1(4); F2(4);
+    M1(0,5); S2(0,5); M1(1,4); S2(1,4); M1(2,3); S2(2,3); M1(3,2); M1(4,1); M1(5,0); F1(5); F2(5);
+    M1(0,6); S2(0,6); M1(1,5); S2(1,5); M1(2,4); S2(2,4); M1(3,3); M1(4,2); M1(5,1); M1(6,0); F1(6); F2(6);
+    M1(0,7); S2(0,7); M1(1,6); S2(1,6); M1(2,5); S2(2,5); M1(3,4); S2(3,4); M1(4,3); M1(5,2); M1(6,1); M1(7,0); F1(7); F2(7);
+    M1(1,7); S2(1,7); M1(2,6); S2(2,6); M1(3,5); S2(3,5); M1(4,4); M1(5,3); M1(6,2); M1(7,1); F1(8); F2(8);
+    M1(2,7); S2(2,7); M1(3,6); S2(3,6); M1(4,5); S2(4,5); M1(5,4); M1(6,3); M1(7,2); F1(9); F2(9);
+    M1(3,7); S2(3,7); M1(4,6); S2(4,6); M1(5,5); M1(6,4); M1(7,3); F1(10); F2(10);
+    M1(4,7); S2(4,7); M1(5,6); S2(5,6); M1(6,5); M1(7,4); F1(11); F2(11);
+    M1(5,7); S2(5,7); M1(6,6); M1(7,5); F1(12); F2(12);
+    M1(6,7); S2(6,7); M1(7,6); F1(13); F2(13);
+    M1(7,7); F1(14);
+    p1.v[15] = l1; p2.v[14] = l2;
+    #undef M1
+    #undef S2
+    #undef F1
+    #undef F2
+    p2.v[15] = p2.v[14] >> 31;
+    #pragma unroll
+    for (int i = 14; i >= 2; --i) p2.v[i] = __funnelshift_l(p2.v[i-1], p2.v[i], 1);
+    p2.v[1] <<= 1;
+    asm volatile(
+        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
+        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
+        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
+        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
+        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
+        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
+        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
+        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
+        : "=r"(p2.v[0]),"+r"(p2.v[1]),"+r"(p2.v[2]),"+r"(p2.v[3]),"+r"(p2.v[4]),"+r"(p2.v[5]),"+r"(p2.v[6]),"+r"(p2.v[7]),
+          "+r"(p2.v[8]),"+r"(p2.v[9]),"+r"(p2.v[10]),"+r"(p2.v[11]),"+r"(p2.v[12]),"+r"(p2.v[13]),"+r"(p2.v[14]),"+r"(p2.v[15])
+        : "r"(c.v[0]),"r"(c.v[1]),"r"(c.v[2]),"r"(c.v[3]),"r"(c.v[4]),"r"(c.v[5]),"r"(c.v[6]),"r"(c.v[7])
+    );
+}
+
 // Comba Montgomery Reduction of U512 T in [0, M*2^256) -> r = T * R^{-1} mod M in [0, M-1]
 template<bool USE_N = false>
 __device__ __forceinline__ void mont_red_u512_comba(U256& r, const U512& T) {
@@ -530,6 +638,95 @@ __device__ __forceinline__ void mont_red_u512_comba(U256& r, const U512& T) {
 }
 __device__ __forceinline__ void fp_mont_red_u512(U256& r, const U512& T) {
     mont_red_u512_comba<false>(r, T);
+}
+
+// v11.0 Interleaved Dual-Chain ILP=2 Comba Montgomery Reduction (shares m0..m7 across both chains!)
+__device__ __forceinline__ void mont_red_u512_comba_x2(
+    U256& r1, const U512& T1, U256& r2, const U512& T2)
+{
+    uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
+    uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
+    uint32_t lo1=T1.v[0], mid1=0, hi1=0, lo2=T2.v[0], mid2=0, hi2=0;
+    uint32_t u1_0,u1_1,u1_2,u1_3,u1_4,u1_5,u1_6,u1_7;
+    uint32_t u2_0,u2_1,u2_2,u2_3,u2_4,u2_5,u2_6,u2_7;
+    uint32_t t1_0,t1_1,t1_2,t1_3,t1_4,t1_5,t1_6,t1_7;
+    uint32_t t2_0,t2_1,t2_2,t2_3,t2_4,t2_5,t2_6,t2_7;
+    #define SH2() lo1=mid1; mid1=hi1; hi1=0; lo2=mid2; mid2=hi2; hi2=0;
+    #define MD2(ua, ub, mv) SM9_MAD96(lo1,mid1,hi1,ua,mv); SM9_MAD96(lo2,mid2,hi2,ub,mv);
+    #define AD2(k) SM9_ADD96(lo1,mid1,hi1,T1.v[k]); SM9_ADD96(lo2,mid2,hi2,T2.v[k]);
+    u1_0 = lo1 * SM9_Q_INV32; u2_0 = lo2 * SM9_Q_INV32; MD2(u1_0,u2_0,m0); SH2();
+    AD2(1); MD2(u1_0,u2_0,m1);
+    u1_1 = lo1 * SM9_Q_INV32; u2_1 = lo2 * SM9_Q_INV32; MD2(u1_1,u2_1,m0); SH2();
+    AD2(2); MD2(u1_0,u2_0,m2); MD2(u1_1,u2_1,m1);
+    u1_2 = lo1 * SM9_Q_INV32; u2_2 = lo2 * SM9_Q_INV32; MD2(u1_2,u2_2,m0); SH2();
+    AD2(3); MD2(u1_0,u2_0,m3); MD2(u1_1,u2_1,m2); MD2(u1_2,u2_2,m1);
+    u1_3 = lo1 * SM9_Q_INV32; u2_3 = lo2 * SM9_Q_INV32; MD2(u1_3,u2_3,m0); SH2();
+    AD2(4); MD2(u1_0,u2_0,m4); MD2(u1_1,u2_1,m3); MD2(u1_2,u2_2,m2); MD2(u1_3,u2_3,m1);
+    u1_4 = lo1 * SM9_Q_INV32; u2_4 = lo2 * SM9_Q_INV32; MD2(u1_4,u2_4,m0); SH2();
+    AD2(5); MD2(u1_0,u2_0,m5); MD2(u1_1,u2_1,m4); MD2(u1_2,u2_2,m3); MD2(u1_3,u2_3,m2); MD2(u1_4,u2_4,m1);
+    u1_5 = lo1 * SM9_Q_INV32; u2_5 = lo2 * SM9_Q_INV32; MD2(u1_5,u2_5,m0); SH2();
+    AD2(6); MD2(u1_0,u2_0,m6); MD2(u1_1,u2_1,m5); MD2(u1_2,u2_2,m4); MD2(u1_3,u2_3,m3); MD2(u1_4,u2_4,m2); MD2(u1_5,u2_5,m1);
+    u1_6 = lo1 * SM9_Q_INV32; u2_6 = lo2 * SM9_Q_INV32; MD2(u1_6,u2_6,m0); SH2();
+    AD2(7); MD2(u1_0,u2_0,m7); MD2(u1_1,u2_1,m6); MD2(u1_2,u2_2,m5); MD2(u1_3,u2_3,m4); MD2(u1_4,u2_4,m3); MD2(u1_5,u2_5,m2); MD2(u1_6,u2_6,m1);
+    u1_7 = lo1 * SM9_Q_INV32; u2_7 = lo2 * SM9_Q_INV32; MD2(u1_7,u2_7,m0); SH2();
+    AD2(8);  MD2(u1_1,u2_1,m7); MD2(u1_2,u2_2,m6); MD2(u1_3,u2_3,m5); MD2(u1_4,u2_4,m4); MD2(u1_5,u2_5,m3); MD2(u1_6,u2_6,m2); MD2(u1_7,u2_7,m1); t1_0=lo1; t2_0=lo2; SH2();
+    AD2(9);  MD2(u1_2,u2_2,m7); MD2(u1_3,u2_3,m6); MD2(u1_4,u2_4,m5); MD2(u1_5,u2_5,m4); MD2(u1_6,u2_6,m3); MD2(u1_7,u2_7,m2); t1_1=lo1; t2_1=lo2; SH2();
+    AD2(10); MD2(u1_3,u2_3,m7); MD2(u1_4,u2_4,m6); MD2(u1_5,u2_5,m5); MD2(u1_6,u2_6,m4); MD2(u1_7,u2_7,m3); t1_2=lo1; t2_2=lo2; SH2();
+    AD2(11); MD2(u1_4,u2_4,m7); MD2(u1_5,u2_5,m6); MD2(u1_6,u2_6,m5); MD2(u1_7,u2_7,m4); t1_3=lo1; t2_3=lo2; SH2();
+    AD2(12); MD2(u1_5,u2_5,m7); MD2(u1_6,u2_6,m6); MD2(u1_7,u2_7,m5); t1_4=lo1; t2_4=lo2; SH2();
+    AD2(13); MD2(u1_6,u2_6,m7); MD2(u1_7,u2_7,m6); t1_5=lo1; t2_5=lo2; SH2();
+    AD2(14); MD2(u1_7,u2_7,m7); t1_6=lo1; t2_6=lo2; SH2();
+    AD2(15); t1_7=lo1; t2_7=lo2; SH2();
+    #undef SH2
+    #undef MD2
+    #undef AD2
+    {
+        uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
+        asm volatile(
+            "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
+            "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
+            "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
+            "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
+            "subc.u32    %8, %25, 0;\n\t"
+            : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
+            : "r"(t1_0),"r"(t1_1),"r"(t1_2),"r"(t1_3),"r"(t1_4),"r"(t1_5),"r"(t1_6),"r"(t1_7),
+              "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(lo1)
+        );
+        r1.v[0]=(t1_0&bw)|(s0&~bw); r1.v[1]=(t1_1&bw)|(s1&~bw); r1.v[2]=(t1_2&bw)|(s2&~bw); r1.v[3]=(t1_3&bw)|(s3&~bw);
+        r1.v[4]=(t1_4&bw)|(s4&~bw); r1.v[5]=(t1_5&bw)|(s5&~bw); r1.v[6]=(t1_6&bw)|(s6&~bw); r1.v[7]=(t1_7&bw)|(s7&~bw);
+    }
+    {
+        uint32_t s0,s1,s2,s3,s4,s5,s6,s7,bw;
+        asm volatile(
+            "sub.cc.u32  %0, %9,  %17;\n\t" "subc.cc.u32 %1, %10, %18;\n\t"
+            "subc.cc.u32 %2, %11, %19;\n\t" "subc.cc.u32 %3, %12, %20;\n\t"
+            "subc.cc.u32 %4, %13, %21;\n\t" "subc.cc.u32 %5, %14, %22;\n\t"
+            "subc.cc.u32 %6, %15, %23;\n\t" "subc.cc.u32 %7, %16, %24;\n\t"
+            "subc.u32    %8, %25, 0;\n\t"
+            : "=r"(s0),"=r"(s1),"=r"(s2),"=r"(s3),"=r"(s4),"=r"(s5),"=r"(s6),"=r"(s7),"=r"(bw)
+            : "r"(t2_0),"r"(t2_1),"r"(t2_2),"r"(t2_3),"r"(t2_4),"r"(t2_5),"r"(t2_6),"r"(t2_7),
+              "r"(m0),"r"(m1),"r"(m2),"r"(m3),"r"(m4),"r"(m5),"r"(m6),"r"(m7),"r"(lo2)
+        );
+        r2.v[0]=(t2_0&bw)|(s0&~bw); r2.v[1]=(t2_1&bw)|(s1&~bw); r2.v[2]=(t2_2&bw)|(s2&~bw); r2.v[3]=(t2_3&bw)|(s3&~bw);
+        r2.v[4]=(t2_4&bw)|(s4&~bw); r2.v[5]=(t2_5&bw)|(s5&~bw); r2.v[6]=(t2_6&bw)|(s6&~bw); r2.v[7]=(t2_7&bw)|(s7&~bw);
+    }
+}
+
+__device__ __forceinline__ void fp_mul_x2(
+    U256& r1, const U256& a1, const U256& b1,
+    U256& r2, const U256& a2, const U256& b2)
+{
+    U512 p1, p2;
+    fp_mul_u512_x2(p1, a1, b1, p2, a2, b2);
+    mont_red_u512_comba_x2(r1, p1, r2, p2);
+}
+
+__device__ __forceinline__ void fp_sqr_x2(
+    U256& r1, const U256& a, U256& r2, const U256& b)
+{
+    U512 s1, s2;
+    fp_sqr_u512_x2(s1, a, s2, b);
+    mont_red_u512_comba_x2(r1, s1, r2, s2);
 }
 
 // 17-word signed U544 arithmetic (ZERO conditional +-Q*R reductions!)
@@ -1119,11 +1316,10 @@ __device__ __forceinline__ void fp_mul_sub_lazy(U256& r, const U256& a, const U2
     r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
     r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
 }
-// v9.0 Lazy Fp mul-sub-sqr: r = (a*b - c^2)*R^{-1} mod Q using ONLY ONE Montgomery reduction & fp_sqr_u512!
+// v11.0 ILP=2 Lazy Fp mul-sub-sqr: r = (a*b - c^2)*R^{-1} mod Q using dual-chain mul+sqr & ONE MontRed!
 __device__ __forceinline__ void fp_mul_sub_sqr_lazy(U256& r, const U256& a, const U256& b, const U256& c) {
     U512 p1, p2;
-    fp_mul_u512(p1, a, b);
-    fp_sqr_u512(p2, c);
+    fp_mul_sqr_u512_x2(p1, a, b, p2, c);
     U544 T;
     asm volatile(
         "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"
@@ -1198,11 +1394,10 @@ __device__ __forceinline__ void fp_mul_sub_sqr_lazy(U256& r, const U256& a, cons
     r.v[0]=(t0&bw)|(s0&~bw); r.v[1]=(t1&bw)|(s1&~bw); r.v[2]=(t2&bw)|(s2&~bw); r.v[3]=(t3&bw)|(s3&~bw);
     r.v[4]=(t4&bw)|(s4&~bw); r.v[5]=(t5&bw)|(s5&~bw); r.v[6]=(t6&bw)|(s6&~bw); r.v[7]=(t7&bw)|(s7&~bw);
 }
-// v8.0 Lazy Fp mul-sub-dbl: r = 2*(a*b - c*d)*R^{-1} mod Q using ONLY ONE Montgomery reduction!
+// v11.0 ILP=2 Lazy Fp mul-sub-dbl: r = 2*(a*b - c*d)*R^{-1} mod Q using fp_mul_u512_x2 & ONE MontRed!
 __device__ __forceinline__ void fp_mul_sub_dbl_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
     U512 p1, p2;
-    fp_mul_u512(p1, a, b);
-    fp_mul_u512(p2, c, d);
+    fp_mul_u512_x2(p1, a, b, p2, c, d);
     U544 T;
     asm volatile(
         "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"

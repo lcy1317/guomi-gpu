@@ -423,12 +423,104 @@ __device__ __forceinline__ void u512_sub_red_r64(U256& r, const U512& p1, const 
     );
     fp_mont_red_r64(r, s);
 }
+__device__ __forceinline__ void u512_mul_comba_x2(
+    U512& r1, const U256& a1, const U256& b1,
+    U512& r2, const U256& a2, const U256& b2)
+{
+    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
+    #define ST2(i, j) \
+        SM2_MAD96(l1, m1, h1, a1.v[i], b1.v[j]); \
+        SM2_MAD96(l2, m2, h2, a2.v[i], b2.v[j]);
+    #define FN2(k) \
+        r1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0; \
+        r2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0;
+    ST2(0,0); FN2(0);
+    ST2(0,1); ST2(1,0); FN2(1);
+    ST2(0,2); ST2(1,1); ST2(2,0); FN2(2);
+    ST2(0,3); ST2(1,2); ST2(2,1); ST2(3,0); FN2(3);
+    ST2(0,4); ST2(1,3); ST2(2,2); ST2(3,1); ST2(4,0); FN2(4);
+    ST2(0,5); ST2(1,4); ST2(2,3); ST2(3,2); ST2(4,1); ST2(5,0); FN2(5);
+    ST2(0,6); ST2(1,5); ST2(2,4); ST2(3,3); ST2(4,2); ST2(5,1); ST2(6,0); FN2(6);
+    ST2(0,7); ST2(1,6); ST2(2,5); ST2(3,4); ST2(4,3); ST2(5,2); ST2(6,1); ST2(7,0); FN2(7);
+    ST2(1,7); ST2(2,6); ST2(3,5); ST2(4,4); ST2(5,3); ST2(6,2); ST2(7,1); FN2(8);
+    ST2(2,7); ST2(3,6); ST2(4,5); ST2(5,4); ST2(6,3); ST2(7,2); FN2(9);
+    ST2(3,7); ST2(4,6); ST2(5,5); ST2(6,4); ST2(7,3); FN2(10);
+    ST2(4,7); ST2(5,6); ST2(6,5); ST2(7,4); FN2(11);
+    ST2(5,7); ST2(6,6); ST2(7,5); FN2(12);
+    ST2(6,7); ST2(7,6); FN2(13);
+    ST2(7,7); FN2(14);
+    r1.v[15] = l1; r2.v[15] = l2;
+    #undef ST2
+    #undef FN2
+}
+
+__device__ __forceinline__ void u512_mul_sqr_comba_x2(
+    U512& r1, const U256& a1, const U256& b1,
+    U512& r2, const U256& g)
+{
+    uint32_t l1=0, m1=0, h1=0, l2=0, m2=0, h2=0;
+    #define M1(i, j) SM2_MAD96(l1, m1, h1, a1.v[i], b1.v[j])
+    #define M2(i, j) SM2_MAD96(l2, m2, h2, g.v[i],  g.v[j])
+    #define F1(k)    r1.v[k] = l1; l1 = m1; m1 = h1; h1 = 0
+    #define F2(k)    r2.v[k] = l2; l2 = m2; m2 = h2; h2 = 0
+    M1(0,0); F1(0);
+    M1(0,1); M2(0,1); M1(1,0); F1(1); F2(1);
+    M1(0,2); M2(0,2); M1(1,1); M1(2,0); F1(2); F2(2);
+    M1(0,3); M2(0,3); M1(1,2); M2(1,2); M1(2,1); M1(3,0); F1(3); F2(3);
+    M1(0,4); M2(0,4); M1(1,3); M2(1,3); M1(2,2); M1(3,1); M1(4,0); F1(4); F2(4);
+    M1(0,5); M2(0,5); M1(1,4); M2(1,4); M1(2,3); M2(2,3); M1(3,2); M1(4,1); M1(5,0); F1(5); F2(5);
+    M1(0,6); M2(0,6); M1(1,5); M2(1,5); M1(2,4); M2(2,4); M1(3,3); M1(4,2); M1(5,1); M1(6,0); F1(6); F2(6);
+    M1(0,7); M2(0,7); M1(1,6); M2(1,6); M1(2,5); M2(2,5); M1(3,4); M2(3,4); M1(4,3); M1(5,2); M1(6,1); M1(7,0); F1(7); F2(7);
+    M1(1,7); M2(1,7); M1(2,6); M2(2,6); M1(3,5); M2(3,5); M1(4,4); M1(5,3); M1(6,2); M1(7,1); F1(8); F2(8);
+    M1(2,7); M2(2,7); M1(3,6); M2(3,6); M1(4,5); M2(4,5); M1(5,4); M1(6,3); M1(7,2); F1(9); F2(9);
+    M1(3,7); M2(3,7); M1(4,6); M2(4,6); M1(5,5); M1(6,4); M1(7,3); F1(10); F2(10);
+    M1(4,7); M2(4,7); M1(5,6); M2(5,6); M1(6,5); M1(7,4); F1(11); F2(11);
+    M1(5,7); M2(5,7); M1(6,6); M1(7,5); F1(12); F2(12);
+    M1(6,7); M2(6,7); M1(7,6); F1(13); F2(13);
+    M1(7,7); F1(14);
+    r1.v[15] = l1; r2.v[14] = l2;
+    #undef M1
+    #undef M2
+    #undef F1
+    #undef F2
+    r2.v[15] = r2.v[14] >> 31;
+    #pragma unroll
+    for (int i = 14; i >= 2; --i) r2.v[i] = __funnelshift_l(r2.v[i-1], r2.v[i], 1);
+    r2.v[1] <<= 1;
+    asm(
+        "mul.lo.u32     %0,  %16, %16;\n\t"     "mad.hi.cc.u32  %1,  %16, %16, %1;\n\t"
+        "madc.lo.cc.u32 %2,  %17, %17, %2;\n\t" "madc.hi.cc.u32 %3,  %17, %17, %3;\n\t"
+        "madc.lo.cc.u32 %4,  %18, %18, %4;\n\t" "madc.hi.cc.u32 %5,  %18, %18, %5;\n\t"
+        "madc.lo.cc.u32 %6,  %19, %19, %6;\n\t" "madc.hi.cc.u32 %7,  %19, %19, %7;\n\t"
+        "madc.lo.cc.u32 %8,  %20, %20, %8;\n\t" "madc.hi.cc.u32 %9,  %20, %20, %9;\n\t"
+        "madc.lo.cc.u32 %10, %21, %21, %10;\n\t" "madc.hi.cc.u32 %11, %21, %21, %11;\n\t"
+        "madc.lo.cc.u32 %12, %22, %22, %12;\n\t" "madc.hi.cc.u32 %13, %22, %22, %13;\n\t"
+        "madc.lo.cc.u32 %14, %23, %23, %14;\n\t" "madc.hi.u32    %15, %23, %23, %15;\n\t"
+        : "=r"(r2.v[0]),"+r"(r2.v[1]),"+r"(r2.v[2]),"+r"(r2.v[3]),"+r"(r2.v[4]),"+r"(r2.v[5]),"+r"(r2.v[6]),"+r"(r2.v[7]),
+          "+r"(r2.v[8]),"+r"(r2.v[9]),"+r"(r2.v[10]),"+r"(r2.v[11]),"+r"(r2.v[12]),"+r"(r2.v[13]),"+r"(r2.v[14]),"+r"(r2.v[15])
+        : "r"(g.v[0]),"r"(g.v[1]),"r"(g.v[2]),"r"(g.v[3]),"r"(g.v[4]),"r"(g.v[5]),"r"(g.v[6]),"r"(g.v[7])
+    );
+}
+
+__device__ __forceinline__ void fp_mul_x2(U256& r1, const U256& a1, const U256& b1,
+                                          U256& r2, const U256& a2, const U256& b2) {
+    U512 s1, s2;
+    u512_mul_comba_x2(s1, a1, b1, s2, a2, b2);
+    fp_mont_red_r64(r1, s1);
+    fp_mont_red_r64(r2, s2);
+}
+
+__device__ __forceinline__ void fp_mul_sub_r64_lazy_x2(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
+    U512 p1, p2; u512_mul_comba_x2(p1, a, b, p2, c, d);
+    u512_sub_red_r64(r, p1, p2);
+}
+
 __device__ __forceinline__ void fp_mul_sub_r64_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
     U512 p1, p2; u512_mul_comba(p1, a, b); u512_mul_comba(p2, c, d);
     u512_sub_red_r64(r, p1, p2);
 }
 __device__ __forceinline__ void fp_mul_sub_sqr_r64_lazy(U256& r, const U256& a, const U256& b, const U256& g) {
-    U512 p1, p2; u512_mul_comba(p1, a, b); u512_sqr_comba(p2, g);
+    U512 p1, p2; u512_mul_sqr_comba_x2(p1, a, b, p2, g);
     u512_sub_red_r64(r, p1, p2);
 }
 __device__ __forceinline__ void fp_half(U256& r, const U256& a) {
@@ -726,7 +818,7 @@ __device__ __forceinline__ void fn_mul(U256& r, const U256& a, const U256& b) {
 // v8.0 Lazy F_N mul-sub: r = (a*b - c*d)*R^{-1} mod SM2_N in ONE MontRed!
 __device__ __forceinline__ void fn_mul_sub_lazy(U256& r, const U256& a, const U256& b, const U256& c, const U256& d) {
     U512 p1, p2, s; uint32_t bw;
-    u512_mul_comba(p1, a, b); u512_mul_comba(p2, c, d);
+    u512_mul_comba_x2(p1, a, b, p2, c, d);
     asm volatile(
         "sub.cc.u32  %0,  %17, %33;\n\t" "subc.cc.u32 %1,  %18, %34;\n\t"
         "subc.cc.u32 %2,  %19, %35;\n\t" "subc.cc.u32 %3,  %20, %36;\n\t"
@@ -850,17 +942,17 @@ __device__ __forceinline__ void sm2_add_mixed_w(Jac& R, const Jac& P, const Affi
     fp_sqr(HH, H);
     fp_mul4(I, HH);
     fp_mul(J, H, I);
+    fp_add(t, P.Z, H);
+    fp_sqr(Z3, t);
+    fp_sub(Z3, Z3, Z1Z1);
+    fp_sub(Z3, Z3, HH);                     // kills Z1Z1, H, HH (-24 regs) before lazy mul-sub!
     fp_mul(V, P.X, I);
     fp_sqr(X3, r);
     fp_sub(X3, X3, J);
     fp_dbl(t, V); fp_sub(X3, X3, t);
     fp_sub(t, V, X3);
-    fp_mul_sub_r64_lazy(W3, r, t, P.Y, J);  // r*(V-X3) - W1*J in ONE R64!
+    fp_mul_sub_r64_lazy_x2(W3, r, t, P.Y, J); // r*(V-X3) - W1*J in ONE ILP=2 R64!
     fp_dbl(W3, W3);                         // W3 = 2*Y3!
-    fp_add(t, P.Z, H);
-    fp_sqr(Z3, t);
-    fp_sub(Z3, Z3, Z1Z1);
-    fp_sub(Z3, Z3, HH);
     R.X = X3; R.Y = W3; R.Z = Z3; R.inf = false;
 }
 
@@ -935,6 +1027,7 @@ __device__ __forceinline__ void xyzz_add_aff_aff(XYZZ& R, const Affine& P, const
 }
 
 // XYZZ Mixed Addition for strictly disjoint fixed-base windows (v8.0 Lazy R64 Y3!)
+template<bool X2 = false>
 __device__ __forceinline__ void xyzz_add_mixed_disjoint(XYZZ& R, const XYZZ& P, const Affine& Q) {
     if (P.inf) { xyzz_from_aff(R, Q); return; }
     U256 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
@@ -949,7 +1042,8 @@ __device__ __forceinline__ void xyzz_add_mixed_disjoint(XYZZ& R, const XYZZ& P, 
     fp_sub(X3, X3, PPP);
     fp_dbl(t, Q1); fp_sub(X3, X3, t);
     fp_sub(t, Q1, X3);
-    fp_mul_sub_r64_lazy(Y3, r, t, P.Y, PPP);// 5M+6M in ONE R64!
+    if constexpr (X2) fp_mul_sub_r64_lazy_x2(Y3, r, t, P.Y, PPP);
+    else              fp_mul_sub_r64_lazy(Y3, r, t, P.Y, PPP);// 5M+6M in ONE R64!
     fp_mul(ZZ3, P.ZZ, PP);                  // 7M
     fp_mul(ZZZ3, P.ZZZ, PPP);               // 8M
     R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
@@ -1097,7 +1191,7 @@ __device__ __forceinline__ void sm2_fixed_mul_xyzz(XYZZ& acc, const U256& k, con
         if (has_cur) {
             if (acc.inf)     { xyzz_from_aff(acc, pt_cur); is_aff = true; }
             else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); is_aff = false; }
-            else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+            else             { xyzz_add_mixed_disjoint<true>(acc, acc, pt_cur); }
         }
         if (has_nxt && val < 0) fp_neg(pt_nxt.y, pt_nxt.y);
         pt_cur = pt_nxt; has_cur = has_nxt;
@@ -1105,7 +1199,7 @@ __device__ __forceinline__ void sm2_fixed_mul_xyzz(XYZZ& acc, const U256& k, con
     if (has_cur) {
         if (acc.inf)     { xyzz_from_aff(acc, pt_cur); }
         else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); }
-        else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+        else             { xyzz_add_mixed_disjoint<true>(acc, acc, pt_cur); }
     }
 }
 
@@ -1144,7 +1238,7 @@ __device__ __forceinline__ void sm2_fixed_mul_xonly(U256& X_out, U256& ZZ_out, c
             if (i < SM2_FIX_FULL_WINS || has_nxt) {
                 if (acc.inf)     { xyzz_from_aff(acc, pt_cur); is_aff = true; }
                 else if (is_aff) { Affine pa = {acc.X, acc.Y}; xyzz_add_aff_aff(acc, pa, pt_cur); is_aff = false; }
-                else             { xyzz_add_mixed_disjoint(acc, acc, pt_cur); }
+                else             { xyzz_add_mixed_disjoint<true>(acc, acc, pt_cur); }
             } else {
                 xyzz_add_mixed_xonly(X_out, ZZ_out, acc, pt_cur);
                 return;
@@ -1303,6 +1397,15 @@ void k_sm2_fixed_s1(U256* __restrict__ d_xyzz, const U256* __restrict__ ks,
     d_xyzz[i + (size_t)3*n]= zv;
 }
 
+__device__ __forceinline__ U256 ldcs_u256(const U256* p) {
+    const uint4* q = reinterpret_cast<const uint4*>(p);
+    uint4 a = __ldcs(q + 0), b = __ldcs(q + 1);
+    U256 r;
+    r.v[0]=a.x; r.v[1]=a.y; r.v[2]=a.z; r.v[3]=a.w;
+    r.v[4]=b.x; r.v[5]=b.y; r.v[6]=b.z; r.v[7]=b.w;
+    return r;
+}
+
 template<int K = 32>
 __global__ __launch_bounds__(32, 16)
 void k_sm2_fixed_s2(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, int stride, int n) {
@@ -1324,13 +1427,16 @@ void k_sm2_fixed_s2(Affine* __restrict__ out, const U256* __restrict__ d_xyzz, i
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
+        U256 xv = ldcs_u256(&Xs[i]);
+        U256 yv = ldcs_u256(&Ys[i]);
+        U256 zzv = ldcs_u256(&ZZs[i]);
+        U256 zzzv = (k > 0) ? ldcs_u256(&ZZZs[i]) : zzv;
         U256 izzz, iz, izz, ax, ay;
-        if (k > 0) { fp_mul(izzz, inv, pref[k - 1]); fp_mul(inv, inv, ZZZs[i]); }
+        if (k > 0) { fp_mul_x2(izzz, inv, pref[k - 1], inv, inv, zzzv); }
         else izzz = inv;
-        fp_mul(iz, ZZs[i], izzz);
+        fp_mul_x2(iz, zzv, izzz, ay, yv, izzz);
         fp_sqr(izz, iz);
-        fp_mul(ax, Xs[i], izz);
-        fp_mul(ay, Ys[i], izzz);
+        fp_mul(ax, xv, izz);
         Affine res;
         fp_from_mont(res.x, ax);
         fp_from_mont(res.y, ay);
@@ -1376,14 +1482,19 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
     #pragma unroll 1
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
+        U256 xv = ldcs_u256(&Xs[i]);
+        U256 ev = ldcs_u256(&es[i]);
+        U256 kv = ldcs_u256(&ks[i]);
+        U256 i1d = ldcs_u256(&inv1d_R[i]);
+        U256 di1d = ldcs_u256(&dA_inv1d_R[i]);
         U256 izz, x1, r, s;
-        if (k > 0) { fp_mul(izz, inv, pref[k - 1]); fp_mul(inv, inv, ZZs[i]); }
+        if (k > 0) { U256 zzv = ldcs_u256(&ZZs[i]); fp_mul_x2(izz, inv, pref[k - 1], inv, inv, zzv); }
         else izz = inv;
-        fp_mul(x1, Xs[i], izz); // (x1*ZZ*R) * (ZZ^-1) * R^-1 = normal x1 directly!
-        U256 e0; fn_add(e0, es[i], zero);
+        fp_mul(x1, xv, izz); // (x1*ZZ*R) * (ZZ^-1) * R^-1 = normal x1 directly!
+        U256 e0; fn_add(e0, ev, zero);
         fn_add(x1, x1, zero);
         fn_add(r, e0, x1);
-        fn_mul_sub_lazy(s, ks[i], inv1d_R[i], r, dA_inv1d_R[i]); // v8.0: 1 fn_mont_red instead of 2!
+        fn_mul_sub_lazy(s, kv, i1d, r, di1d); // v8.0: 1 fn_mont_red instead of 2!
         {
             const uint4* rs4 = reinterpret_cast<const uint4*>(&r);
             const uint4* ss4 = reinterpret_cast<const uint4*>(&s);
@@ -1395,9 +1506,9 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
     }
 }
 
-// 3. SM2 v8.0 Scaled-Y (W=2Y) 8-Dbl+7-Add Precomp + L2-Tiled Unknown PMul & Verify!
-template<int K = 1>
-__global__ __launch_bounds__(64, 8)
+// 3. SM2 v11.0 Scaled-Y (W=2Y) 8-Dbl+7-Add Precomp + L2-Pinned Unknown PMul & Verify!
+template<int K = 1, int BS = 64, int MB = 8>
+__global__ __launch_bounds__(BS, MB)
 void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ Ps, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
@@ -1445,12 +1556,11 @@ void k_sm2_precomp_w5_v8(Affine* __restrict__ d_t16, const Affine* __restrict__ 
         int s = idx % 15;
         int i = tid + b * stride;
         U256 zi, z2, z3;
-        if (idx > 0) { fp_mul(zi, inv, pref[idx - 1]); fp_mul(inv, inv, Z[idx]); }
+        if (idx > 0) { fp_mul_x2(zi, inv, pref[idx - 1], inv, inv, Z[idx]); }
         else zi = inv;
         Affine pt = d_t16[(size_t)(s + 1) * n + i];
         fp_sqr(z2, zi); fp_mul(z3, z2, zi);
-        fp_mul(pt.x, pt.x, z2);
-        fp_mul(pt.y, pt.y, z3); // preserves W = 2*y!
+        fp_mul_x2(pt.x, pt.x, z2, pt.y, pt.y, z3); // preserves W = 2*y!
         d_t16[(size_t)(s + 1) * n + i] = pt;
     }
 }
@@ -1529,14 +1639,79 @@ void k_sm2_unk_to_aff_v5(Affine* __restrict__ out,
     for (int k = K - 1; k >= 0; --k) {
         int i = tid + k * stride;
         U256 zi, z2, z3, ax, ay;
-        if (k > 0) { fp_mul(zi, inv, pref[k - 1]); fp_mul(inv, inv, zs[k]); }
+        if (k > 0) { fp_mul_x2(zi, inv, pref[k - 1], inv, inv, zs[k]); }
         else zi = inv;
         fp_sqr(z2, zi); fp_mul(z3, z2, zi);
-        fp_mul(ax, Xs[i], z2);
-        fp_mul(ay, Ys[i], z3);
+        fp_mul_x2(ax, Xs[i], z2, ay, Ys[i], z3);
         Affine r; fp_from_mont(r.x, ax); fp_from_mont(r.y, ay);
         out[i] = r;
     }
+}
+
+// 4b. v11.0 Zero-Spill Split 2-Stage SM2 Verify (STACK: 0 on Stage 1's 255 dbls + 51 adds, L2-hot 6.75 MiB handoff!)
+__global__ __launch_bounds__(32, 16)
+void k_sm2_verify_s1(U256* __restrict__ d_VX, U256* __restrict__ d_VW, U256* __restrict__ d_VZ,
+                     uint8_t* __restrict__ ok_out,
+                     const U256* __restrict__ rs, const U256* __restrict__ ss,
+                     const Affine* __restrict__ d_t16, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    // GB/T 32918.2 Step B1-B5: check 1 <= r < n, 1 <= s < n, and t = (r + s) mod n != 0!
+    U256 t;
+    {
+        U256 r0 = rs[i], s0 = ss[i];
+        if (u256_is_zero(r0) || !u256_lt_const(r0, DC_SM2_N) ||
+            u256_is_zero(s0) || !u256_lt_const(s0, DC_SM2_N)) { ok_out[i] = 0u; return; }
+        fn_add(t, r0, s0);
+    }
+    if (u256_is_zero(t)) { ok_out[i] = 0u; return; }
+    ok_out[i] = 2u; // sentinel: passed range checks, proceed to Stage 2
+    Jac V;
+    sm2_unknown_mul_from_t16(V, d_t16, t, i, n);
+    d_VX[i] = V.X;
+    d_VW[i] = V.Y;
+    U256 vz; if (V.inf) u256_zero(vz); else vz = V.Z;
+    d_VZ[i] = vz;
+}
+
+__global__ __launch_bounds__(32, 16)
+void k_sm2_verify_s2(uint8_t* __restrict__ ok_out,
+                     const U256* __restrict__ d_VX, const U256* __restrict__ d_VW, const U256* __restrict__ d_VZ,
+                     const U256* __restrict__ rs, const U256* __restrict__ ss, const U256* __restrict__ es,
+                     const Affine* __restrict__ tbl, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (ok_out[i] != 2u) { ok_out[i] = 0u; return; }
+    Jac V;
+    V.X = d_VX[i]; V.Y = d_VW[i]; V.Z = d_VZ[i];
+    V.inf = u256_is_zero(V.Z);
+    U256 VX, VZ; bool Vinf = false;
+    {
+        U256 s0 = ss[i];
+        sm2_fixed_add_into_jacw_xonly(VX, VZ, Vinf, V, s0, tbl);
+    }
+    if (Vinf) { ok_out[i] = 0u; return; }
+
+    U256 r0 = rs[i], e0 = es[i], zero = {{0,0,0,0,0,0,0,0}};
+    if (!u256_lt_const(e0, DC_SM2_N)) fn_add(e0, e0, zero);
+    U256 x_exp, x_exp_m, z2, rhs, diff;
+    fn_sub(x_exp, r0, e0);
+    fp_to_mont(x_exp_m, x_exp);
+    fp_sqr(z2, VZ);
+    fp_mul(rhs, x_exp_m, z2);
+    fp_sub(diff, VX, rhs);
+    if (u256_is_zero(diff)) { ok_out[i] = 1u; return; }
+
+    // CRITICAL GUARD: x1 = x_exp + n is a valid F_p coordinate (< p) ONLY when x_exp < p - n!
+    if (u256_lt_const(x_exp, DC_SM2_P_MINUS_N)) {
+        U256 n_m; u256_load(n_m, DC_SM2_N_MONT_P);
+        fp_add(x_exp_m, x_exp_m, n_m);
+        fp_mul(rhs, x_exp_m, z2);
+        fp_sub(diff, VX, rhs);
+        ok_out[i] = u256_is_zero(diff) ? 1u : 0u;
+        return;
+    }
+    ok_out[i] = 0u;
 }
 
 // 4. SM2 Verify v8.0 — Zero-Spill Scaled-Y W=2Y Software-Pipelined + x-only Final Add + Zero Inversion!
@@ -1954,10 +2129,16 @@ bool verify_sm2_cuda(bool verbose) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_e_t, h_e, sizeof(h_e), cudaMemcpyHostToDevice));
         k_sm2_precomp_w5_v8<1><<<1, 64>>>(d_t16_t, d_pa_t, 2);
         k_sm2_verify_loop_w5<<<1, 32>>>(d_ok_t, d_r_t, d_s_t, d_e_t, d_t16_t, d_tbl, 2);
-        uint8_t h_ok_t[2] = {0, 1};
+        uint8_t h_ok_t[2] = {0, 1}, h_ok_s[2] = {0, 1};
         GUOMI_CUDA_CHECK(cudaMemcpy(h_ok_t, d_ok_t, 2, cudaMemcpyDeviceToHost));
+        U256* d_vtmp;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_vtmp, 6 * sizeof(U256)));
+        k_sm2_verify_s1<<<1, 32>>>(d_vtmp, d_vtmp + 2, d_vtmp + 4, d_ok_t, d_r_t, d_s_t, d_t16_t, 2);
+        k_sm2_verify_s2<<<1, 32>>>(d_ok_t, d_vtmp, d_vtmp + 2, d_vtmp + 4, d_r_t, d_s_t, d_e_t, d_tbl, 2);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_ok_s, d_ok_t, 2, cudaMemcpyDeviceToHost));
+        cudaFree(d_vtmp);
         cudaFree(d_pa_t); cudaFree(d_t16_t); cudaFree(d_r_t); cudaFree(d_s_t); cudaFree(d_e_t); cudaFree(d_ok_t);
-        ok_forgery_guard = (h_ok_t[0] == 1u && h_ok_t[1] == 0u);
+        ok_forgery_guard = (h_ok_t[0] == 1u && h_ok_t[1] == 0u && h_ok_s[0] == 1u && h_ok_s[1] == 0u);
     }
     cudaFree(d_tbl); cudaFree(d_flags);
 
@@ -1997,7 +2178,7 @@ bool verify_sm2_cuda(bool verbose) {
 
         // Message-level GPU ZA+SM3 sign/verify + CPU digest cross-check + tamper + strict DER checks
         const char* id_str = "alice_v93_test";
-        const char* msg_str = "guomi-gpu v10.0 strict SM2 audit message";
+        const char* msg_str = "guomi-gpu v11.0 strict SM2 audit message";
         size_t ioff = 0, ilen = strlen(id_str), moff = 0, mlen = strlen(msg_str);
         uint8_t valid = 0, bad_valid = 1;
         ok_pub_api &= sign_messages_batch_cuda(dA_be, exp_PA_be,
@@ -2076,6 +2257,20 @@ void run_sm2_benchmark(int runs) {
     const int TILE_SIGN = sms * 64 * 128;
     const int TILE_FIX  = sms * 64 * 64;
     const int TILE_U    = sms * 64 * 32;
+    auto pin_l2_normal_miss = [](void* ptr, size_t bytes) {
+        int dev = active_cuda_device();
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess || prop.persistingL2CacheMaxSize <= 0) return;
+        size_t limit = std::min((size_t)prop.persistingL2CacheMaxSize, bytes);
+        if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, limit) != cudaSuccess) { (void)cudaGetLastError(); return; }
+        cudaStreamAttrValue attr = {};
+        attr.accessPolicyWindow.base_ptr = ptr;
+        attr.accessPolicyWindow.num_bytes = std::min(bytes, (size_t)prop.accessPolicyMaxWindowSize);
+        attr.accessPolicyWindow.hitRatio = 1.0f;
+        attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+        attr.accessPolicyWindow.missProp = cudaAccessPropertyNormal;
+        if (cudaStreamSetAttribute(0, cudaStreamAttributeAccessPolicyWindow, &attr) != cudaSuccess) (void)cudaGetLastError();
+    };
     size_t avail = (hw.vram_bytes > (6800ULL << 20)) ? (hw.vram_bytes - (6800ULL << 20)) : (2500ULL << 20);
     int unk_mult = (sms == 36) ? 2 : std::max(1, std::min(4, (int)((avail * 35 / 100) / ((size_t)unit * 1088ULL))));
     int fast_mult = (sms == 36) ? 16 : std::max(4, std::min(16, (int)((avail * 55 / 100) / ((size_t)unit * 384ULL))));
@@ -2103,13 +2298,13 @@ void run_sm2_benchmark(int runs) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_t16,        (size_t)16 * TILE_U * sizeof(Affine)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_ok,         (size_t)N_VER));
 
-    // L2-resident wave-aligned pipelines
+    // L2-resident wave-aligned pipelines (18.0 MiB contiguous d_ZZZ pinned in persisting L2!)
     auto run_sign_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_SIGN) {
             int cur = (n - off < TILE_SIGN) ? (n - off) : TILE_SIGN;
-            k_sm2_sign_s1<<<cur / 32, 32>>>(d_X, d_ZZ, d_k + off, d_tbl, cur);
+            k_sm2_sign_s1<<<cur / 32, 32>>>(d_ZZZ, d_ZZZ + cur, d_k + off, d_tbl, cur);
             k_sm2_sign_s2<32><<<(cur / 32) / 32, 32>>>(
-                d_r + off, d_s + off, d_X, d_ZZ, d_e + off, d_k + off,
+                d_r + off, d_s + off, d_ZZZ, d_ZZZ + cur, d_e + off, d_k + off,
                 d_inv1d_R + off, d_dA_inv1d_R + off, cur / 32);
         }
     };
@@ -2123,14 +2318,15 @@ void run_sm2_benchmark(int runs) {
     auto run_verify_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_U) {
             int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
-            k_sm2_precomp_w5_v8<4><<<(cur / 4) / 64, 64>>>(d_t16, d_PA + off, cur / 4);
-            k_sm2_verify_loop_w5<<<cur / 32, 32>>>(d_ok + off, d_r + off, d_s + off, d_e + off, d_t16, d_tbl, cur);
+            k_sm2_precomp_w5_v8<4, 64, 8><<<(cur / 4) / 64, 64>>>(d_t16, d_PA + off, cur / 4);
+            k_sm2_verify_s1<<<cur / 32, 32>>>(d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_ok + off, d_r + off, d_s + off, d_t16, cur);
+            k_sm2_verify_s2<<<cur / 32, 32>>>(d_ok + off, d_ZZZ, d_ZZZ + cur, d_ZZZ + (size_t)2 * cur, d_r + off, d_s + off, d_e + off, d_tbl, cur);
         }
     };
     auto run_unk_v7 = [&](int n) {
         for (int off = 0; off < n; off += TILE_U) {
             int cur = (n - off < TILE_U) ? (n - off) : TILE_U;
-            k_sm2_precomp_w5_v8<4><<<(cur / 4) / 64, 64>>>(d_t16, d_PA + off, cur / 4);
+            k_sm2_precomp_w5_v8<4, 64, 8><<<(cur / 4) / 64, 64>>>(d_t16, d_PA + off, cur / 4);
             k_sm2_unk_loop_w5_jac<<<cur / 32, 32>>>(d_X + off, d_Y + off, d_ZZ + off, d_t16, d_k + off, cur);
         }
         k_sm2_unk_to_aff_v5<32><<<(n / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, n / 32);
@@ -2163,9 +2359,10 @@ void run_sm2_benchmark(int runs) {
         fflush(stdout);
     };
 
-    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v10.0: Table=%.2f MB, w=%d, %d Distinct Keypairs) ===\n",
+    printf("\n=== SM2 vs CGCL-codes/gECC (ACM TACO 2025) on %s (v11.0: Table=%.2f MB, w=%d, %d Distinct Keypairs) ===\n",
            hw.name, tbl_bytes / 1048576.0, SM2_FIX_W, N_UNK);
 
+    pin_l2_normal_miss(d_ZZZ, (size_t)4 * TILE_FIX * sizeof(U256));
     report(run_cuda_benchmark("SM2 Sign", N_FAST, 0, [&]() {
         run_sign_v7(N_FAST);
     }, 5, runs), 7431140.8);
@@ -2173,6 +2370,7 @@ void run_sm2_benchmark(int runs) {
     report(run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
         run_fixed_v7(N_FAST);
     }, 5, runs), 6144491.3);
+    reset_l2_persisting_window(0);
     // Stash first 16 Fixed PMul outputs ([k_i]G) for post-bench Unknown PMul cross-check!
     std::vector<Affine> h_fix_chk(16);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_fix_chk.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
@@ -2221,7 +2419,7 @@ void run_sm2_benchmark(int runs) {
         memcpy(h_G.x.v, gx, 32); memcpy(h_G.y.v, gy, 32);
         std::vector<Affine> h_Gs(TILE_U, h_G);
         GUOMI_CUDA_CHECK(cudaMemcpy(d_PA, h_Gs.data(), (size_t)TILE_U * sizeof(Affine), cudaMemcpyHostToDevice));
-        k_sm2_precomp_w5_v8<4><<<(TILE_U / 4) / 64, 64>>>(d_t16, d_PA, TILE_U / 4);
+        k_sm2_precomp_w5_v8<4, 64, 8><<<(TILE_U / 4) / 64, 64>>>(d_t16, d_PA, TILE_U / 4);
         k_sm2_unk_loop_w5_jac<<<TILE_U / 32, 32>>>(d_X, d_Y, d_ZZ, d_t16, d_k, TILE_U);
         k_sm2_unk_to_aff_v5<32><<<(TILE_U / 32) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, TILE_U / 32);
         std::vector<Affine> h_unk_g(16);
@@ -2239,7 +2437,7 @@ void run_sm2_benchmark(int runs) {
 }
 
 // ============================================================================
-// Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v10.0 Hardened & Accelerated)
+// Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v11.0 Hardened & Accelerated)
 //   - Unbiased rejection-sampled CSPRNG (getrandom / /dev/urandom)
 //   - Strict private key validation 1 <= d <= n - 2
 //   - Strict ITU-T X.690 ASN.1 DER encode/decode
