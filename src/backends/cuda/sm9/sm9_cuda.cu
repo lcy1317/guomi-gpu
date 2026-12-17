@@ -3201,7 +3201,7 @@ static void init_sm9_p1_table(Sm9Tables& T, bool use_w22) {
 static void init_sm9_p2_table(Sm9Tables& T, bool force_w22 = false) {
     size_t free_vram = 0, total_vram = 0;
     cudaMemGetInfo(&free_vram, &total_vram);
-    // Use 10-lookup zero-branch G2 w26+26+Joint12 (11.52 GiB) when >= 13.2 GiB free; auto-fallback to w22 (768 MiB) on <=12 GiB GPUs!
+    // Use 10-lookup zero-branch G2 w26+26+Joint12 (11.52 GiB) when >= 13,200 MiB (12.89 GiB) free; auto-fallback to w22 (768 MiB) on <=12 GiB GPUs!
     T.use_g2_26j = (!force_w22 && !T.use_g1_w22 && free_vram >= (13200ULL << 20));
     T.p2_bytes = (size_t)(T.use_g2_26j ? G2_26J_TOTAL : G2_22_TOTAL) * sizeof(G2Affine);
     GUOMI_CUDA_CHECK(cudaMalloc(&T.d_p2_tbl, T.p2_bytes));
@@ -3306,6 +3306,16 @@ static void free_sm9_tables(Sm9Tables& T) {
     if (T.d_p1_tbl) { cudaFree(T.d_p1_tbl); T.d_p1_tbl = nullptr; }
     if (T.d_p2_tbl) { cudaFree(T.d_p2_tbl); T.d_p2_tbl = nullptr; }
     if (T.d_gt_tbl) { cudaFree(T.d_gt_tbl); T.d_gt_tbl = nullptr; }
+}
+
+static int g_last_sm9_pass = 0;
+static int g_last_sm9_skip = 0;
+static int g_last_sm9_fail = 0;
+
+void last_verify_counts(int& n_pass, int& n_skip, int& n_fail) {
+    n_pass = g_last_sm9_pass;
+    n_skip = g_last_sm9_skip;
+    n_fail = g_last_sm9_fail;
 }
 
 bool verify_sm9_standard_vectors(bool verbose) {
@@ -3657,47 +3667,62 @@ bool verify_sm9_standard_vectors(bool verbose) {
     bool ok_g  = hex_match_384(h_g_384,  exp_g_hex);
 
     const char* gt_lbl = (T.gt_tier == 2) ? "GT26J" : ((T.gt_tier == 1) ? "GT25" : "GT22");
+    int n_pass = 0, n_skip = 0, n_fail = 0;
+    auto tally = [&](bool ok) { if (ok) ++n_pass; else ++n_fail; return ok ? "PASS" : "FAIL"; };
+    const char* s_bilin = tally(flags[0] != 0);
+    const char* s_e1    = tally(ok_e1);
+    const char* s_h1    = tally(flags[1] != 0);
+    const char* s_inv   = tally(flags[2] != 0);
+    const char* s_g1w22 = tally(ok_g1w22);
+    const char* s_g1w26 = ran_g1_w26 ? tally(ok_g1_w26) : (++n_skip, "SKIP");
+    const char* s_g1p   = tally(ok_g1p);
+    const char* s_g2w22 = tally(ok_g2w22);
+    const char* s_g226j = ran_g2_26j ? tally(ok_g2_26j) : (++n_skip, "SKIP");
+    const char* s_g2p   = tally(ok_g2p);
+    const char* s_gtf   = tally(ok_gtf);
+    const char* s_gtp   = tally(ok_gtp);
+    const char* s_w0    = tally(ok_w0);
+    const char* s_pr    = tally(ok_pr);
+    const char* s_kara  = tally(ok_kara_det0);
+    const char* s_api   = tally(ok_api_sec);
+    const char* s_g     = tally(ok_g);
+    g_last_sm9_pass = n_pass;
+    g_last_sm9_skip = n_skip;
+    g_last_sm9_fail = n_fail;
+
     if (verbose) {
-        int n_pass = 0, n_skip = 0, n_fail = 0;
-        auto tally = [&](bool ok) { if (ok) ++n_pass; else ++n_fail; return ok ? "PASS" : "FAIL"; };
-        printf("[SM9 Verify] Pairing bilinearity e(2P1,P2)==e(P1,P2)^2 : %s\n", tally(flags[0] != 0));
-        printf("[SM9 Verify] Exact e(P1,P2) FULL 384B GM/T 0044-2016   : %s\n", tally(ok_e1));
-        printf("[SM9 Verify] GB/T H1(\"Alice\",0x01) + H1_32==Ref (3 hid): %s\n", tally(flags[1] != 0));
-        printf("[SM9 Verify] Divsteps2 fp/fn_inv & _ct (+600-step CE)  : %s\n", tally(flags[2] != 0));
-        printf("[SM9 Verify] G1 w=22 XYZZ (+H==0 CE, 8192 pts)         : %s\n", tally(ok_g1w22));
+        printf("[SM9 Verify] Pairing bilinearity e(2P1,P2)==e(P1,P2)^2 : %s\n", s_bilin);
+        printf("[SM9 Verify] Exact e(P1,P2) FULL 384B GM/T 0044-2016   : %s\n", s_e1);
+        printf("[SM9 Verify] GB/T H1(\"Alice\",0x01) + H1_32==Ref (3 hid): %s\n", s_h1);
+        printf("[SM9 Verify] Divsteps2 fp/fn_inv & _ct (+600-step CE)  : %s\n", s_inv);
+        printf("[SM9 Verify] G1 w=22 XYZZ (+H==0 CE, 8192 pts)         : %s\n", s_g1w22);
         if (ran_g1_w26) {
-            printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts, VRAM=%zu MiB)   : %s\n", total_vram_mib, tally(ok_g1_w26));
+            printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts, VRAM=%zu MiB)   : %s\n", total_vram_mib, s_g1w26);
+        } else if (force_low_vram) {
+            printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts)                   : SKIP (GUOMI_SM9_FORCE_LOW_VRAM=1)\n");
         } else {
-            ++n_skip;
-            if (force_low_vram) {
-                printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts)                   : SKIP (GUOMI_SM9_FORCE_LOW_VRAM=1)\n");
-            } else {
-                printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts)                   : SKIP (total VRAM=%zu MiB < 11264 MiB)\n", total_vram_mib);
-            }
+            printf("[SM9 Verify] G1 w=26 XYZZ (8192 pts)                   : SKIP (total VRAM=%zu MiB < 11264 MiB)\n", total_vram_mib);
         }
-        printf("[SM9 Verify] G1 GLV Ref == G1 L2-w5 (8192 distinct P)  : %s\n", tally(ok_g1p));
-        printf("[SM9 Verify] G2 w=22 XYZZ (+H==0 CE, 8192 pts)         : %s\n", tally(ok_g2w22));
+        printf("[SM9 Verify] G1 GLV Ref == G1 L2-w5 (8192 distinct P)  : %s\n", s_g1p);
+        printf("[SM9 Verify] G2 w=22 XYZZ (+H==0 CE, 8192 pts)         : %s\n", s_g2w22);
         if (ran_g2_26j) {
-            printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : %s\n", tally(ok_g2_26j));
+            printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : %s\n", s_g226j);
+        } else if (force_low_vram) {
+            printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : SKIP (GUOMI_SM9_FORCE_LOW_VRAM=1)\n");
         } else {
-            ++n_skip;
-            if (force_low_vram) {
-                printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : SKIP (GUOMI_SM9_FORCE_LOW_VRAM=1)\n");
-            } else {
-                printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : SKIP (total=%zu MiB / free=%zu MiB < 13200 MiB)\n",
-                       total_vram_mib, free_vram_g2 >> 20);
-            }
+            printf("[SM9 Verify] G2 w26+J12 XYZZ (8192 pts)                : SKIP (total=%zu MiB / free=%zu MiB < 13200 MiB)\n",
+                   total_vram_mib, free_vram_g2 >> 20);
         }
-        printf("[SM9 Verify] G2 GLS Ref == G2 Split (8192 distinct Q)  : %s\n", tally(ok_g2p));
+        printf("[SM9 Verify] G2 GLS Ref == G2 Split (8192 distinct Q)  : %s\n", s_g2p);
         printf("[SM9 Verify] GT Torus %s == Ref (8192 full scalars)  : %s (free VRAM=%zu MiB%s)\n",
-               gt_lbl, tally(ok_gtf), free_vram_gt >> 20,
+               gt_lbl, s_gtf, free_vram_gt >> 20,
                (T.gt_tier < 2) ? "; GT26J requires >=14400 MiB free" : "");
-        printf("[SM9 Verify] GT Booth-w5 == Ref (8192 distinct g)      : %s\n", tally(ok_gtp));
-        printf("[SM9 Verify] GT Torus w0-only == Full w0 (8192 pts)    : %s\n", tally(ok_w0));
-        printf("[SM9 Verify] Split Batched Pairing == Ref (8192 dist.) : %s\n", tally(ok_pr));
-        printf("[SM9 Verify] Karabina det==0 fallback (a=1 -> 1)       : %s\n", tally(ok_kara_det0));
-        printf("[SM9 Verify] Public API Roundtrip + T13 G2 Subgrp/t1=0 : %s\n", tally(ok_api_sec));
-        printf("[SM9 Verify] Exact g=e(P1,P_pub_s) FULL 384B GM/T AppA : %s\n", tally(ok_g));
+        printf("[SM9 Verify] GT Booth-w5 == Ref (8192 distinct g)      : %s\n", s_gtp);
+        printf("[SM9 Verify] GT Torus w0-only == Full w0 (8192 pts)    : %s\n", s_w0);
+        printf("[SM9 Verify] Split Batched Pairing == Ref (8192 dist.) : %s\n", s_pr);
+        printf("[SM9 Verify] Karabina det==0 fallback (a=1 -> 1)       : %s\n", s_kara);
+        printf("[SM9 Verify] Public API Roundtrip + T13 G2 Subgrp/t1=0 : %s\n", s_api);
+        printf("[SM9 Verify] Exact g=e(P1,P_pub_s) FULL 384B GM/T AppA : %s\n", s_g);
         printf("[SM9 Verify] Summary: %d PASS, %d SKIP, %d FAIL (G1=%s, G2=%s, GT=%s)\n",
                n_pass, n_skip, n_fail,
                ran_g1_w26 ? "w=22+w=26" : "w=22",
@@ -3766,15 +3791,18 @@ void run_sm9_full_benchmark(int runs) {
     };
     auto align256 = [](size_t b) -> size_t { return (b + 255ULL) & ~255ULL; };
     auto print_row = [](const BenchResult& r, const char* tier, const char* family,
-                        const char* kpath, size_t n_checked, double tbl_mb, double precomp_ms) {
+                        const char* kpath, size_t n_checked, double tbl_mb, double precomp_ms,
+                        const char* vmethod, bool tamper_chk = false) {
         printf("  %-30s | %-11s | N=%8zu | mean=%7.2f ms (med=%7.2f p95=%7.2f) | %11.1f op/s | CV=%5.3f%%\n",
                r.name.c_str(), kpath, r.batch_size, r.mean_ms, r.median_ms, r.p95_ms, r.throughput_ops, r.cv_pct);
         fflush(stdout);
         BenchLogRecord rec{};
         rec.tier = tier; rec.family = family; rec.operation = r.name; rec.kernel_path = kpath;
+        rec.verify_method = vmethod;
         rec.batch_size = r.batch_size; rec.n_unique = r.batch_size; rec.n_checked = n_checked;
-        rec.table_mb = tbl_mb; rec.precomp_ms = precomp_ms; rec.verified = true; rec.res = r;
-        append_bench_jsonl(rec);
+        rec.table_mb = tbl_mb; rec.precomp_ms = precomp_ms;
+        rec.tamper_checked = tamper_chk; rec.verified = true; rec.res = r;
+        (void)append_bench_jsonl(rec);
     };
     double g1_precomp_ms = 0.0, g2_precomp_ms = 0.0, gt_precomp_ms = 0.0;
     double g1_tbl_mb = 0.0, g2_tbl_mb = 0.0, gt_tbl_mb = 0.0;
@@ -4629,29 +4657,29 @@ void run_sm9_full_benchmark(int runs) {
         printf("\n=== SM9 Tier-1 Core Operations on %s (%s | G1=%s %.1f MiB, G2=%s %.1f MiB, GT=%s %.1f MiB) ===\n",
                hw.name, GUOMI_VERSION_STR, g1_path_str.c_str(), g1_tbl_mb,
                g2_path_str.c_str(), g2_tbl_mb, gt_path_str.c_str(), gt_tbl_mb);
-        print_row(res_pairing,  "T1", "SM9 Core", "Coop3",              128,   0.0,       0.0);
-        print_row(res_g1_pm,    "T1", "SM9 Core", "GLV-L2w5",           (size_t)N_PM, 0.0, 0.0);
-        print_row(res_g1_fixed, "T1", "SM9 Core", g1_path_str.c_str(),  (size_t)N_G1F, g1_tbl_mb, g1_precomp_ms);
-        print_row(res_g2_pm,    "T1", "SM9 Core", "GLS-G2JacW",         (size_t)N_PM, 0.0, 0.0);
-        print_row(res_g2_fixed, "T1", "SM9 Core", g2_path_str.c_str(),  (size_t)N_G2F, g2_tbl_mb, g2_precomp_ms);
-        print_row(res_gt_exp,   "T1", "SM9 Core", "GLS-Booth5",         (size_t)N_PAIR, 0.0, 0.0);
-        print_row(res_gt_fixed, "T1", "SM9 Core", gt_path_str.c_str(),  256,   gt_tbl_mb, gt_precomp_ms);
+        print_row(res_pairing,  "T1", "SM9 Core", "Coop3",              128,   0.0,       0.0,           "gpu_ref_sampled");
+        print_row(res_g1_pm,    "T1", "SM9 Core", "GLV-L2w5",           (size_t)N_PM, 0.0, 0.0,          "scheme_roundtrip");
+        print_row(res_g1_fixed, "T1", "SM9 Core", g1_path_str.c_str(),  (size_t)N_G1F, g1_tbl_mb, g1_precomp_ms, "scheme_roundtrip");
+        print_row(res_g2_pm,    "T1", "SM9 Core", "GLS-G2JacW",         (size_t)N_PM, 0.0, 0.0,          "scheme_roundtrip");
+        print_row(res_g2_fixed, "T1", "SM9 Core", g2_path_str.c_str(),  (size_t)N_G2F, g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
+        print_row(res_gt_exp,   "T1", "SM9 Core", "GLS-Booth5",         (size_t)N_PAIR, 0.0, 0.0,        "scheme_roundtrip");
+        print_row(res_gt_fixed, "T1", "SM9 Core", gt_path_str.c_str(),  256,   gt_tbl_mb, gt_precomp_ms, "gpu_ref_sampled");
 
         printf("\n=== SM9 Tier-2 Device-Resident Schemes (GB/T 38635.2-2020) on %s (%s) ===\n", hw.name, GUOMI_VERSION_STR);
         printf("  [Note] Cached public-point rows (cached P_ver/Q_B) use pre-resolved points;\n");
         printf("         Full H1+P/Q_B rows compute H1(ID) + [H1]P + P_pub inside the timed window.\n");
-        print_row(res_ibs_keygen,      "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms);
-        print_row(res_ibs_sign,        "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms);
-        print_row(res_ibs_verify,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms);
-        print_row(res_ibs_verify_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PAIR, 0.0,       0.0);
-        print_row(res_ibe_keygen,      "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PM,   g2_tbl_mb, g2_precomp_ms);
-        print_row(res_ibe_encap,       "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms);
-        print_row(res_ibe_encap_full,  "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PM,   0.0,       0.0);
-        print_row(res_ibe_decap,       "T2", "SM9 Schemes", "Coop3+KDF",              (size_t)N_PAIR, 0.0,       0.0);
-        print_row(res_ka_keygen,       "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PAIR, g2_tbl_mb, g2_precomp_ms);
-        print_row(res_ka_msgexch,      "T2", "SM9 Schemes", "GLV-L2w5",               (size_t)N_PM,   0.0,       0.0);
-        print_row(res_ka_msgexch_full, "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms);
-        print_row(res_ka_skeygen,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms);
+        print_row(res_ibs_keygen,      "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "scheme_roundtrip");
+        print_row(res_ibs_sign,        "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
+        print_row(res_ibs_verify,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
+        print_row(res_ibs_verify_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PAIR, 0.0,       0.0,           "gpu_verify_full");
+        print_row(res_ibe_keygen,      "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PM,   g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
+        print_row(res_ibe_encap,       "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
+        print_row(res_ibe_encap_full,  "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ibe_decap,       "T2", "SM9 Schemes", "Coop3+KDF",              (size_t)N_PAIR, 0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ka_keygen,       "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PAIR, g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
+        print_row(res_ka_msgexch,      "T2", "SM9 Schemes", "GLV-L2w5",               (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ka_msgexch_full, "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "bilateral_agreement");
+        print_row(res_ka_skeygen,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
     }
 
     if (d_ks) cudaFree(d_ks); if (d_h) cudaFree(d_h); if (d_l) cudaFree(d_l); if (d_K) cudaFree(d_K);

@@ -60,9 +60,10 @@ int main(int argc, char** argv) {
     }
     if (!json_path.empty()) {
         if (!guomi::set_bench_jsonl_path(json_path, true)) {
-            fprintf(stderr, "ERROR: Cannot open JSONL output path for writing: %s\n", json_path.c_str());
             return 1;
         }
+    } else if (!guomi::validate_bench_jsonl_env(false)) {
+        return 1;
     }
 
     std::vector<guomi::AlgorithmType> selected;
@@ -84,7 +85,7 @@ int main(int argc, char** argv) {
     }
     printf("===========================================================================\n");
     printf("guomi-gpu Unified Benchmark Suite (SM2 | SM3 | SM4 | SM9)\n");
-    printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MB, PersistL2=%.1f MB)\n",
+    printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MiB, PersistL2=%.1f MiB)\n",
            dev.name.c_str(), dev.compute_major, dev.compute_minor, dev.sm_count,
            dev.l2_cache_bytes / 1048576.0, dev.persisting_l2_max_bytes / 1048576.0);
     printf("===========================================================================\n");
@@ -97,6 +98,10 @@ int main(int argc, char** argv) {
             return 1;
         }
         guomi::AlgorithmRegistry::benchmark(algo, runs);
+    }
+    if (guomi::bench_jsonl_had_error()) {
+        fprintf(stderr, "ERROR: One or more JSONL benchmark writes failed.\n");
+        return 1;
     }
     return 0;
 }

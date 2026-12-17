@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(guomi-gpu VERSION 12.2.0 LANGUAGES CXX)
+project(guomi-gpu VERSION 12.3.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -12,6 +12,7 @@ option(GUOMI_ENABLE_CUDA          "Enable NVIDIA CUDA backend" ON)
 option(GUOMI_ENABLE_OPENCL        "Enable OpenCL backend [Planned]" OFF)
 option(GUOMI_ENABLE_KUDA          "Enable KUDA cross-hardware backend [Planned]" OFF)
 option(GUOMI_BUILD_CROSSOVER_BENCH "Build paired OpenSSL CPU-vs-GPU SM3 and batch-sweep benchmark" OFF)
+option(GUOMI_BUILD_OPENSSL_DIFF    "Build independent OpenSSL 3.x cross-library differential test suite" OFF)
 
 # Core HAL & Registry + Always-Compiled CPU Reference Helpers + Planned Backend Stubs
 set(GUOMI_CORE_SOURCES
@@ -92,6 +93,13 @@ add_executable(test_cpu_smoke tests/test_cpu_smoke.cpp)
 target_link_libraries(test_cpu_smoke PRIVATE guomi_gpu)
 add_test(NAME cpu_smoke COMMAND test_cpu_smoke)
 
+# Scope-safe baseline comparator negative-control regression test (runs via Python3 if available)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    add_test(NAME baseline_comparator_controls
+             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_baselines.py")
+endif()
+
 if(GUOMI_ENABLE_CUDA)
     # Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
     add_executable(test_all tests/test_all.cu)
@@ -106,6 +114,7 @@ if(GUOMI_ENABLE_CUDA)
     # Four symmetric peer per-algorithm benchmarks
     foreach(ALGO sm2 sm3 sm4 sm9)
         add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
+        target_include_directories(bench_${ALGO} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_link_libraries(bench_${ALGO} PRIVATE guomi_gpu)
     endforeach()
 
@@ -141,12 +150,47 @@ if(GUOMI_ENABLE_CUDA)
         endif()
     endif()
 
+    # Optional OpenSSL 3.x tools: verify active compiler+headers+OpenSSL::Crypto actually expose EVP_MD_fetch
+    # (catches mixed Conda 1.1.x headers + system OpenSSL 3.x library toolchains at configure time!)
+    if(GUOMI_BUILD_CROSSOVER_BENCH OR GUOMI_BUILD_OPENSSL_DIFF)
+        find_package(OpenSSL 3.0 REQUIRED)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
+        set(CMAKE_REQUIRED_INCLUDES  ${OPENSSL_INCLUDE_DIR})
+        check_cxx_source_compiles("
+            #include <openssl/evp.h>
+            #include <openssl/core_names.h>
+            int main() {
+                EVP_MD* md = EVP_MD_fetch(nullptr, \"SM3\", nullptr);
+                if (md) EVP_MD_free(md);
+                return 0;
+            }
+        " GUOMI_OPENSSL3_EVP_FETCH_WORKS)
+        unset(CMAKE_REQUIRED_LIBRARIES)
+        unset(CMAKE_REQUIRED_INCLUDES)
+        if(NOT GUOMI_OPENSSL3_EVP_FETCH_WORKS)
+            message(FATAL_ERROR
+                "[guomi-gpu] OpenSSL ${OPENSSL_VERSION} was found (${OPENSSL_INCLUDE_DIR}), but the active "
+                "C++ compiler (${CMAKE_CXX_COMPILER}) failed to compile/link EVP_MD_fetch(). "
+                "This typically happens when a Conda/virtual environment injects OpenSSL 1.1.x headers or "
+                "compiler wrappers ahead of the system toolchain. Rebuild in a fresh build directory with "
+                "a clean system PATH (e.g., env -i PATH=/usr/bin:/bin:/usr/local/cuda/bin HOME=$HOME cmake ...).")
+        endif()
+    endif()
+
     # Optional paired OpenSSL 3 CPU-vs-GPU SM3 crossover & batch-latency sweep benchmark
     if(GUOMI_BUILD_CROSSOVER_BENCH)
-        find_package(OpenSSL 3.0 REQUIRED)
         find_package(OpenMP REQUIRED)
         add_executable(bench_crossover benchmarks/bench_crossover.cpp)
         target_link_libraries(bench_crossover PRIVATE guomi_gpu OpenSSL::Crypto OpenMP::OpenMP_CXX)
         message(STATUS "[guomi-gpu] Enabling bench_crossover (OpenSSL ${OPENSSL_VERSION} + OpenMP)")
+    endif()
+
+    # Optional independent OpenSSL 3.x cross-library differential test suite
+    if(GUOMI_BUILD_OPENSSL_DIFF)
+        add_executable(test_openssl_diff tests/test_openssl_diff.cpp)
+        target_link_libraries(test_openssl_diff PRIVATE guomi_gpu OpenSSL::Crypto)
+        add_test(NAME openssl_diff COMMAND test_openssl_diff)
+        message(STATUS "[guomi-gpu] Enabling test_openssl_diff (OpenSSL ${OPENSSL_VERSION})")
     endif()
 endif()

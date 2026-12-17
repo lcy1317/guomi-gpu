@@ -13,9 +13,14 @@ static constexpr const char* DEFAULT_ID = "1234567812345678";
 bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out, size_t n);
 
 // GB/T 32918.2 Step A1: ZA = SM3(ENTLA_2B_BE || ID || a || b || xG || yG || xA || yA)
+// Status-returning checked variant leaves za32_out untouched on invalid arguments.
+bool compute_za_cpu_checked(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]);
 void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]);
 
 // GB/T 32918.2 Step A2: e = SM3(ZA || M)
+// Status-returning checked variant leaves digest32_out untouched on invalid arguments or overflow.
+bool compute_msg_digest_cpu_checked(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
+                                    const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]);
 void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
                             const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]);
 

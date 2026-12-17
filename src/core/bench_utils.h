@@ -20,7 +20,7 @@
 
 namespace guomi {
 
-static constexpr const char* GUOMI_VERSION_STR = "v12.2";
+static constexpr const char* GUOMI_VERSION_STR = "v12.3";
 
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \
@@ -195,6 +195,8 @@ inline GpuHwInfo query_gpu_hw_info(int dev = -1) {
         info.vram_bytes = prop.totalGlobalMem;
         info.l2_bytes   = (size_t)prop.l2CacheSize;
         snprintf(info.name, sizeof(info.name), "%s", prop.name);
+    } else {
+        (void)cudaGetLastError();
     }
     return info;
 }
@@ -255,6 +257,19 @@ inline std::string& bench_jsonl_path_storage() {
     return path;
 }
 
+inline bool& bench_jsonl_error_storage() {
+    static bool failed = false;
+    return failed;
+}
+
+inline bool bench_jsonl_had_error() {
+    return bench_jsonl_error_storage();
+}
+
+inline void reset_bench_jsonl_error() {
+    bench_jsonl_error_storage() = false;
+}
+
 inline bool set_bench_jsonl_path(const std::string& path, bool truncate = true) {
     if (path.empty()) {
         bench_jsonl_path_storage().clear();
@@ -262,8 +277,18 @@ inline bool set_bench_jsonl_path(const std::string& path, bool truncate = true) 
     }
     const char* mode = truncate ? "w" : "a";
     FILE* fp = std::fopen(path.c_str(), mode);
-    if (!fp) return false;
-    std::fclose(fp);
+    if (!fp) {
+        int err = errno;
+        std::fprintf(stderr, "ERROR: Cannot open JSONL output path '%s': %s\n", path.c_str(), std::strerror(err));
+        bench_jsonl_error_storage() = true;
+        return false;
+    }
+    if (std::fclose(fp) != 0) {
+        int err = errno;
+        std::fprintf(stderr, "ERROR: Failed closing JSONL output path '%s': %s\n", path.c_str(), std::strerror(err));
+        bench_jsonl_error_storage() = true;
+        return false;
+    }
     bench_jsonl_path_storage() = path;
     return true;
 }
@@ -272,6 +297,14 @@ inline std::string get_bench_jsonl_path() {
     if (!bench_jsonl_path_storage().empty()) return bench_jsonl_path_storage();
     const char* env = std::getenv("GUOMI_BENCH_JSONL");
     return (env && env[0]) ? std::string(env) : std::string();
+}
+
+// Validate GUOMI_BENCH_JSONL when --json was not supplied, failing fast on unwritable paths.
+inline bool validate_bench_jsonl_env(bool truncate = false) {
+    if (!bench_jsonl_path_storage().empty()) return true;
+    const char* env = std::getenv("GUOMI_BENCH_JSONL");
+    if (!env || !env[0]) return true;
+    return set_bench_jsonl_path(std::string(env), truncate);
 }
 
 inline std::string json_escape_str(const std::string& s) {
@@ -296,60 +329,91 @@ inline std::string json_escape_str(const std::string& s) {
 
 struct BenchLogRecord {
     std::string tier;          // "T1", "T2", "T3", "T3_N1", "cold"
-    std::string family;        // "SM2", "SM3", "SM4", "SM9 Core", "SM9 Schemes"
+    std::string family;        // "SM2", "SM3", "SM4", "SM9 Core", "SM9 Schemes", "SM9"
     std::string operation;
-    std::string kernel_path;   // e.g., "w=26", "w26+J12", "GT26J", "BS32", "0-BC-32KB", "api-0MB-persistent"
+    std::string kernel_path;   // e.g., "w=26", "w26+J12", "GT26J", "BS32", "0-BC-32KB", "host-public-api"
+    std::string verify_method = "none"; // exact check method: e.g. "cpu_ref_full", "cpu_ref_sampled", "cpu_ref_sampled+gpu_roundtrip", "gpu_verify_full+tamper"
     size_t batch_size = 0;
     size_t n_unique = 0;
-    size_t n_checked = 0;
+    size_t n_checked = 0;            // items checked by primary verify_method (never inflated above actual checked count)
+    size_t n_roundtrip_checked = 0;  // items checked by same-library roundtrip (distinct from independent CPU reference)
     size_t payload_bytes = 0;
     double table_mb = 0.0;
     double precomp_ms = 0.0;
     bool includes_h2d_d2h = false;
     bool includes_csprng = false;
-    bool verified = true;
+    bool tamper_checked = false;
+    bool verified = false;     // defaults to false; caller sets true ONLY after post-timing checks pass
+    int pid = 0;
     double first_ms = -1.0;    // >= 0 when recorded (T3/cold)
     BenchResult res;
 };
 
-inline void append_bench_jsonl(const BenchLogRecord& rec) {
+inline bool append_bench_jsonl(const BenchLogRecord& rec) {
     std::string path = get_bench_jsonl_path();
-    if (path.empty()) return;
+    if (path.empty()) return true;
     FILE* fp = std::fopen(path.c_str(), "a");
-    if (!fp) return;
+    if (!fp) {
+        int err = errno;
+        std::fprintf(stderr, "ERROR: Failed to open JSONL output '%s': %s\n", path.c_str(), std::strerror(err));
+        bench_jsonl_error_storage() = true;
+        return false;
+    }
     GpuHwInfo hw = query_gpu_hw_info();
-    fprintf(fp,
-            "{\"version\":\"%s\",\"gpu\":\"%s\",\"cc\":\"%d.%d\",\"sm_count\":%d,\"vram_mib\":%.1f,"
+    int proc_pid = rec.pid;
+#if defined(__linux__)
+    if (proc_pid == 0) proc_pid = static_cast<int>(::getpid());
+#endif
+    bool write_ok = true;
+    if (std::fprintf(fp,
+            "{\"version\":\"%s\",\"pid\":%d,\"gpu\":\"%s\",\"cc\":\"%d.%d\",\"sm_count\":%d,\"vram_mib\":%.1f,"
             "\"tier\":\"%s\",\"family\":\"%s\",\"operation\":\"%s\",\"kernel_path\":\"%s\","
-            "\"batch_size\":%zu,\"n_unique\":%zu,\"n_checked\":%zu,\"payload_bytes\":%zu,"
+            "\"batch_size\":%zu,\"n_unique\":%zu,\"n_checked\":%zu,\"n_roundtrip_checked\":%zu,\"payload_bytes\":%zu,"
             "\"table_mb\":%.2f,\"precomp_ms\":%.3f,\"includes_h2d_d2h\":%s,\"includes_csprng\":%s,"
-            "\"verified\":%s,\"runs\":%zu,\"mean_ms\":%.6f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
+            "\"verify_method\":\"%s\",\"tamper_checked\":%s,\"verified\":%s,"
+            "\"runs\":%zu,\"mean_ms\":%.6f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
             "\"min_ms\":%.6f,\"max_ms\":%.6f,\"cv_pct\":%.4f,\"throughput_ops\":%.3f,\"throughput_gbps\":%.4f",
-            GUOMI_VERSION_STR,
+            GUOMI_VERSION_STR, proc_pid,
             json_escape_str(hw.name).c_str(), hw.cc_major, hw.cc_minor, hw.num_sms,
             (double)hw.vram_bytes / 1048576.0,
             json_escape_str(rec.tier).c_str(),
             json_escape_str(rec.family).c_str(),
             json_escape_str(rec.operation).c_str(),
             json_escape_str(rec.kernel_path).c_str(),
-            rec.batch_size, rec.n_unique, rec.n_checked, rec.payload_bytes,
+            rec.batch_size, rec.n_unique, rec.n_checked, rec.n_roundtrip_checked, rec.payload_bytes,
             rec.table_mb, rec.precomp_ms,
             rec.includes_h2d_d2h ? "true" : "false",
             rec.includes_csprng ? "true" : "false",
+            json_escape_str(rec.verify_method).c_str(),
+            rec.tamper_checked ? "true" : "false",
             rec.verified ? "true" : "false",
             rec.res.raw_ms.size(),
             rec.res.mean_ms, rec.res.median_ms, rec.res.p95_ms,
             rec.res.min_ms, rec.res.max_ms, rec.res.cv_pct,
-            rec.res.throughput_ops, rec.res.throughput_gbps);
-    if (rec.first_ms >= 0.0) {
-        fprintf(fp, ",\"first_ms\":%.6f", rec.first_ms);
+            rec.res.throughput_ops, rec.res.throughput_gbps) < 0) {
+        write_ok = false;
     }
-    fprintf(fp, ",\"raw_ms\":[");
-    for (size_t i = 0; i < rec.res.raw_ms.size(); ++i) {
-        fprintf(fp, "%s%.6f", (i ? "," : ""), rec.res.raw_ms[i]);
+    if (write_ok && rec.first_ms >= 0.0) {
+        if (std::fprintf(fp, ",\"first_ms\":%.6f", rec.first_ms) < 0) write_ok = false;
     }
-    fprintf(fp, "]}\n");
-    std::fclose(fp);
+    if (write_ok && std::fprintf(fp, ",\"raw_ms\":[") < 0) write_ok = false;
+    for (size_t i = 0; write_ok && i < rec.res.raw_ms.size(); ++i) {
+        if (std::fprintf(fp, "%s%.6f", (i ? "," : ""), rec.res.raw_ms[i]) < 0) write_ok = false;
+    }
+    if (write_ok && std::fprintf(fp, "]}\n") < 0) write_ok = false;
+    if (std::fflush(fp) != 0) write_ok = false;
+    if (std::ferror(fp) != 0) write_ok = false;
+    int err = errno;
+    if (std::fclose(fp) != 0) {
+        if (write_ok) err = errno;
+        write_ok = false;
+    }
+    if (!write_ok) {
+        std::fprintf(stderr, "ERROR: Failed writing JSONL record to '%s': %s\n", path.c_str(), std::strerror(err));
+        bench_jsonl_error_storage() = true;
+        return false;
+    }
+    return true;
 }
 
 template<typename Fn>

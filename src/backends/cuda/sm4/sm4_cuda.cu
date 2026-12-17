@@ -1150,8 +1150,10 @@ void run_sm4_benchmark(int runs) {
     k_fill_random_u4<<<n_blk / 256, 256>>>(d_in, n_blk);
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
-    auto verify_bench_out = [&](const char* label, bool is_ctr) {
+    auto verify_bench_out = [&](const char* label, bool is_ctr, size_t& ok_cnt_out) -> bool {
         const int chk[] = {0, 1, 31, 63, n_blk / 2, n_blk - 1};
+        bool all_match = true;
+        ok_cnt_out = 0;
         for (int b : chk) {
             uint8_t pt_b[16], got_b[16], exp_b[16];
             GUOMI_CUDA_CHECK(cudaMemcpy(pt_b,  reinterpret_cast<uint8_t*>(d_in)  + (size_t)b * 16, 16, cudaMemcpyDeviceToHost));
@@ -1169,9 +1171,12 @@ void run_sm4_benchmark(int runs) {
             }
             if (memcmp(got_b, exp_b, 16) != 0) {
                 fprintf(stderr, "FATAL: %s post-bench CPU verification FAILED at blk=%d!\n", label, b);
-                exit(1);
+                all_match = false;
+            } else {
+                ++ok_cnt_out;
             }
         }
+        return all_match;
     };
 
     int grid_0bc = sms * 3 * 16; // 16 exact full waves at 3 blocks/SM -> >99.4% SM active!
@@ -1179,60 +1184,58 @@ void run_sm4_benchmark(int runs) {
     int grid_bs  = n_blk / (64 * 32); // exact full waves at 4 blocks/SM!
     char lbl[64];
 
-    auto report_sm4 = [&](const BenchResult& r, const char* op_name, const char* kpath) {
+    auto verify_and_report_sm4 = [&](const BenchResult& r, const char* op_name, const char* kpath, bool is_ctr) {
+        size_t ok_cnt = 0;
+        bool ok = verify_bench_out(r.name.c_str(), is_ctr, ok_cnt);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | CV=%.3f%%\n",
                r.name.c_str(), r.mean_ms, r.median_ms, r.p95_ms,
                r.throughput_gbps, r.throughput_gbps / 8.0, r.cv_pct);
         BenchLogRecord rec{};
         rec.tier = "T1"; rec.family = "SM4"; rec.operation = op_name; rec.kernel_path = kpath;
-        rec.batch_size = (size_t)n_blk; rec.n_unique = (size_t)n_blk; rec.n_checked = 6;
-        rec.payload_bytes = bytes; rec.verified = true; rec.res = r;
-        append_bench_jsonl(rec);
+        rec.verify_method = "cpu_ref_sampled";
+        rec.batch_size = (size_t)n_blk; rec.n_unique = (size_t)n_blk; rec.n_checked = ok_cnt;
+        rec.payload_bytes = bytes; rec.verified = ok; rec.res = r;
+        (void)append_bench_jsonl(rec);
+        if (!ok) exit(1);
     };
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR 0-BC 32KB (%zu MiB)", mib);
     auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 30, runs);
-    verify_bench_out(lbl, true);
-    report_sm4(r_ctr_0bc, "SM4-CTR (0-BC 32KB)", "0-BC-32KB");
+    verify_and_report_sm4(r_ctr_0bc, "SM4-CTR (0-BC 32KB)", "0-BC-32KB", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB 0-BC 32KB rand (%zu MiB)", mib);
     int grid_0bc_ecb = sms * 3 * 4; // 4 full waves x 512 threads (48 warps/SM = 100% occ, 256-bit LDG/STG!)
     auto r_ecb_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ecb_0bc<<<grid_0bc_ecb, 512>>>(d_in, d_out, n_blk);
     }, 30, runs);
-    verify_bench_out(lbl, false);
-    report_sm4(r_ecb_0bc, "SM4-ECB (0-BC 32KB)", "0-BC-32KB");
+    verify_and_report_sm4(r_ecb_0bc, "SM4-ECB (0-BC 32KB)", "0-BC-32KB", false);
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR Bitsliced-32 (%zu MiB)", mib);
     auto r_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_bitsliced<<<grid_bs, 64>>>(d_in, d_out,
                                              0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, n_blk);
     }, 30, runs);
-    verify_bench_out(lbl, true);
-    report_sm4(r_bs, "SM4-CTR (Bitsliced-32)", "BS32");
+    verify_and_report_sm4(r_bs, "SM4-CTR (Bitsliced-32)", "BS32", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB Bitsliced-32 rand (%zuMiB)", mib);
     auto r_ecb_bs = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ecb_bitsliced<<<grid_bs, 64>>>(d_in, d_out, n_blk);
     }, 10, runs);
-    verify_bench_out(lbl, false);
-    report_sm4(r_ecb_bs, "SM4-ECB (Bitsliced-32)", "BS32");
+    verify_and_report_sm4(r_ecb_bs, "SM4-ECB (Bitsliced-32)", "BS32", false);
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR T4-ILP2 (%zu MiB)", mib);
     auto r_ctr = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 10, runs);
-    verify_bench_out(lbl, true);
-    report_sm4(r_ctr, "SM4-CTR (T4-ILP2)", "T4-ILP2");
+    verify_and_report_sm4(r_ctr, "SM4-CTR (T4-ILP2)", "T4-ILP2", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB T4-ILP2 rand (%zu MiB)", mib);
     auto r_ecb = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ecb_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, n_blk);
     }, 10, runs);
-    verify_bench_out(lbl, false);
-    report_sm4(r_ecb, "SM4-ECB (T4-ILP2)", "T4-ILP2");
+    verify_and_report_sm4(r_ecb, "SM4-ECB (T4-ILP2)", "T4-ILP2", false);
 
     printf("[SM4 Batch Check] All 6 CTR/ECB Tier-1 kernels post-bench GPU outputs == CPU (6/6 each): PASS\n");
     cudaFree(d_in); cudaFree(d_out);

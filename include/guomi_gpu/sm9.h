@@ -94,6 +94,8 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
 
 // Verify GM/T 0044-2016 standard test vectors on GPU (Pairing, G1/G2/GT, IBS, IBE, KA)
 bool verify_sm9_standard_vectors(bool verbose = true);
+// Query exact (pass, skip, fail) counts recorded by the most recent verify_sm9_standard_vectors call.
+void last_verify_counts(int& n_pass, int& n_skip, int& n_fail);
 
 // Run full GAPS-comparable SM9 benchmark suite on CUDA (Table 4 curve ops + Table 2 IBS/IBE/KA)
 void run_sm9_full_benchmark(int runs = 10);

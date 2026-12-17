@@ -1,4 +1,4 @@
-// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.2)
+// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.3)
 // Build with: cmake -B build -DGUOMI_BUILD_CROSSOVER_BENCH=ON && cmake --build build --target bench_crossover
 //
 // Modes:
@@ -8,16 +8,18 @@
 //         - OpenSSL EVP_sm3 (T threads via OpenMP, T >= 2, reused per-thread EVP_MD_CTX)
 //         - OpenSMX sm3::hash_messages_batch_cuda (full host-to-host public API)
 //       Every single trial verifies all N output digests against sm3_cpu.
-//   --mode batch_sweep [--reps 31] [--csv out.csv] [--append] [--no-header]
-//       Host-to-host batch latency sweep (median, p95, amortized us/item) for:
+//   --mode batch_sweep [--reps 31] [--csv out.csv] [--raw-csv raw.csv] [--append] [--no-header]
+//       Host-to-host batch latency sweep (median, p95, amortized us/item) with per-call
+//       post-timing verification for:
 //         - SM2 64B message signing & verification (N = 1, 8, 32, 64, 256, 1024, 4096)
-//         - SM9-IBS 64B signing & verification (N = 1, 8, 32, 64, 256, 1024)
+//         - SM9-IBS 64B signing & verification (N = 1, 8, 15, 16, 17, 31, 32, 33, 64, 256, 1024)
 
 #include "guomi_gpu/guomi_all.h"
 #include <openssl/evp.h>
 #include <omp.h>
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -28,6 +30,13 @@
 #include <vector>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FATAL: %s failed at line %d\n", #x, __LINE__); std::exit(1); } } while (0)
+#define CHECK_IO(expr, label) do { \
+    if (!(expr)) { \
+        int _err = errno; \
+        std::fprintf(stderr, "ERROR: CSV I/O failure (%s): %s\n", (label), std::strerror(_err)); \
+        std::exit(1); \
+    } \
+} while (0)
 
 using Bytes = std::vector<unsigned char>;
 using Clock = std::chrono::steady_clock;
@@ -46,6 +55,10 @@ static double median_val(std::vector<double> v) {
     std::sort(v.begin(), v.end());
     size_t n = v.size();
     return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+static void flush_checked(FILE* fp, const char* label) {
+    CHECK_IO(std::fflush(fp) == 0 && std::ferror(fp) == 0, label);
 }
 
 static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header, FILE* csv_fp) {
@@ -70,7 +83,10 @@ static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header,
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
     CHECK(dev.available);
 
-    if (write_header) std::fprintf(csv_fp, "gpu,threads,process,batch,rep,position,method,us\n");
+    if (write_header) {
+        CHECK_IO(std::fprintf(csv_fp, "gpu,threads,process,batch,rep,position,method,us\n") >= 0, "paired header");
+        flush_checked(csv_fp, "paired header flush");
+    }
     std::array<int, 13> sizes = {1, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536};
     std::shuffle(sizes.begin(), sizes.end(), rng);
 
@@ -114,12 +130,13 @@ static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header,
                 double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
                 CHECK(out == ref);
                 if (rep >= 0) {
-                    std::fprintf(csv_fp, "\"%s\",%d,%d,%d,%d,%d,%s,%.3f\n",
-                                 dev.name.c_str(), threads, proc_id, n, rep, pos, method_names[m], us);
+                    CHECK_IO(std::fprintf(csv_fp, "\"%s\",%d,%d,%d,%d,%d,%s,%.3f\n",
+                                          dev.name.c_str(), threads, proc_id, n, rep, pos, method_names[m], us) >= 0,
+                             "paired row");
                 }
             }
         }
-        std::fflush(csv_fp);
+        flush_checked(csv_fp, "paired batch flush");
     }
 
     for (auto* c : ctx) EVP_MD_CTX_free(c);
@@ -127,21 +144,38 @@ static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header,
     return 0;
 }
 
-static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
+static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp, FILE* raw_fp) {
     auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
     CHECK(dev.available);
     std::mt19937_64 rng(2026121799ULL);
 
-    if (write_header) std::fprintf(csv_fp, "gpu,operation,batch_units,reps,median_us,p95_nearest_rank_us,mean_us,amortized_median_us\n");
+    if (write_header) {
+        CHECK_IO(std::fprintf(csv_fp, "gpu,operation,batch_units,reps,median_us,p95_nearest_rank_us,mean_us,amortized_median_us\n") >= 0,
+                 "sweep header");
+        flush_checked(csv_fp, "sweep header flush");
+        if (raw_fp) {
+            CHECK_IO(std::fprintf(raw_fp, "gpu,operation,batch_units,rep,us\n") >= 0, "raw sweep header");
+            flush_checked(raw_fp, "raw sweep header flush");
+        }
+    }
 
     auto emit = [&](const char* op, size_t n, const std::vector<double>& us_list) {
+        if (raw_fp) {
+            for (size_t r = 0; r < us_list.size(); ++r) {
+                CHECK_IO(std::fprintf(raw_fp, "\"%s\",%s,%zu,%zu,%.6f\n",
+                                      dev.name.c_str(), op, n, r, us_list[r]) >= 0,
+                         "raw sweep row");
+            }
+            flush_checked(raw_fp, "raw sweep flush");
+        }
         double med = median_val(us_list);
         double p95 = percentile_nearest_rank(us_list, 0.95);
         double sum = 0.0; for (double v : us_list) sum += v;
         double mean = sum / (double)us_list.size();
-        std::fprintf(csv_fp, "\"%s\",%s,%zu,%zu,%.3f,%.3f,%.3f,%.4f\n",
-                     dev.name.c_str(), op, n, us_list.size(), med, p95, mean, med / (double)n);
-        std::fflush(csv_fp);
+        CHECK_IO(std::fprintf(csv_fp, "\"%s\",%s,%zu,%zu,%.3f,%.3f,%.3f,%.4f\n",
+                              dev.name.c_str(), op, n, us_list.size(), med, p95, mean, med / (double)n) >= 0,
+                 "sweep row");
+        flush_checked(csv_fp, "sweep flush");
     };
 
     // 1. SM2 64B message Sign & Verify batch sweep (N = 1, 8, 32, 64, 256, 1024, 4096)
@@ -171,7 +205,6 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
 
         const std::vector<size_t> ns = {1, 8, 32, 64, 256, 1024, 4096};
         for (size_t n : ns) {
-            // Warmup
             for (int w = 0; w < 3; ++w) {
                 CHECK(guomi::sm2::sign_messages_batch_cuda(priv.data(), pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), n));
@@ -182,6 +215,11 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
                 CHECK(guomi::sm2::sign_messages_batch_cuda(priv.data(), pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), n));
                 sign_us[r] = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+                // Per-call verification strictly outside the timed window
+                std::fill(valid.begin(), valid.begin() + n, 0u);
+                CHECK(guomi::sm2::verify_messages_batch_cuda(pub.data(),
+                    ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), valid.data(), n));
+                for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             }
             emit("sm2_sign", n, sign_us);
 
@@ -190,17 +228,18 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), valid.data(), n));
             }
             for (int r = 0; r < reps; ++r) {
+                std::fill(valid.begin(), valid.begin() + n, 0u);
                 auto t0 = Clock::now();
                 CHECK(guomi::sm2::verify_messages_batch_cuda(pub.data(),
                     ids.data(), ioff.data(), ilen.data(), msgs.data(), moff.data(), mlen.data(), sig.data(), valid.data(), n));
                 ver_us[r] = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+                for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             }
-            for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             emit("sm2_verify", n, ver_us);
         }
     }
 
-    // 2. SM9-IBS 64B Sign & Verify batch sweep (N = 1, 8, 32, 64, 256, 1024)
+    // 2. SM9-IBS 64B Sign & Verify batch sweep (including GT n=16 and P2 n=32 threshold boundaries)
     {
         const size_t MAX_N = 1024;
         uint8_t ks[32] = {0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
@@ -216,7 +255,7 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
         }
         CHECK(guomi::sm9::sm9_ibs_keygen_batch_cuda(ks, ids.data(), ioff.data(), ilen.data(), dsa.data(), MAX_N));
 
-        const std::vector<size_t> ns = {1, 8, 32, 64, 256, 1024};
+        const std::vector<size_t> ns = {1, 8, 15, 16, 17, 31, 32, 33, 64, 256, 1024};
         for (size_t n : ns) {
             for (int w = 0; w < 2; ++w) {
                 CHECK(guomi::sm9::sm9_ibs_sign_batch_cuda(ppubs, dsa.data(), msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), n));
@@ -226,6 +265,11 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
                 auto t0 = Clock::now();
                 CHECK(guomi::sm9::sm9_ibs_sign_batch_cuda(ppubs, dsa.data(), msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), n));
                 sign_us[r] = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+                // Per-call verification strictly outside the timed window
+                std::fill(valid.begin(), valid.begin() + n, 0u);
+                CHECK(guomi::sm9::sm9_ibs_verify_batch_cuda(ppubs, ids.data(), ioff.data(), ilen.data(),
+                    msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), valid.data(), n));
+                for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             }
             emit("sm9_ibs_sign", n, sign_us);
 
@@ -234,12 +278,13 @@ static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp) {
                     msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), valid.data(), n));
             }
             for (int r = 0; r < reps; ++r) {
+                std::fill(valid.begin(), valid.begin() + n, 0u);
                 auto t0 = Clock::now();
                 CHECK(guomi::sm9::sm9_ibs_verify_batch_cuda(ppubs, ids.data(), ioff.data(), ilen.data(),
                     msgs.data(), moff.data(), mlen.data(), h32.data(), s65.data(), valid.data(), n));
                 ver_us[r] = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
+                for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             }
-            for (size_t i = 0; i < n; ++i) CHECK(valid[i] == 1u);
             emit("sm9_ibs_verify", n, ver_us);
         }
     }
@@ -256,7 +301,7 @@ static bool parse_pos_int(const std::string& s, int& out) {
 }
 
 static void print_usage(const char* prog) {
-    std::printf("Usage: %s --mode paired_sm3|batch_sweep [--threads 8] [--reps 11] [--proc 1] [--csv out.csv] [--append] [--no-header]\n", prog);
+    std::printf("Usage: %s --mode paired_sm3|batch_sweep [--threads 8] [--reps 11] [--proc 1] [--csv out.csv] [--raw-csv raw.csv] [--append] [--no-header]\n", prog);
 }
 
 int main(int argc, char** argv) {
@@ -267,6 +312,7 @@ int main(int argc, char** argv) {
     bool append = false;
     bool no_header = false;
     std::string csv_path;
+    std::string raw_csv_path;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -286,6 +332,8 @@ int main(int argc, char** argv) {
             if (!parse_pos_int(a.substr(7), proc_id)) { std::fprintf(stderr, "Invalid --proc\n"); return 1; }
         } else if (a == "--csv" && i + 1 < argc) csv_path = argv[++i];
         else if (a.rfind("--csv=", 0) == 0) csv_path = a.substr(6);
+        else if (a == "--raw-csv" && i + 1 < argc) raw_csv_path = argv[++i];
+        else if (a.rfind("--raw-csv=", 0) == 0) raw_csv_path = a.substr(10);
         else if (a == "--append") append = true;
         else if (a == "--no-header") no_header = true;
         else if (a == "-h" || a == "--help") {
@@ -306,13 +354,38 @@ int main(int argc, char** argv) {
     if (!csv_path.empty()) {
         fp = std::fopen(csv_path.c_str(), append ? "a" : "w");
         if (!fp) {
-            std::fprintf(stderr, "ERROR: Cannot open CSV output path: %s\n", csv_path.c_str());
+            std::fprintf(stderr, "ERROR: Cannot open CSV output path '%s': %s\n", csv_path.c_str(), std::strerror(errno));
+            return 1;
+        }
+    }
+    FILE* raw_fp = nullptr;
+    if (!raw_csv_path.empty()) {
+        raw_fp = std::fopen(raw_csv_path.c_str(), append ? "a" : "w");
+        if (!raw_fp) {
+            std::fprintf(stderr, "ERROR: Cannot open raw CSV output path '%s': %s\n", raw_csv_path.c_str(), std::strerror(errno));
+            if (fp != stdout) std::fclose(fp);
             return 1;
         }
     }
     bool write_header = !no_header;
-    int rc = (mode == "batch_sweep") ? run_batch_sweep(reps, write_header, fp)
+    int rc = (mode == "batch_sweep") ? run_batch_sweep(reps, write_header, fp, raw_fp)
                                      : run_paired_sm3(threads, reps, proc_id, write_header, fp);
-    if (fp != stdout) std::fclose(fp);
+    if (raw_fp) {
+        if (std::fflush(raw_fp) != 0 || std::ferror(raw_fp) != 0 || std::fclose(raw_fp) != 0) {
+            std::fprintf(stderr, "ERROR: Failed flushing/closing raw CSV output '%s': %s\n",
+                         raw_csv_path.c_str(), std::strerror(errno));
+            rc = 1;
+        }
+    }
+    if (fp != stdout) {
+        if (std::fflush(fp) != 0 || std::ferror(fp) != 0 || std::fclose(fp) != 0) {
+            std::fprintf(stderr, "ERROR: Failed flushing/closing CSV output '%s': %s\n",
+                         csv_path.c_str(), std::strerror(errno));
+            rc = 1;
+        }
+    } else if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0) {
+        std::fprintf(stderr, "ERROR: Failed flushing stdout CSV output: %s\n", std::strerror(errno));
+        rc = 1;
+    }
     return rc;
 }

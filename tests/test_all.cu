@@ -38,10 +38,22 @@ int main() {
             all_ok = false;
         }
     }
+    int sm9_pass = 0, sm9_skip = 0, sm9_fail = 0;
+    guomi::sm9::last_verify_counts(sm9_pass, sm9_skip, sm9_fail);
+    // Unconditional internal checks outside SM9: SM2 (7) + SM3 (5) + SM4 (8) = 20
+    const int total_pass = (all_ok ? 20 : 0) + sm9_pass;
     if (all_ok) {
-        printf("\nALL STANDARD COMPLIANCE CHECKS PASSED (35 unconditional + 2 VRAM-gated SM9 checks)!\n");
+        if (sm9_skip == 0) {
+            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, 0 SKIP, 0 FAIL (all 37 internal checks executed and passed)!\n",
+                   total_pass);
+        } else {
+            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, %d SKIP (VRAM-gated SM9 checks), 0 FAIL "
+                   "(all executed checks passed; %d VRAM-gated checks not run).\n",
+                   total_pass, sm9_skip, sm9_skip);
+        }
         return 0;
     }
-    fprintf(stderr, "\nSOME TESTS FAILED!\n");
+    fprintf(stderr, "\nCOMPLIANCE SUITE FAILED (SM9: %d PASS, %d SKIP, %d FAIL)!\n",
+            sm9_pass, sm9_skip, sm9_fail);
     return 1;
 }

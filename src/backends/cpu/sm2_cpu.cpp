@@ -6,9 +6,9 @@
 namespace guomi {
 namespace sm2 {
 
-void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]) {
-    if (!pubkey64 || !za32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id)) { std::memset(za32_out, 0, 32); return; }
+bool compute_za_cpu_checked(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]) {
+    if (!pubkey64 || !za32_out) return false;
+    if (id_len > 8191u || (id_len > 0 && !id)) return false;
     static const uint8_t SM2_A[32] = {
         0xFF,0xFF,0xFF,0xFE,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
         0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFC
@@ -37,21 +37,37 @@ void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len
     buf.insert(buf.end(), SM2_GY, SM2_GY + 32);
     buf.insert(buf.end(), pubkey64, pubkey64 + 64);
     guomi::sm3::sm3_cpu(buf.data(), buf.size(), za32_out);
+    return true;
+}
+
+void compute_za_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len, uint8_t za32_out[32]) {
+    if (!pubkey64 || !za32_out) return;
+    if (!compute_za_cpu_checked(pubkey64, id, id_len, za32_out)) {
+        std::memset(za32_out, 0, 32);
+    }
+}
+
+bool compute_msg_digest_cpu_checked(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
+                                    const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]) {
+    if (!pubkey64 || !digest32_out) return false;
+    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg) || msg_len > SIZE_MAX - 32u) {
+        return false;
+    }
+    uint8_t za[32];
+    if (!compute_za_cpu_checked(pubkey64, id, id_len, za)) return false;
+    std::vector<uint8_t> buf(32 + msg_len);
+    std::memcpy(buf.data(), za, 32);
+    if (msg_len > 0) std::memcpy(buf.data() + 32, msg, msg_len);
+    guomi::sm3::sm3_cpu(buf.data(), buf.size(), digest32_out);
+    return true;
 }
 
 void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_t id_len,
                             const uint8_t* msg, size_t msg_len, uint8_t digest32_out[32]) {
     if (!pubkey64 || !digest32_out) return;
-    if (id_len > 8191u || (id_len > 0 && !id) || (msg_len > 0 && !msg) || msg_len > SIZE_MAX - 32u) {
+    if (!compute_msg_digest_cpu_checked(pubkey64, id, id_len, msg, msg_len, digest32_out)) {
         std::memset(digest32_out, 0, 32);
-        return;
     }
-    uint8_t za[32];
-    compute_za_cpu(pubkey64, id, id_len, za);
-    std::vector<uint8_t> buf(32 + msg_len);
-    std::memcpy(buf.data(), za, 32);
-    if (msg_len > 0) std::memcpy(buf.data() + 32, msg, msg_len);
-    guomi::sm3::sm3_cpu(buf.data(), buf.size(), digest32_out);
 }
 
 bool sig_raw_to_der_cpu(const uint8_t sig64[64], uint8_t* der_out, size_t* der_len_io) {

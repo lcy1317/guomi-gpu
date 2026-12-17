@@ -615,15 +615,10 @@ void run_sm3_benchmark(int runs) {
            r1.name.c_str(), r1.mean_ms, r1.median_ms, r1.p95_ms, r1.throughput_gbps, r1.throughput_gbps / 8.0,
            r1.throughput_ops / 1e6, r1.cv_pct);
     {
-        BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "64B-batch";
-        rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs; rec.n_checked = 7;
-        rec.payload_bytes = bytes64; rec.verified = true; rec.res = r1;
-        append_bench_jsonl(rec);
-    }
-    {
         const int chk[] = {0, 1, 31, 32, 1023, n_msgs / 2, n_msgs - 1};
         uint8_t blk[64], got[32], first[32];
+        bool ok_64 = true;
+        size_t ok_cnt = 0;
         for (int idx_i = 0; idx_i < 7; ++idx_i) {
             int idx = chk[idx_i];
             GUOMI_CUDA_CHECK(cudaMemcpy(blk, reinterpret_cast<uint8_t*>(d_in) + (size_t)idx * 64, 64, cudaMemcpyDeviceToHost));
@@ -634,14 +629,23 @@ void run_sm3_benchmark(int runs) {
             uint8_t ref[32]; sm3_v_to_be32(ref, V);
             if (memcmp(ref, got, 32) != 0) {
                 fprintf(stderr, "FATAL: SM3 64B batch verification FAILED at idx=%d!\n", idx);
-                exit(1);
+                ok_64 = false;
+            } else {
+                ++ok_cnt;
             }
             if (idx_i == 0) memcpy(first, got, 32);
             else if (idx_i == 1 && memcmp(first, got, 32) == 0) {
                 fprintf(stderr, "FATAL: SM3 64B batch outputs not distinct!\n");
-                exit(1);
+                ok_64 = false;
             }
         }
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "64B-batch";
+        rec.verify_method = "cpu_ref_sampled";
+        rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs; rec.n_checked = ok_cnt;
+        rec.payload_bytes = bytes64; rec.verified = ok_64; rec.res = r1;
+        (void)append_bench_jsonl(rec);
+        if (!ok_64) exit(1);
     }
 
     // Test 2: High-throughput coalesced multi-block SM3 (raw compression SoA-uint4, >= 360 MiB & >= 4x L2!)
@@ -664,17 +668,10 @@ void run_sm3_benchmark(int runs) {
            r2.name.c_str(), r2.mean_ms, r2.median_ms, r2.p95_ms, r2.throughput_gbps, r2.throughput_gbps / 8.0,
            r2.throughput_ops / 1e6, r2.cv_pct);
     {
-        char kpath[48];
-        snprintf(kpath, sizeof(kpath), "SoA-1KiB-%zuMiB", bytes_mb >> 20);
-        BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = kpath;
-        rec.batch_size = (size_t)n_streams * b_per_msg; rec.n_unique = (size_t)n_streams; rec.n_checked = 5;
-        rec.payload_bytes = bytes_mb; rec.verified = true; rec.res = r2;
-        append_bench_jsonl(rec);
-    }
-    {
         const int chk[] = {0, 1, 255, n_streams / 2, n_streams - 1};
         uint8_t first[32];
+        bool ok_mb = true;
+        size_t ok_cnt = 0;
         for (int ci = 0; ci < 5; ++ci) {
             int s = chk[ci];
             uint32_t V[8] = {0x7380166fu,0x4914b2b9u,0x172442d7u,0xda8a0600u,
@@ -694,14 +691,25 @@ void run_sm3_benchmark(int runs) {
             memcpy(got, &o0, 16); memcpy(got + 16, &o1, 16);
             if (memcmp(ref, got, 32) != 0) {
                 fprintf(stderr, "FATAL: SM3 Multi-Block verification FAILED at stream=%d!\n", s);
-                exit(1);
+                ok_mb = false;
+            } else {
+                ++ok_cnt;
             }
             if (ci == 0) memcpy(first, got, 32);
             else if (ci == 1 && memcmp(first, got, 32) == 0) {
                 fprintf(stderr, "FATAL: SM3 Multi-Block outputs not distinct!\n");
-                exit(1);
+                ok_mb = false;
             }
         }
+        char kpath[48];
+        snprintf(kpath, sizeof(kpath), "SoA-1KiB-%zuMiB", bytes_mb >> 20);
+        BenchLogRecord rec{};
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = kpath;
+        rec.verify_method = "cpu_ref_sampled";
+        rec.batch_size = (size_t)n_streams * b_per_msg; rec.n_unique = (size_t)n_streams; rec.n_checked = ok_cnt;
+        rec.payload_bytes = bytes_mb; rec.verified = ok_mb; rec.res = r2;
+        (void)append_bench_jsonl(rec);
+        if (!ok_mb) exit(1);
     }
 
     // Test 3: Full-Message Padded SM3 (GB/T 32905: includes 0x80 + 64-bit bit-length padding, 1024B x 256K)
@@ -725,16 +733,11 @@ void run_sm3_benchmark(int runs) {
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.median_ms, r3.p95_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
                r3.throughput_ops / 1e6, r3.cv_pct);
-        {
-            BenchLogRecord rec{};
-            rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "padded-1024B-256K";
-            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = 5;
-            rec.payload_bytes = n_fm * len_fm; rec.verified = true; rec.res = r3;
-            append_bench_jsonl(rec);
-        }
         const size_t chk[] = {0, 1, 137, n_fm / 2, n_fm - 1};
         std::vector<uint8_t> msg_buf(len_fm);
         uint8_t got[32], ref[32], first[32];
+        bool ok_fm = true;
+        size_t ok_cnt = 0;
         for (int ci = 0; ci < 5; ++ci) {
             size_t idx = chk[ci];
             GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
@@ -742,14 +745,25 @@ void run_sm3_benchmark(int runs) {
             sm3_cpu(msg_buf.data(), len_fm, ref);
             if (memcmp(ref, got, 32) != 0) {
                 fprintf(stderr, "FATAL: SM3 Full-Msg Padded verification FAILED at idx=%zu!\n", idx);
-                exit(1);
+                ok_fm = false;
+            } else {
+                ++ok_cnt;
             }
             if (ci == 0) memcpy(first, got, 32);
             else if (ci == 1 && memcmp(first, got, 32) == 0) {
                 fprintf(stderr, "FATAL: SM3 Full-Msg Padded outputs not distinct!\n");
-                exit(1);
+                ok_fm = false;
             }
         }
+        {
+            BenchLogRecord rec{};
+            rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "padded-1024B-256K";
+            rec.verify_method = "cpu_ref_sampled";
+            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt;
+            rec.payload_bytes = n_fm * len_fm; rec.verified = ok_fm; rec.res = r3;
+            (void)append_bench_jsonl(rec);
+        }
+        if (!ok_fm) exit(1);
         printf("[SM3 Batch Check] 64B (7/7) + Multi-Block (5/5) + Full-Msg (5/5) random GPU outputs == CPU: PASS\n");
         cudaFree(d_fm_in); cudaFree(d_fm_out); cudaFree(d_fm_off); cudaFree(d_fm_len);
     }
