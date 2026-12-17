@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <cstddef>
 #include "guomi_gpu/backend.h"
+#include "guomi_gpu/status.h"
+#include "guomi_gpu/workspace.h"
 
 namespace guomi {
 namespace sm4 {
@@ -39,6 +41,12 @@ struct Sm4CtrState {
 void sm4_ctr_init(Sm4CtrState& st, const uint8_t key[16], const uint8_t iv[16],
                   CtrMode mode = CtrMode::CTR128);
 
+// Always-available CPU reference streaming CTR and ECB helpers (same atomic failure contract as GPU paths).
+Status sm4_ctr_crypt_cpu(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
+                         size_t len_bytes, bool allow_ctr32_wrap = false);
+Status sm4_ecb_crypt_cpu(const uint8_t key[16], const uint8_t* in, uint8_t* out,
+                         size_t len_bytes, bool decrypt = false);
+
 // Encrypt/decrypt arbitrary byte length (0, 1, 15, 16, 17, ..., multi-MB) using CUDA.
 // Supports segmented multi-call streaming via Sm4CtrState.
 bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
@@ -48,6 +56,14 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
 // Returns false if len_bytes % 16 != 0.
 bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
                         size_t len_bytes, bool decrypt = false);
+
+// Reusable-workspace stream-scoped SM4-CTR and SM4-ECB (sync & async).
+Status ctr_crypt(GpuWorkspace& ws, Sm4CtrState& st, const uint8_t* in, uint8_t* out,
+                 size_t len_bytes, bool allow_ctr32_wrap = false);
+Status ecb_crypt_async(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* in, uint8_t* out,
+                       size_t len_bytes, bool decrypt = false);
+Status ecb_crypt(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* in, uint8_t* out,
+                 size_t len_bytes, bool decrypt = false);
 
 // Verify GM/T 0002-2016 SM4 standard test vectors & CTR128/CTR32 boundary/streaming on CUDA
 bool verify_sm4_cuda(bool verbose = true);

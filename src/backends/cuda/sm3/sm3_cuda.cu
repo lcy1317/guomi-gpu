@@ -422,40 +422,8 @@ static void sm3_v_to_be32(uint8_t out[32], const uint32_t V[8]) {
     }
 }
 
-bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
-                              const size_t* lengths, uint8_t* digests32_out, size_t n_msgs) {
-    if (n_msgs == 0) return true;
-    if (!offsets || !lengths || !digests32_out) return false;
-    if (n_msgs > SIZE_MAX / 32 || n_msgs > SIZE_MAX / sizeof(size_t)) return false;
-    size_t max_end = 0;
-    for (size_t i = 0; i < n_msgs; ++i) {
-        if (lengths[i] >= (1ULL << 61)) return false; // GB/T 32905 max bit-length < 2^64
-        if (lengths[i] > 0) {
-            if (!msgs) return false;
-            if (offsets[i] > SIZE_MAX - lengths[i]) return false;
-            size_t end = offsets[i] + lengths[i];
-            if (end > max_end) max_end = end;
-        }
-    }
-    CudaBuffer<uint8_t> d_msgs, d_out;
-    CudaBuffer<size_t> d_off, d_len;
-    if (max_end > 0) {
-        GUOMI_CUDA_TRY(d_msgs.alloc(max_end));
-        GUOMI_CUDA_TRY(cudaMemcpy(d_msgs.get(), msgs, max_end, cudaMemcpyHostToDevice));
-    }
-    GUOMI_CUDA_TRY(d_off.alloc(n_msgs));
-    GUOMI_CUDA_TRY(d_len.alloc(n_msgs));
-    GUOMI_CUDA_TRY(d_out.alloc(n_msgs * 32));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_off.get(), offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_len.get(), lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
-    int sms = query_gpu_hw_info().num_sms;
-    size_t grid = std::min<size_t>((n_msgs + 255) / 256, (size_t)sms * 32);
-    k_sm3_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
-    GUOMI_CUDA_TRY(cudaGetLastError());
-    GUOMI_CUDA_TRY(cudaDeviceSynchronize());
-    GUOMI_CUDA_TRY(cudaMemcpy(digests32_out, d_out.get(), n_msgs * 32, cudaMemcpyDeviceToHost));
-    return true;
-}
+// Production host API (hash_messages_batch_cuda, hash_messages_batch, hash_messages_batch_async)
+// lives in sm3_api_cuda.cu (component OpenSMX::sm3) so consumer apps never link benchmark code.
 
 bool verify_sm3_cuda(bool verbose) {
     // GM/T 0004-2012 Vector 1: "abc"

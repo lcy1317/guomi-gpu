@@ -685,253 +685,8 @@ static void upload_sm4_tables(const uint32_t rk[32]) {
     GUOMI_CUDA_CHECK(cudaMemcpyToSymbol(DC_SM4_T3, T3, 256 * sizeof(uint32_t)));
 }
 
-// Thread-safe, zero-cudaMemcpyToSymbol, vectorized uint4 ILP-2 public SM4-CTR kernel!
-// Round keys are passed by value (Sm4Rk) in per-launch constant parameter space; T0 uses compile-time DC_SM4_T0_CONST.
-template<bool FULL128>
-__global__ __launch_bounds__(256, 3)
-void k_sm4_ctr_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg,
-                          uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
-    __shared__ uint32_t sT[256][32];
-    int tid = threadIdx.x;
-    #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_T0_CONST[i >> 5];
-    __syncthreads();
-    int lane = tid & 31;
-    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
-    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
-
-    const uint64_t lo_init = ((uint64_t)c2 << 32) | (uint64_t)c3;
-    const uint64_t hi_init = ((uint64_t)c0 << 32) | (uint64_t)c1;
-
-    for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
-        uint64_t base2 = base + stride;
-        uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = c3;
-        uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3;
-        if constexpr (FULL128) {
-            uint64_t loA = lo_init + base;
-            uint64_t hiA = hi_init + (loA < lo_init ? 1ULL : 0ULL);
-            a0 = (uint32_t)(hiA >> 32); a1 = (uint32_t)hiA;
-            a2 = (uint32_t)(loA >> 32); a3 = (uint32_t)loA;
-            uint64_t loB = lo_init + base2;
-            uint64_t hiB = hi_init + (loB < lo_init ? 1ULL : 0ULL);
-            b0 = (uint32_t)(hiB >> 32); b1 = (uint32_t)hiB;
-            b2 = (uint32_t)(loB >> 32); b3 = (uint32_t)loB;
-        } else {
-            a3 = c3 + (uint32_t)base;
-            b3 = c3 + (uint32_t)base2;
-        }
-        #pragma unroll
-        for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
-            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
-            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
-            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
-            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
-        }
-        uint4 p0 = __ldcs(in + base);
-        __stcs(out + base, make_uint4(bswap32(a3) ^ p0.x, bswap32(a2) ^ p0.y, bswap32(a1) ^ p0.z, bswap32(a0) ^ p0.w));
-        if (base2 < n_blocks) {
-            uint4 p1 = __ldcs(in + base2);
-            __stcs(out + base2, make_uint4(bswap32(b3) ^ p1.x, bswap32(b2) ^ p1.y, bswap32(b1) ^ p1.z, bswap32(b0) ^ p1.w));
-        }
-    }
-    #undef T0BC
-}
-
-// Thread-safe, zero-cudaMemcpyToSymbol, vectorized uint4 ILP-2 public SM4-ECB kernel!
-__global__ __launch_bounds__(256, 3)
-void k_sm4_ecb_std_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4Rk rk_arg, uint64_t n_blocks) {
-    __shared__ uint32_t sT[256][32];
-    int tid = threadIdx.x;
-    #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_T0_CONST[i >> 5];
-    __syncthreads();
-    int lane = tid & 31;
-    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
-    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
-
-    for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
-        uint64_t base2 = base + stride;
-        uint4 p0 = __ldcs(in + base);
-        uint4 p1 = (base2 < n_blocks) ? __ldcs(in + base2) : make_uint4(0u, 0u, 0u, 0u);
-        uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
-        uint32_t b0 = bswap32(p1.x), b1 = bswap32(p1.y), b2 = bswap32(p1.z), b3 = bswap32(p1.w);
-        #pragma unroll
-        for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = rk_arg.rk[r], rk1 = rk_arg.rk[r+1], rk2 = rk_arg.rk[r+2], rk3 = rk_arg.rk[r+3];
-            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
-            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
-            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
-            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
-        }
-        __stcs(out + base, make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
-        if (base2 < n_blocks) {
-            __stcs(out + base2, make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0)));
-        }
-    }
-    #undef T0BC
-}
-
-static inline void ctr_read_u128_host(const uint8_t ctr[16], uint64_t& hi, uint64_t& lo) {
-    hi = ((uint64_t)ctr[0]<<56)|((uint64_t)ctr[1]<<48)|((uint64_t)ctr[2]<<40)|((uint64_t)ctr[3]<<32)|
-         ((uint64_t)ctr[4]<<24)|((uint64_t)ctr[5]<<16)|((uint64_t)ctr[6]<<8)|ctr[7];
-    lo = ((uint64_t)ctr[8]<<56)|((uint64_t)ctr[9]<<48)|((uint64_t)ctr[10]<<40)|((uint64_t)ctr[11]<<32)|
-         ((uint64_t)ctr[12]<<24)|((uint64_t)ctr[13]<<16)|((uint64_t)ctr[14]<<8)|ctr[15];
-}
-
-// Advances 128-bit or 32-bit counter by `delta` blocks; returns true iff 128-bit CTR128 wrapped past 2^128.
-static inline bool ctr_add_blocks_host(uint8_t ctr[16], uint64_t delta, CtrMode mode) {
-    if (mode == CtrMode::CTR32) {
-        uint32_t w3 = ((uint32_t)ctr[12]<<24)|((uint32_t)ctr[13]<<16)|((uint32_t)ctr[14]<<8)|ctr[15];
-        w3 += (uint32_t)delta;
-        ctr[12] = (uint8_t)(w3 >> 24); ctr[13] = (uint8_t)(w3 >> 16);
-        ctr[14] = (uint8_t)(w3 >> 8);  ctr[15] = (uint8_t)w3;
-        return false;
-    } else {
-        uint64_t hi, lo;
-        ctr_read_u128_host(ctr, hi, lo);
-        uint64_t lo2 = lo + delta;
-        bool carry = (lo2 < lo);
-        bool wrapped = (hi == UINT64_MAX && carry);
-        if (carry) hi += 1ULL;
-        for (int i = 0; i < 8; ++i) {
-            ctr[i]     = (uint8_t)(hi  >> (56 - 8 * i));
-            ctr[8 + i] = (uint8_t)(lo2 >> (56 - 8 * i));
-        }
-        return wrapped;
-    }
-}
-
-bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
-                        size_t len_bytes, bool allow_ctr32_wrap) {
-    if (len_bytes == 0) return true;
-    if (!in || !out) return false;
-    if (st.ks_used > 16) return false;
-
-    // Validate counter exhaustion / 128-bit wraparound BEFORE mutating st or out!
-    const size_t avail_buf = (size_t)(16u - st.ks_used);
-    const size_t take = std::min(len_bytes, avail_buf);
-    const size_t rem_after_buf = (len_bytes > avail_buf) ? (len_bytes - avail_buf) : 0u;
-    const uint64_t full_blocks = (uint64_t)(rem_after_buf / 16u);
-    const size_t tail = rem_after_buf % 16u;
-    const uint64_t need_blocks = full_blocks + (tail ? 1ULL : 0ULL);
-
-    if (need_blocks > 0) {
-        if (st.mode == CtrMode::CTR32) {
-            if (!allow_ctr32_wrap) {
-                if (st.blocks_processed >= (1ULL << 32) || need_blocks > ((1ULL << 32) - st.blocks_processed))
-                    return false;
-            }
-        } else {
-            if (st.ctr128_wrapped) return false;
-            uint64_t hi, lo;
-            ctr_read_u128_host(st.ctr, hi, lo);
-            // Blocks consumed use counters [ctr .. ctr + need_blocks - 1]; reject if ctr + (need_blocks - 1) >= 2^128
-            if (hi == UINT64_MAX && (need_blocks - 1ULL) > (UINT64_MAX - lo))
-                return false;
-        }
-    }
-
-    // Stage all state transitions and sub-block buffers locally so any GPU error leaves
-    // both `st` and `out` (including in-place `in == out`) completely untouched!
-    Sm4CtrState next_st = st;
-    SecureZeroGuard next_st_guard(&next_st, sizeof(next_st));
-    uint8_t prefix_tmp[16] = {0};
-    uint8_t tail_tmp[16]   = {0};
-    SecureZeroGuard prefix_guard(prefix_tmp, sizeof(prefix_tmp));
-    SecureZeroGuard tail_guard(tail_tmp, sizeof(tail_tmp));
-
-    // 1. Stage buffered partial-block keystream without touching `out` or `st` yet
-    if (take > 0) {
-        for (size_t i = 0; i < take; ++i) prefix_tmp[i] = in[i] ^ next_st.ks_buf[next_st.ks_used + i];
-        next_st.ks_used += (uint32_t)take;
-    }
-    if (rem_after_buf == 0) {
-        if (take > 0) memcpy(out, prefix_tmp, take);
-        st = next_st;
-        return true;
-    }
-
-    // 2. Compute round keys (RAII-wiped on every exit path, normal or error)
-    Sm4Rk rk_arg{};
-    SecureZeroGuard rk_guard(&rk_arg, sizeof(rk_arg));
-    sm4_set_key_cpu(next_st.key, rk_arg.rk, false);
-
-    size_t full_bytes = (size_t)full_blocks * 16u;
-    CudaBuffer<uint4> d_in, d_out;
-    if (full_blocks > 0) {
-        if (d_in.alloc((size_t)full_blocks) != cudaSuccess ||
-            d_out.alloc((size_t)full_blocks) != cudaSuccess) {
-            return false;
-        }
-        GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, full_bytes, cudaMemcpyHostToDevice));
-        uint32_t c0 = ((uint32_t)next_st.ctr[0]<<24)|((uint32_t)next_st.ctr[1]<<16)|((uint32_t)next_st.ctr[2]<<8)|next_st.ctr[3];
-        uint32_t c1 = ((uint32_t)next_st.ctr[4]<<24)|((uint32_t)next_st.ctr[5]<<16)|((uint32_t)next_st.ctr[6]<<8)|next_st.ctr[7];
-        uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
-        uint32_t c3 = ((uint32_t)next_st.ctr[12]<<24)|((uint32_t)next_st.ctr[13]<<16)|((uint32_t)next_st.ctr[14]<<8)|next_st.ctr[15];
-        int sms = query_gpu_hw_info().num_sms;
-        uint64_t grid = std::min<uint64_t>((full_blocks + 511) / 512, (uint64_t)sms * 3 * 16);
-        if (grid == 0) grid = 1;
-        if (next_st.mode == CtrMode::CTR128)
-            k_sm4_ctr_std_blocks<true><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
-        else
-            k_sm4_ctr_std_blocks<false><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
-        GUOMI_CUDA_TRY(cudaGetLastError());
-        GUOMI_CUDA_TRY(cudaDeviceSynchronize());
-        if (ctr_add_blocks_host(next_st.ctr, full_blocks, next_st.mode)) next_st.ctr128_wrapped = true;
-        next_st.blocks_processed += full_blocks;
-    }
-
-    // 3. Stage trailing partial block before any write to `out` (in-place safe!)
-    if (tail > 0) {
-        sm4_ecb_block_cpu(next_st.ctr, next_st.ks_buf, rk_arg.rk);
-        if (ctr_add_blocks_host(next_st.ctr, 1ULL, next_st.mode)) next_st.ctr128_wrapped = true;
-        next_st.blocks_processed += 1ULL;
-        for (size_t i = 0; i < tail; ++i) tail_tmp[i] = in[take + full_bytes + i] ^ next_st.ks_buf[i];
-        next_st.ks_used = (uint32_t)tail;
-    }
-
-    // 4. Commit outputs and state only after all GPU operations succeeded
-    if (full_blocks > 0) {
-        GUOMI_CUDA_TRY(cudaMemcpy(out + take, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
-    }
-    if (take > 0) memcpy(out, prefix_tmp, take);
-    if (tail > 0) memcpy(out + take + full_bytes, tail_tmp, tail);
-    st = next_st;
-    return true;
-}
-
-bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
-                        size_t len_bytes, bool decrypt) {
-    if (len_bytes == 0) return true;
-    if (!key || !in || !out || (len_bytes % 16) != 0) return false;
-    Sm4Rk rk_arg{};
-    SecureZeroGuard rk_guard(&rk_arg, sizeof(rk_arg));
-    sm4_set_key_cpu(key, rk_arg.rk, decrypt);
-    uint64_t n_blocks = len_bytes / 16u;
-    CudaBuffer<uint4> d_in, d_out;
-    GUOMI_CUDA_TRY(d_in.alloc((size_t)n_blocks));
-    GUOMI_CUDA_TRY(d_out.alloc((size_t)n_blocks));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in, len_bytes, cudaMemcpyHostToDevice));
-    int sms = query_gpu_hw_info().num_sms;
-    uint64_t grid = std::min<uint64_t>((n_blocks + 511) / 512, (uint64_t)sms * 3 * 16);
-    if (grid == 0) grid = 1;
-    k_sm4_ecb_std_blocks<<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, n_blocks);
-    GUOMI_CUDA_TRY(cudaGetLastError());
-    GUOMI_CUDA_TRY(cudaDeviceSynchronize());
-    GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), len_bytes, cudaMemcpyDeviceToHost));
-    return true;
-}
+// Production host API (sm4_ctr_crypt_cuda, sm4_ecb_crypt_cuda, ctr_crypt, ecb_crypt, ecb_crypt_async)
+// lives in sm4_api_cuda.cu (component OpenSMX::sm4) so consumer apps never link benchmark code.
 
 bool verify_sm4_cuda(bool verbose) {
     const uint8_t key[16]   = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
@@ -1009,13 +764,29 @@ bool verify_sm4_cuda(bool verbose) {
     // Arbitrary byte-length (0..33B) + segmented streaming CTR128/CTR32 DIRECTLY vs CPU + wraparound/exhaustion checks!
     bool ok_ctr_api = true;
     {
+        auto ctr_inc_host = [](uint8_t ctr[16], CtrMode mode) {
+            if (mode == CtrMode::CTR32) {
+                uint32_t v = ((uint32_t)ctr[12] << 24) | ((uint32_t)ctr[13] << 16) |
+                             ((uint32_t)ctr[14] << 8)  | (uint32_t)ctr[15];
+                ++v;
+                ctr[12] = (uint8_t)(v >> 24); ctr[13] = (uint8_t)(v >> 16);
+                ctr[14] = (uint8_t)(v >> 8);  ctr[15] = (uint8_t)v;
+            } else {
+                uint32_t carry = 1u;
+                for (int i = 15; i >= 0 && carry; --i) {
+                    uint32_t s = (uint32_t)ctr[i] + carry;
+                    ctr[i] = (uint8_t)(s & 0xFFu);
+                    carry = s >> 8;
+                }
+            }
+        };
         auto ctr_cpu_ref = [&](const uint8_t iv_in[16], CtrMode mode, const uint8_t* src, uint8_t* dst, size_t L) {
             uint8_t ctr[16]; memcpy(ctr, iv_in, 16);
             for (size_t off = 0; off < L; off += 16) {
                 uint8_t ks[16]; sm4_ecb_block_cpu(ctr, ks, rk);
                 size_t take = std::min<size_t>(16, L - off);
                 for (size_t j = 0; j < take; ++j) dst[off + j] = src[off + j] ^ ks[j];
-                ctr_add_blocks_host(ctr, 1ULL, mode);
+                ctr_inc_host(ctr, mode);
             }
         };
         const size_t lens[] = {0, 1, 15, 16, 17, 31, 32, 33, 65};

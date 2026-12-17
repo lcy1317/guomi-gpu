@@ -70,11 +70,18 @@ public:
 
 class AlgorithmRegistry {
 public:
+    using VerifyHookFn = bool (*)(bool verbose);
+    using BenchHookFn  = void (*)(int runs);
+
     static const std::vector<AlgorithmDescriptor>& all();
     static const AlgorithmDescriptor& describe(AlgorithmType algo);
     static bool parse_name(const std::string& name, AlgorithmType& out);
     static bool verify(AlgorithmType algo, bool verbose = true);
     static void benchmark(AlgorithmType algo, int runs = 0);
+
+    // Optional hook registration used by benchmark/compliance driver modules so runtime-only
+    // algorithm components (OpenSMX::sm2/sm3/sm4/sm9) never pull benchmark symbols.
+    static void register_hooks(AlgorithmType algo, VerifyHookFn verify_fn, BenchHookFn bench_fn);
 };
 
 } // namespace guomi

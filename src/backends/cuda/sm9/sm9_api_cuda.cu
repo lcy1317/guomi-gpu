@@ -1,6 +1,7 @@
 #include "guomi_gpu/sm9.h"
 #include "sm9_curve.cuh"
 #include "core/bench_utils.h"
+#include "core/workspace_internal.h"
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -1360,6 +1361,551 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     for (uint8_t v : h_res) if (!v) all_ok = false;
     if (all_ok) GUOMI_CUDA_TRY(cudaMemcpy(sk_out, d_sk.get(), n * klen, cudaMemcpyDeviceToHost));
     return all_ok;
+}
+
+// ============================================================================
+// v13.0 Reusable-Workspace, Dedicated-Stream & Cached-MPK SM9 APIs
+// ============================================================================
+namespace {
+
+struct Sm9IbsCacheView {
+    uint8_t*  d_mpk;
+    G2Affine* d_ppubs_aff;
+    Fp12*     d_g;
+    Fp12*     d_gt_tbl;
+    G2Affine* d_p2_tbl;
+    int*      d_ok;
+};
+
+static size_t sm9_ibs_slab_bytes() noexcept {
+    return GpuWorkspace::Impl::align256(129u)
+         + GpuWorkspace::Impl::align256(sizeof(G2Affine))
+         + GpuWorkspace::Impl::align256(sizeof(Fp12))
+         + GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12))
+         + GpuWorkspace::Impl::align256((size_t)API_P2_TBL_LEN * sizeof(G2Affine))
+         + GpuWorkspace::Impl::align256(sizeof(int));
+}
+
+static Sm9IbsCacheView sm9_ibs_slab_view(uint8_t* base) noexcept {
+    Sm9IbsCacheView v{};
+    size_t off = 0;
+    v.d_mpk       = base + off; off += GpuWorkspace::Impl::align256(129u);
+    v.d_ppubs_aff = reinterpret_cast<G2Affine*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(G2Affine));
+    v.d_g         = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(Fp12));
+    v.d_gt_tbl    = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12));
+    v.d_p2_tbl    = reinterpret_cast<G2Affine*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_P2_TBL_LEN * sizeof(G2Affine));
+    v.d_ok        = reinterpret_cast<int*>(base + off);
+    return v;
+}
+
+static Status sm9_prepare_ibs_cache(GpuWorkspace::Impl* impl, const uint8_t ppubs129[129],
+                                    bool need_p2, Sm9IbsCacheView& view_out) {
+    Status sst = impl->ensure_sm9_ibs_slab(sm9_ibs_slab_bytes());
+    if (sst != Status::Ok) return sst;
+    view_out = sm9_ibs_slab_view(impl->sm9_ibs_dev);
+
+    bool key_match = impl->sm9_ibs_valid && (std::memcmp(impl->sm9_ibs_key, ppubs129, 129) == 0);
+    if (key_match && impl->sm9_ibs_has_gt && (!need_p2 || impl->sm9_ibs_has_p2)) {
+        impl->stats.sm9_mpk_cache_hits++;
+        return Status::Ok;
+    }
+
+    impl->stats.sm9_mpk_cache_misses++;
+    cudaStream_t stream = impl->stream;
+    if (!key_match || !impl->sm9_ibs_has_gt) {
+        impl->sm9_ibs_valid = false;
+        impl->sm9_ibs_has_gt = false;
+        impl->sm9_ibs_has_p2 = false;
+        cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppubs129, 129, cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        k_api_sm9_prep_ibs<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppubs_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
+        err = cudaGetLastError();
+        int h_ok = 0;
+        if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
+        std::memcpy(impl->sm9_ibs_key, ppubs129, 129);
+        impl->sm9_ibs_valid = true;
+        impl->sm9_ibs_has_gt = true;
+    }
+    if (need_p2 && !impl->sm9_ibs_has_p2) {
+        k_api_sm9_build_p2_tbl<<<1, 13, 0, stream>>>(view_out.d_p2_tbl);
+        cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        impl->sm9_ibs_has_p2 = true;
+    }
+    return Status::Ok;
+}
+
+struct Sm9IbeCacheView {
+    uint8_t*  d_mpk;
+    G1Affine* d_ppube_aff;
+    Fp12*     d_g;
+    Fp12*     d_gt_tbl;
+    G1Affine* d_p1_tbl;
+    int*      d_ok;
+};
+
+static size_t sm9_ibe_slab_bytes() noexcept {
+    return GpuWorkspace::Impl::align256(65u)
+         + GpuWorkspace::Impl::align256(sizeof(G1Affine))
+         + GpuWorkspace::Impl::align256(sizeof(Fp12))
+         + GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12))
+         + GpuWorkspace::Impl::align256((size_t)API_P1_TBL_LEN * sizeof(G1Affine))
+         + GpuWorkspace::Impl::align256(sizeof(int));
+}
+
+static Sm9IbeCacheView sm9_ibe_slab_view(uint8_t* base) noexcept {
+    Sm9IbeCacheView v{};
+    size_t off = 0;
+    v.d_mpk       = base + off; off += GpuWorkspace::Impl::align256(65u);
+    v.d_ppube_aff = reinterpret_cast<G1Affine*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(G1Affine));
+    v.d_g         = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(Fp12));
+    v.d_gt_tbl    = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12));
+    v.d_p1_tbl    = reinterpret_cast<G1Affine*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_P1_TBL_LEN * sizeof(G1Affine));
+    v.d_ok        = reinterpret_cast<int*>(base + off);
+    return v;
+}
+
+static Status sm9_prepare_ibe_cache(GpuWorkspace::Impl* impl, const uint8_t ppube65[65],
+                                    bool need_p1, Sm9IbeCacheView& view_out) {
+    Status sst = impl->ensure_sm9_ibe_slab(sm9_ibe_slab_bytes());
+    if (sst != Status::Ok) return sst;
+    view_out = sm9_ibe_slab_view(impl->sm9_ibe_dev);
+
+    bool key_match = impl->sm9_ibe_valid && (std::memcmp(impl->sm9_ibe_key, ppube65, 65) == 0);
+    if (key_match && impl->sm9_ibe_has_gt && (!need_p1 || impl->sm9_ibe_has_p1)) {
+        impl->stats.sm9_mpk_cache_hits++;
+        return Status::Ok;
+    }
+
+    impl->stats.sm9_mpk_cache_misses++;
+    cudaStream_t stream = impl->stream;
+    if (!key_match || !impl->sm9_ibe_has_gt) {
+        impl->sm9_ibe_valid = false;
+        impl->sm9_ibe_has_gt = false;
+        impl->sm9_ibe_has_p1 = false;
+        cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppube65, 65, cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        k_api_sm9_prep_ibe<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppube_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
+        err = cudaGetLastError();
+        int h_ok = 0;
+        if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
+        std::memcpy(impl->sm9_ibe_key, ppube65, 65);
+        impl->sm9_ibe_valid = true;
+        impl->sm9_ibe_has_gt = true;
+    }
+    if (need_p1 && !impl->sm9_ibe_has_p1) {
+        k_api_sm9_build_p1_tbl<<<1, 64, 0, stream>>>(view_out.d_p1_tbl);
+        cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        impl->sm9_ibe_has_p1 = true;
+    }
+    return Status::Ok;
+}
+
+} // namespace
+
+Status h1_batch(GpuWorkspace& ws,
+                const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                uint8_t hid, uint8_t* h1_32_out, size_t n) {
+    if (n == 0) return Status::Ok;
+    if (!id_offsets || !id_lengths || !h1_32_out) return Status::InvalidArg;
+    if (n > std::numeric_limits<size_t>::max() / 32u || n > std::numeric_limits<size_t>::max() / sizeof(size_t))
+        return Status::Overflow;
+    if (!ws.is_valid()) return Status::NotAvailable;
+    size_t id_bytes = 0;
+    if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes)) return Status::Overflow;
+    if (id_bytes > 0 && !ids) return Status::InvalidArg;
+
+    auto* impl = ws.impl();
+    const size_t off_bytes = n * sizeof(size_t);
+    const size_t need = GpuWorkspace::Impl::align256(id_bytes)
+                      + GpuWorkspace::Impl::align256(off_bytes) * 2u
+                      + GpuWorkspace::Impl::align256(n * 32u);
+    Status ast = impl->ensure_dev_arena(need);
+    if (ast != Status::Ok) return ast;
+
+    impl->begin_dev_frame();
+    uint8_t* d_ids = id_bytes ? impl->bump_dev<uint8_t>(id_bytes) : nullptr;
+    size_t*  d_off = impl->bump_dev<size_t>(n);
+    size_t*  d_len = impl->bump_dev<size_t>(n);
+    uint8_t* d_out = impl->bump_dev<uint8_t>(n * 32u);
+    cudaStream_t stream = impl->stream;
+
+    cudaError_t err = cudaSuccess;
+    if (id_bytes) err = cudaMemcpyAsync(d_ids, ids, id_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_off, id_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_len, id_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+
+    k_api_sm9_h1<<<sm9_grid_dim(n, 64), 64, 0, stream>>>(d_ids, d_off, d_len, hid, d_out, n);
+    err = cudaGetLastError();
+    if (err == cudaSuccess) err = cudaMemcpyAsync(h1_32_out, d_out, n * 32u, cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+    impl->last_st = Status::Ok;
+    return Status::Ok;
+}
+
+Status ibs_sign_batch(GpuWorkspace& ws, const uint8_t ppubs129[129], const uint8_t* dsa65_list,
+                      const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                      uint8_t* h32_out, uint8_t* s65_out, size_t n,
+                      const uint8_t* optional_r32) {
+    if (n == 0) return Status::Ok;
+    if (!ppubs129 || !dsa65_list || !msg_offsets || !msg_lengths || !h32_out || !s65_out) return Status::InvalidArg;
+    if (n > std::numeric_limits<size_t>::max() / 65u || n > std::numeric_limits<size_t>::max() / sizeof(size_t))
+        return Status::Overflow;
+    if (!ws.is_valid()) return Status::NotAvailable;
+    size_t msg_bytes = 0;
+    if (!sm9_checked_span_end(msg_offsets, msg_lengths, n, msg_bytes)) return Status::Overflow;
+    if (msg_bytes > 0 && !msgs) return Status::InvalidArg;
+
+    auto* impl = ws.impl();
+    Sm9IbsCacheView cache{};
+    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, false, cache);
+    if (cst != Status::Ok) return cst;
+
+    SecureByteVector h_r(n * 32u);
+    if (optional_r32) {
+        std::memcpy(h_r.data(), optional_r32, n * 32u);
+    } else if (!sm9_sample_csprng_scalars(h_r.data(), n)) {
+        return Status::RngFailed;
+    }
+
+    const size_t off_bytes = n * sizeof(size_t);
+    const size_t dev_need = GpuWorkspace::Impl::align256(msg_bytes)
+                          + GpuWorkspace::Impl::align256(off_bytes) * 2u
+                          + GpuWorkspace::Impl::align256(n * 32u)
+                          + GpuWorkspace::Impl::align256(n * 65u)
+                          + GpuWorkspace::Impl::align256(n);
+    const size_t sec_need = GpuWorkspace::Impl::align256(n * 65u)
+                          + GpuWorkspace::Impl::align256(n * 32u);
+    Status ast = impl->ensure_dev_arena(dev_need);
+    if (ast != Status::Ok) return ast;
+    ast = impl->ensure_secret_arena(sec_need);
+    if (ast != Status::Ok) return ast;
+
+    impl->begin_dev_frame();
+    impl->begin_secret_frame();
+    uint8_t* d_msgs = msg_bytes ? impl->bump_dev<uint8_t>(msg_bytes) : nullptr;
+    size_t*  d_off  = impl->bump_dev<size_t>(n);
+    size_t*  d_len  = impl->bump_dev<size_t>(n);
+    uint8_t* d_h    = impl->bump_dev<uint8_t>(n * 32u);
+    uint8_t* d_s    = impl->bump_dev<uint8_t>(n * 65u);
+    uint8_t* d_ret  = impl->bump_dev<uint8_t>(n);
+    uint8_t* d_dsa  = impl->bump_secret<uint8_t>(n * 65u);
+    uint8_t* d_r    = impl->bump_secret<uint8_t>(n * 32u);
+
+    cudaStream_t stream = impl->stream;
+    auto fail_cuda = [&](cudaError_t e) -> Status {
+        (void)cudaGetLastError();
+        impl->scrub_secret_async();
+        h_r.wipe();
+        impl->last_st = cuda_err_to_status(e);
+        return impl->last_st;
+    };
+
+    cudaError_t err = cudaSuccess;
+    if (msg_bytes) err = cudaMemcpyAsync(d_msgs, msgs, msg_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_dsa, dsa65_list, n * 65u, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_off, msg_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_len, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemsetAsync(d_ret, 1, n, stream);
+    if (err != cudaSuccess) return fail_cuda(err);
+
+    std::vector<uint8_t> h_ret(n, 1u);
+    Status res_st = Status::VerifyFailed;
+    int max_attempts = optional_r32 ? 1 : 8;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        err = cudaMemcpyAsync(d_r, h_r.data(), n * 32u, cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+        k_api_sm9_ibs_sign<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
+            cache.d_g, cache.d_gt_tbl, d_dsa, d_msgs, d_off, d_len, d_r, d_h, d_s, d_ret, n);
+        err = cudaGetLastError();
+        if (err == cudaSuccess) err = cudaMemcpyAsync(h_ret.data(), d_ret, n, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+        bool any_retry = false, hard_err = false, rng_err = false;
+        for (size_t i = 0; i < n; ++i) {
+            if (h_ret[i] == 2u) { hard_err = true; break; }
+            if (h_ret[i] != 0u) {
+                any_retry = true;
+                if (optional_r32) { hard_err = true; break; }
+                if (!sm9_sample_csprng_scalar(h_r.data() + i * 32u)) { rng_err = true; break; }
+            }
+        }
+        if (hard_err) { res_st = Status::InvalidArg; break; }
+        if (rng_err)  { res_st = Status::RngFailed;  break; }
+        if (!any_retry) { res_st = Status::Ok; break; }
+    }
+    if (res_st == Status::Ok) {
+        err = cudaMemcpyAsync(h32_out, d_h, n * 32u, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaMemcpyAsync(s65_out, d_s, n * 65u, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+    }
+    impl->scrub_secret_async();
+    h_r.wipe();
+    impl->last_st = res_st;
+    return res_st;
+}
+
+Status ibs_verify_batch_async(GpuWorkspace& ws, const uint8_t ppubs129[129],
+                              const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                              const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                              const uint8_t* h32_list, const uint8_t* s65_list,
+                              uint8_t* valid_out, size_t n) {
+    if (n == 0) return Status::Ok;
+    if (!ppubs129 || !id_offsets || !id_lengths || !msg_offsets || !msg_lengths || !h32_list || !s65_list || !valid_out)
+        return Status::InvalidArg;
+    if (n > std::numeric_limits<size_t>::max() / 65u || n > std::numeric_limits<size_t>::max() / sizeof(size_t))
+        return Status::Overflow;
+    if (!ws.is_valid()) return Status::NotAvailable;
+    size_t id_bytes = 0, msg_bytes = 0;
+    if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes) ||
+        !sm9_checked_span_end(msg_offsets, msg_lengths, n, msg_bytes)) return Status::Overflow;
+    if ((id_bytes > 0 && !ids) || (msg_bytes > 0 && !msgs)) return Status::InvalidArg;
+
+    auto* impl = ws.impl();
+    Sm9IbsCacheView cache{};
+    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, true, cache);
+    if (cst != Status::Ok) return cst;
+
+    const size_t off_bytes = n * sizeof(size_t);
+    const size_t need = GpuWorkspace::Impl::align256(id_bytes)
+                      + GpuWorkspace::Impl::align256(msg_bytes)
+                      + GpuWorkspace::Impl::align256(off_bytes) * 4u
+                      + GpuWorkspace::Impl::align256(n * 32u)
+                      + GpuWorkspace::Impl::align256(n * 65u)
+                      + GpuWorkspace::Impl::align256(n);
+    Status ast = impl->ensure_dev_arena(need);
+    if (ast != Status::Ok) return ast;
+
+    impl->begin_dev_frame();
+    uint8_t* d_ids  = id_bytes  ? impl->bump_dev<uint8_t>(id_bytes)  : nullptr;
+    uint8_t* d_msgs = msg_bytes ? impl->bump_dev<uint8_t>(msg_bytes) : nullptr;
+    size_t*  d_ioff = impl->bump_dev<size_t>(n);
+    size_t*  d_ilen = impl->bump_dev<size_t>(n);
+    size_t*  d_moff = impl->bump_dev<size_t>(n);
+    size_t*  d_mlen = impl->bump_dev<size_t>(n);
+    uint8_t* d_h    = impl->bump_dev<uint8_t>(n * 32u);
+    uint8_t* d_s    = impl->bump_dev<uint8_t>(n * 65u);
+    uint8_t* d_v    = impl->bump_dev<uint8_t>(n);
+
+    cudaStream_t stream = impl->stream;
+    cudaError_t err = cudaSuccess;
+    if (id_bytes)  err = cudaMemcpyAsync(d_ids,  ids,  id_bytes,  cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess && msg_bytes) err = cudaMemcpyAsync(d_msgs, msgs, msg_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ioff, id_offsets,  off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ilen, id_lengths,  off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_moff, msg_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_mlen, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_h,    h32_list,    n * 32u,   cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_s,    s65_list,    n * 65u,   cudaMemcpyHostToDevice, stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+
+    k_api_sm9_ibs_verify<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
+        cache.d_ppubs_aff, cache.d_g, cache.d_gt_tbl, cache.d_p2_tbl,
+        d_ids, d_ioff, d_ilen, d_msgs, d_moff, d_mlen, d_h, d_s, d_v, n);
+    err = cudaGetLastError();
+    if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+
+    err = cudaMemcpyAsync(valid_out, d_v, n, cudaMemcpyDeviceToHost, stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+
+    impl->last_st = Status::Ok;
+    return Status::Ok;
+}
+
+Status ibs_verify_batch(GpuWorkspace& ws, const uint8_t ppubs129[129],
+                        const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                        const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                        const uint8_t* h32_list, const uint8_t* s65_list,
+                        uint8_t* valid_out, size_t n) {
+    Status st = ibs_verify_batch_async(ws, ppubs129, ids, id_offsets, id_lengths,
+                                       msgs, msg_offsets, msg_lengths, h32_list, s65_list, valid_out, n);
+    if (st != Status::Ok || n == 0) return st;
+    return ws.synchronize();
+}
+
+Status ibe_kem_encap_batch(GpuWorkspace& ws, const uint8_t ppube65[65],
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           size_t klen, uint8_t* c65_out, uint8_t* key_out, size_t n,
+                           const uint8_t* optional_r32) {
+    if (n == 0) return Status::Ok;
+    if (!ppube65 || !id_offsets || !id_lengths || !c65_out || !key_out || klen == 0 || klen > (size_t)INT_MAX)
+        return Status::InvalidArg;
+    if (n > std::numeric_limits<size_t>::max() / 65u || n > std::numeric_limits<size_t>::max() / klen ||
+        n > std::numeric_limits<size_t>::max() / sizeof(size_t)) return Status::Overflow;
+    if (!ws.is_valid()) return Status::NotAvailable;
+    size_t id_bytes = 0;
+    if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes)) return Status::Overflow;
+    if (id_bytes > 0 && !ids) return Status::InvalidArg;
+
+    auto* impl = ws.impl();
+    Sm9IbeCacheView cache{};
+    Status cst = sm9_prepare_ibe_cache(impl, ppube65, true, cache);
+    if (cst != Status::Ok) return cst;
+
+    SecureByteVector h_r(n * 32u);
+    if (optional_r32) {
+        std::memcpy(h_r.data(), optional_r32, n * 32u);
+    } else if (!sm9_sample_csprng_scalars(h_r.data(), n)) {
+        return Status::RngFailed;
+    }
+
+    const size_t off_bytes = n * sizeof(size_t);
+    const size_t dev_need = GpuWorkspace::Impl::align256(id_bytes)
+                          + GpuWorkspace::Impl::align256(off_bytes) * 2u
+                          + GpuWorkspace::Impl::align256(n * 65u)
+                          + GpuWorkspace::Impl::align256(n);
+    const size_t sec_need = GpuWorkspace::Impl::align256(n * 32u)
+                          + GpuWorkspace::Impl::align256(n * klen);
+    Status ast = impl->ensure_dev_arena(dev_need);
+    if (ast != Status::Ok) return ast;
+    ast = impl->ensure_secret_arena(sec_need);
+    if (ast != Status::Ok) return ast;
+
+    impl->begin_dev_frame();
+    impl->begin_secret_frame();
+    uint8_t* d_ids = id_bytes ? impl->bump_dev<uint8_t>(id_bytes) : nullptr;
+    size_t*  d_off = impl->bump_dev<size_t>(n);
+    size_t*  d_len = impl->bump_dev<size_t>(n);
+    uint8_t* d_c   = impl->bump_dev<uint8_t>(n * 65u);
+    uint8_t* d_ret = impl->bump_dev<uint8_t>(n);
+    uint8_t* d_r   = impl->bump_secret<uint8_t>(n * 32u);
+    uint8_t* d_k   = impl->bump_secret<uint8_t>(n * klen);
+
+    cudaStream_t stream = impl->stream;
+    auto fail_cuda = [&](cudaError_t e) -> Status {
+        (void)cudaGetLastError();
+        impl->scrub_secret_async();
+        h_r.wipe();
+        impl->last_st = cuda_err_to_status(e);
+        return impl->last_st;
+    };
+
+    cudaError_t err = cudaSuccess;
+    if (id_bytes) err = cudaMemcpyAsync(d_ids, ids, id_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_off, id_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_len, id_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemsetAsync(d_ret, 1, n, stream);
+    if (err != cudaSuccess) return fail_cuda(err);
+
+    std::vector<uint8_t> h_ret(n, 1u);
+    Status res_st = Status::VerifyFailed;
+    int max_attempts = optional_r32 ? 1 : 8;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        err = cudaMemcpyAsync(d_r, h_r.data(), n * 32u, cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+        k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
+            cache.d_ppube_aff, cache.d_g, cache.d_gt_tbl, cache.d_p1_tbl,
+            d_ids, d_off, d_len, d_r, (int)klen, d_c, d_k, d_ret, n);
+        err = cudaGetLastError();
+        if (err == cudaSuccess) err = cudaMemcpyAsync(h_ret.data(), d_ret, n, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+        bool any_retry = false, hard_err = false, rng_err = false;
+        for (size_t i = 0; i < n; ++i) {
+            if (h_ret[i] == 2u) { hard_err = true; break; }
+            if (h_ret[i] != 0u) {
+                any_retry = true;
+                if (optional_r32) { hard_err = true; break; }
+                if (!sm9_sample_csprng_scalar(h_r.data() + i * 32u)) { rng_err = true; break; }
+            }
+        }
+        if (hard_err) { res_st = Status::InvalidArg; break; }
+        if (rng_err)  { res_st = Status::RngFailed;  break; }
+        if (!any_retry) { res_st = Status::Ok; break; }
+    }
+    if (res_st == Status::Ok) {
+        err = cudaMemcpyAsync(c65_out, d_c, n * 65u,  cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaMemcpyAsync(key_out, d_k, n * klen, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+    }
+    impl->scrub_secret_async();
+    h_r.wipe();
+    impl->last_st = res_st;
+    return res_st;
+}
+
+Status ibe_kem_decap_batch(GpuWorkspace& ws, const uint8_t* deb129_list,
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           const uint8_t* c65_list, size_t klen, uint8_t* key_out, size_t n) {
+    if (n == 0) return Status::Ok;
+    if (!deb129_list || !id_offsets || !id_lengths || !c65_list || !key_out || klen == 0 || klen > (size_t)INT_MAX)
+        return Status::InvalidArg;
+    if (n > std::numeric_limits<size_t>::max() / 129u || n > std::numeric_limits<size_t>::max() / klen ||
+        n > std::numeric_limits<size_t>::max() / sizeof(size_t)) return Status::Overflow;
+    if (!ws.is_valid()) return Status::NotAvailable;
+    size_t id_bytes = 0;
+    if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes)) return Status::Overflow;
+    if (id_bytes > 0 && !ids) return Status::InvalidArg;
+
+    auto* impl = ws.impl();
+    const size_t off_bytes = n * sizeof(size_t);
+    const size_t dev_need = GpuWorkspace::Impl::align256(id_bytes)
+                          + GpuWorkspace::Impl::align256(off_bytes) * 2u
+                          + GpuWorkspace::Impl::align256(n * 65u)
+                          + GpuWorkspace::Impl::align256(n);
+    const size_t sec_need = GpuWorkspace::Impl::align256(n * 129u)
+                          + GpuWorkspace::Impl::align256(n * klen);
+    Status ast = impl->ensure_dev_arena(dev_need);
+    if (ast != Status::Ok) return ast;
+    ast = impl->ensure_secret_arena(sec_need);
+    if (ast != Status::Ok) return ast;
+
+    impl->begin_dev_frame();
+    impl->begin_secret_frame();
+    uint8_t* d_ids = id_bytes ? impl->bump_dev<uint8_t>(id_bytes) : nullptr;
+    size_t*  d_off = impl->bump_dev<size_t>(n);
+    size_t*  d_len = impl->bump_dev<size_t>(n);
+    uint8_t* d_c   = impl->bump_dev<uint8_t>(n * 65u);
+    uint8_t* d_ok  = impl->bump_dev<uint8_t>(n);
+    uint8_t* d_de  = impl->bump_secret<uint8_t>(n * 129u);
+    uint8_t* d_k   = impl->bump_secret<uint8_t>(n * klen);
+
+    cudaStream_t stream = impl->stream;
+    auto fail_cuda = [&](cudaError_t e) -> Status {
+        (void)cudaGetLastError();
+        impl->scrub_secret_async();
+        impl->last_st = cuda_err_to_status(e);
+        return impl->last_st;
+    };
+
+    cudaError_t err = cudaSuccess;
+    if (id_bytes) err = cudaMemcpyAsync(d_ids, ids, id_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_de,  deb129_list, n * 129u,  cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_off, id_offsets,  off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_len, id_lengths,  off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(d_c,   c65_list,    n * 65u,   cudaMemcpyHostToDevice, stream);
+    if (err != cudaSuccess) return fail_cuda(err);
+
+    k_api_sm9_ibe_kem_decap<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
+        d_de, d_ids, d_off, d_len, d_c, (int)klen, d_k, d_ok, n);
+    err = cudaGetLastError();
+    std::vector<uint8_t> h_ok(n);
+    if (err == cudaSuccess) err = cudaMemcpyAsync(h_ok.data(), d_ok, n, cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+    if (err != cudaSuccess) return fail_cuda(err);
+
+    bool all_ok = true;
+    for (uint8_t v : h_ok) if (!v) all_ok = false;
+    Status res_st = all_ok ? Status::Ok : Status::VerifyFailed;
+    if (all_ok) {
+        err = cudaMemcpyAsync(key_out, d_k, n * klen, cudaMemcpyDeviceToHost, stream);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err != cudaSuccess) return fail_cuda(err);
+    }
+    impl->scrub_secret_async();
+    impl->last_st = res_st;
+    return res_st;
 }
 
 } // namespace sm9

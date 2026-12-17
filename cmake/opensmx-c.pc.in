@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/@OPENSMX_PC_REL_PREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: OpenSMX C ABI
+Description: Stable C99 ABI for OpenSMX (SM2, SM3, SM4, SM9)
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -Wl,-rpath,${libdir} -lopensmx_c
+Libs.private: @OPENSMX_PC_C_LIBS_PRIVATE@

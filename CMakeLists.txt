@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(guomi-gpu VERSION 12.5.0 LANGUAGES CXX)
+project(OpenSMX VERSION 13.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -8,27 +8,56 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(GUOMI_ENABLE_CUDA          "Enable NVIDIA CUDA backend" ON)
-option(GUOMI_ENABLE_OPENCL        "Enable OpenCL backend [Planned]" OFF)
-option(GUOMI_ENABLE_KUDA          "Enable KUDA cross-hardware backend [Planned]" OFF)
+set(_OPENSMX_IS_TOP_LEVEL FALSE)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_OPENSMX_IS_TOP_LEVEL TRUE)
+endif()
+
+if(_OPENSMX_IS_TOP_LEVEL)
+    include(CTest)
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+# ----------------------------------------------------------------------------
+# Build & Component Options
+# ----------------------------------------------------------------------------
+option(GUOMI_ENABLE_CUDA           "Enable NVIDIA CUDA backend" ON)
+option(GUOMI_ENABLE_OPENCL         "Enable OpenCL backend [Planned]" OFF)
+option(GUOMI_ENABLE_KUDA           "Enable KUDA cross-hardware backend [Planned]" OFF)
+
+option(GUOMI_ENABLE_SM2            "Build SM2 (GB/T 32918.2) component (requires SM3)" ON)
+option(GUOMI_ENABLE_SM3            "Build SM3 (GB/T 32905) component" ON)
+option(GUOMI_ENABLE_SM4            "Build SM4 (GB/T 32907) component" ON)
+option(GUOMI_ENABLE_SM9            "Build SM9 (GB/T 38635.2) component" ON)
+option(GUOMI_BUILD_C_API           "Build stable C99 ABI library (OpenSMX::c_api)" ON)
+option(GUOMI_BUILD_SHARED_C_API    "Build OpenSMX::c_api as a shared library (recommended for C/FFI)" ON)
+
+set(_OPENSMX_DEFAULT_TESTS OFF)
+if(_OPENSMX_IS_TOP_LEVEL AND BUILD_TESTING)
+    set(_OPENSMX_DEFAULT_TESTS ON)
+endif()
+option(GUOMI_BUILD_TESTS           "Build OpenSMX unit, compliance, and soak tests" ${_OPENSMX_DEFAULT_TESTS})
+option(GUOMI_BUILD_BENCHMARKS      "Build OpenSMX benchmark executables" ${_OPENSMX_IS_TOP_LEVEL})
+option(GUOMI_BUILD_EXAMPLES        "Build OpenSMX integration examples" ${_OPENSMX_IS_TOP_LEVEL})
+option(GUOMI_BUILD_TOOLS           "Build OpenSMX CLI tools (opensmx_calibrate)" ${_OPENSMX_IS_TOP_LEVEL})
+option(GUOMI_INSTALL               "Generate CMake install, find_package, and pkg-config rules" ${_OPENSMX_IS_TOP_LEVEL})
+
 option(GUOMI_BUILD_CROSSOVER_BENCH "Build paired OpenSSL CPU-vs-GPU SM3 and batch-sweep benchmark" OFF)
 option(GUOMI_BUILD_OPENSSL_DIFF    "Build independent OpenSSL 3.x cross-library differential test suite" OFF)
 
-# Core HAL & Registry + Always-Compiled CPU Reference Helpers + Planned Backend Stubs
-set(GUOMI_CORE_SOURCES
-    src/core/backend_selector.cpp
-    src/core/algorithm_registry.cpp
-    src/backends/cpu/sm2_cpu.cpp
-    src/backends/cpu/sm3_sm4_cpu.cpp
-    src/backends/opencl/opencl_stub.cpp
-    src/backends/kuda/kuda_stub.cpp
-)
+# SM2 ZA/digest depends on SM3
+if(GUOMI_ENABLE_SM2 AND NOT GUOMI_ENABLE_SM3)
+    message(STATUS "[OpenSMX] GUOMI_ENABLE_SM2=ON requires SM3; automatically enabling GUOMI_ENABLE_SM3")
+    set(GUOMI_ENABLE_SM3 ON CACHE BOOL "Build SM3 (GB/T 32905) component" FORCE)
+endif()
 
-set(GUOMI_CUDA_SOURCES "")
+find_package(Threads REQUIRED)
+
 if(GUOMI_ENABLE_CUDA)
-    # Record whether the caller explicitly supplied CMAKE_CUDA_ARCHITECTURES or CUDAARCHS
-    # BEFORE enable_language(CUDA), because CMake populates a compiler default (e.g., 52/75)
-    # during enable_language(CUDA).
+    # Record whether caller explicitly supplied CMAKE_CUDA_ARCHITECTURES or CUDAARCHS
+    # BEFORE enable_language(CUDA), because CMake populates a compiler default during enable_language.
     set(_GUOMI_USER_CUDA_ARCHS FALSE)
     if(DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
         set(_GUOMI_USER_CUDA_ARCHS TRUE)
@@ -51,107 +80,337 @@ if(GUOMI_ENABLE_CUDA)
         else()
             set(CMAKE_CUDA_ARCHITECTURES "80;86;89;90" CACHE STRING "Target CUDA SM architectures" FORCE)
             if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "12.8")
-                message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} < 13.0: defaulting to sm_80;86;89;90 "
+                message(STATUS "[OpenSMX] CUDA ${CUDAToolkit_VERSION} < 13.0: defaulting to sm_80;86;89;90 "
                                "(use CUDA >= 13.0 for verified Blackwell sm_100/sm_120 builds, or pass -DCMAKE_CUDA_ARCHITECTURES=...)")
             endif()
         endif()
     endif()
+    message(STATUS "[OpenSMX] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+endif()
 
-    message(STATUS "[guomi-gpu] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
-    # Four symmetric peer GM/T algorithm modules (SM2 | SM3 | SM4 | SM9)
-    set(GUOMI_CUDA_SOURCES
-        src/backends/cuda/sm2/sm2_cuda.cu
-        src/backends/cuda/sm3/sm3_cuda.cu
-        src/backends/cuda/sm4/sm4_cuda.cu
-        src/backends/cuda/sm9/sm9_cuda.cu
-        src/backends/cuda/sm9/sm9_api_cuda.cu
+message(STATUS "[OpenSMX] Components: core=ON sm2=${GUOMI_ENABLE_SM2} sm3=${GUOMI_ENABLE_SM3} sm4=${GUOMI_ENABLE_SM4} sm9=${GUOMI_ENABLE_SM9} c_api=${GUOMI_BUILD_C_API} (shared=${GUOMI_BUILD_SHARED_C_API}) cuda=${GUOMI_ENABLE_CUDA}")
+
+# Helper applying consistent compiler flags, PIC, and include directories to OpenSMX library targets
+function(opensmx_configure_lib target_name export_name)
+    set_target_properties(${target_name} PROPERTIES
+        EXPORT_NAME ${export_name}
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_include_directories(${target_name}
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(${target_name} PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>
+        $<$<COMPILE_LANGUAGE:CXX>:-O3>
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-Wall -Wextra>
+    )
+endfunction()
+
+set(_OPENSMX_EXPORT_TARGETS "")
+set(_OPENSMX_CPP_COMPONENTS "")
+
+# ----------------------------------------------------------------------------
+# 1. OpenSMX::core — HAL, Registry, GpuWorkspace, DynamicDispatcher Core
+# ----------------------------------------------------------------------------
+add_library(opensmx_core STATIC
+    src/core/backend_selector.cpp
+    src/core/algorithm_registry.cpp
+    src/core/workspace.cpp
+    src/core/dispatcher.cpp
+    src/backends/opencl/opencl_stub.cpp
+    src/backends/kuda/kuda_stub.cpp
+)
+add_library(OpenSMX::core ALIAS opensmx_core)
+opensmx_configure_lib(opensmx_core core)
+target_link_libraries(opensmx_core PUBLIC Threads::Threads)
+if(GUOMI_ENABLE_CUDA)
+    target_compile_definitions(opensmx_core PUBLIC GUOMI_ENABLE_CUDA)
+    target_link_libraries(opensmx_core PUBLIC CUDA::cudart)
+endif()
+list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_core)
+list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_core)
+
+# ----------------------------------------------------------------------------
+# 2. OpenSMX::sm3 — SM3 Hash (CPU reference + production CUDA API + Dispatcher)
+# ----------------------------------------------------------------------------
+if(GUOMI_ENABLE_SM3)
+    set(_SM3_SOURCES
+        src/backends/cpu/sm3_cpu.cpp
+        src/backends/cpu/sm3_dispatch.cpp
+    )
+    if(GUOMI_ENABLE_CUDA)
+        list(APPEND _SM3_SOURCES src/backends/cuda/sm3/sm3_api_cuda.cu)
+    endif()
+    add_library(opensmx_sm3 STATIC ${_SM3_SOURCES})
+    add_library(OpenSMX::sm3 ALIAS opensmx_sm3)
+    opensmx_configure_lib(opensmx_sm3 sm3)
+    target_compile_definitions(opensmx_sm3 PUBLIC GUOMI_ENABLE_SM3)
+    target_link_libraries(opensmx_sm3 PUBLIC opensmx_core)
+    list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm3)
+    list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm3)
+endif()
+
+# ----------------------------------------------------------------------------
+# 3. OpenSMX::sm4 — SM4 Block Cipher (CPU reference + production CUDA API + Dispatcher)
+# ----------------------------------------------------------------------------
+if(GUOMI_ENABLE_SM4)
+    set(_SM4_SOURCES
+        src/backends/cpu/sm4_cpu.cpp
+        src/backends/cpu/sm4_dispatch.cpp
+    )
+    if(GUOMI_ENABLE_CUDA)
+        list(APPEND _SM4_SOURCES src/backends/cuda/sm4/sm4_api_cuda.cu)
+    endif()
+    add_library(opensmx_sm4 STATIC ${_SM4_SOURCES})
+    add_library(OpenSMX::sm4 ALIAS opensmx_sm4)
+    opensmx_configure_lib(opensmx_sm4 sm4)
+    target_compile_definitions(opensmx_sm4 PUBLIC GUOMI_ENABLE_SM4)
+    target_link_libraries(opensmx_sm4 PUBLIC opensmx_core)
+    list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm4)
+    list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm4)
+endif()
+
+# ----------------------------------------------------------------------------
+# 4. OpenSMX::sm2 — SM2 ECC + DER + ZA (depends on SM3, zero SM4/SM9/benchmark code)
+# ----------------------------------------------------------------------------
+if(GUOMI_ENABLE_SM2)
+    set(_SM2_SOURCES
+        src/backends/cpu/sm2_cpu.cpp
+    )
+    if(GUOMI_ENABLE_CUDA)
+        list(APPEND _SM2_SOURCES src/backends/cuda/sm2/sm2_api_cuda.cu)
+    endif()
+    add_library(opensmx_sm2 STATIC ${_SM2_SOURCES})
+    add_library(OpenSMX::sm2 ALIAS opensmx_sm2)
+    opensmx_configure_lib(opensmx_sm2 sm2)
+    target_compile_definitions(opensmx_sm2 PUBLIC GUOMI_ENABLE_SM2)
+    target_link_libraries(opensmx_sm2 PUBLIC opensmx_sm3)
+    list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm2)
+    list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm2)
+endif()
+
+# ----------------------------------------------------------------------------
+# 5. OpenSMX::sm9 — SM9 Pairing Schemes (IBS / IBE-KEM / KA, zero benchmark code)
+# ----------------------------------------------------------------------------
+if(GUOMI_ENABLE_SM9)
+    set(_SM9_SOURCES
+        src/backends/cpu/sm9_cpu_stubs.cpp
+    )
+    if(GUOMI_ENABLE_CUDA)
+        list(APPEND _SM9_SOURCES src/backends/cuda/sm9/sm9_api_cuda.cu)
+    endif()
+    add_library(opensmx_sm9 STATIC ${_SM9_SOURCES})
+    add_library(OpenSMX::sm9 ALIAS opensmx_sm9)
+    opensmx_configure_lib(opensmx_sm9 sm9)
+    target_compile_definitions(opensmx_sm9 PUBLIC GUOMI_ENABLE_SM9)
+    target_link_libraries(opensmx_sm9 PUBLIC opensmx_core)
+    list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm9)
+    list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm9)
+endif()
+
+# ----------------------------------------------------------------------------
+# 6. OpenSMX::opensmx (C++ umbrella) & guomi_gpu (backwards-compatible umbrella)
+# ----------------------------------------------------------------------------
+add_library(opensmx INTERFACE)
+add_library(OpenSMX::opensmx ALIAS opensmx)
+set_target_properties(opensmx PROPERTIES EXPORT_NAME opensmx)
+target_link_libraries(opensmx INTERFACE ${_OPENSMX_CPP_COMPONENTS})
+list(APPEND _OPENSMX_EXPORT_TARGETS opensmx)
+
+add_library(guomi_gpu INTERFACE)
+target_link_libraries(guomi_gpu INTERFACE opensmx)
+
+# ----------------------------------------------------------------------------
+# 7. OpenSMX::c_api — Stable C99 ABI Library (SOVERSION 1)
+# ----------------------------------------------------------------------------
+if(GUOMI_BUILD_C_API)
+    if(GUOMI_BUILD_SHARED_C_API)
+        add_library(opensmx_c SHARED src/c_api/opensmx_c.cpp)
+        target_compile_definitions(opensmx_c PRIVATE OPENSMX_C_BUILDING_SHARED)
+        set_target_properties(opensmx_c PROPERTIES
+            VERSION ${PROJECT_VERSION}
+            SOVERSION 1
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+            INSTALL_RPATH_USE_LINK_PATH TRUE
+        )
+        if(UNIX AND NOT APPLE)
+            target_link_options(opensmx_c PRIVATE -Wl,--exclude-libs,ALL)
+        endif()
+        target_link_libraries(opensmx_c PRIVATE ${_OPENSMX_CPP_COMPONENTS})
+    else()
+        add_library(opensmx_c STATIC src/c_api/opensmx_c.cpp)
+        target_link_libraries(opensmx_c PUBLIC ${_OPENSMX_CPP_COMPONENTS})
+    endif()
+    add_library(OpenSMX::c_api ALIAS opensmx_c)
+    opensmx_configure_lib(opensmx_c c_api)
+    list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_c)
+endif()
+
+# ----------------------------------------------------------------------------
+# 8. Internal Benchmark & Compliance Verification Drivers (NEVER installed!)
+# ----------------------------------------------------------------------------
+set(_OPENSMX_BENCH_DRIVERS "")
+if(GUOMI_ENABLE_CUDA AND (GUOMI_BUILD_TESTS OR GUOMI_BUILD_BENCHMARKS))
+    if(GUOMI_ENABLE_SM2)
+        add_library(opensmx_bench_sm2 STATIC src/backends/cuda/sm2/sm2_cuda.cu)
+        target_include_directories(opensmx_bench_sm2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(opensmx_bench_sm2 PUBLIC opensmx_sm2)
+        target_compile_options(opensmx_bench_sm2 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>)
+        list(APPEND _OPENSMX_BENCH_DRIVERS opensmx_bench_sm2)
+    endif()
+    if(GUOMI_ENABLE_SM3)
+        add_library(opensmx_bench_sm3 STATIC src/backends/cuda/sm3/sm3_cuda.cu)
+        target_include_directories(opensmx_bench_sm3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(opensmx_bench_sm3 PUBLIC opensmx_sm3)
+        target_compile_options(opensmx_bench_sm3 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>)
+        list(APPEND _OPENSMX_BENCH_DRIVERS opensmx_bench_sm3)
+    endif()
+    if(GUOMI_ENABLE_SM4)
+        add_library(opensmx_bench_sm4 STATIC src/backends/cuda/sm4/sm4_cuda.cu)
+        target_include_directories(opensmx_bench_sm4 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(opensmx_bench_sm4 PUBLIC opensmx_sm4)
+        target_compile_options(opensmx_bench_sm4 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>)
+        list(APPEND _OPENSMX_BENCH_DRIVERS opensmx_bench_sm4)
+    endif()
+    if(GUOMI_ENABLE_SM9)
+        add_library(opensmx_bench_sm9 STATIC src/backends/cuda/sm9/sm9_cuda.cu)
+        target_include_directories(opensmx_bench_sm9 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(opensmx_bench_sm9 PUBLIC opensmx_sm9)
+        target_compile_options(opensmx_bench_sm9 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>)
+        list(APPEND _OPENSMX_BENCH_DRIVERS opensmx_bench_sm9)
+    endif()
+    add_library(opensmx_bench_hooks OBJECT src/core/bench_hooks_register.cpp)
+    target_link_libraries(opensmx_bench_hooks PUBLIC ${_OPENSMX_CPP_COMPONENTS})
+endif()
+
+# ----------------------------------------------------------------------------
+# 9. CLI Tools (opensmx_calibrate)
+# ----------------------------------------------------------------------------
+if(GUOMI_BUILD_TOOLS)
+    add_executable(opensmx_calibrate tools/opensmx_calibrate.cpp)
+    target_link_libraries(opensmx_calibrate PRIVATE opensmx)
+    target_compile_options(opensmx_calibrate PRIVATE
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
     )
 endif()
 
-add_library(guomi_gpu STATIC
-    ${GUOMI_CORE_SOURCES}
-    ${GUOMI_CUDA_SOURCES}
-)
+# ----------------------------------------------------------------------------
+# 10. Tests (gated by GUOMI_BUILD_TESTS; OFF by default when used as subproject)
+# ----------------------------------------------------------------------------
+if(GUOMI_BUILD_TESTS)
+    # CPU-only reference & registry smoke test
+    if(GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4)
+        add_executable(test_cpu_smoke tests/test_cpu_smoke.cpp)
+        target_link_libraries(test_cpu_smoke PRIVATE opensmx)
+        add_test(NAME cpu_smoke COMMAND test_cpu_smoke)
+    endif()
 
-target_include_directories(guomi_gpu
-    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-if(GUOMI_ENABLE_CUDA)
-    target_compile_definitions(guomi_gpu PUBLIC GUOMI_ENABLE_CUDA)
-    target_link_libraries(guomi_gpu PUBLIC CUDA::cudart)
-endif()
-target_compile_options(guomi_gpu PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>
-    $<$<COMPILE_LANGUAGE:CXX>:-O3>
-)
+    # v13.0 Engineering test suite (workspace reuse, multi-stream concurrency, DER-to-bitmap,
+    # SM9 MPK cache, dynamic dispatcher, and C99 ABI sanity — works in partial & CPU-only builds too!)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_v13_engineering.cpp")
+        add_executable(test_v13_engineering tests/test_v13_engineering.cpp)
+        target_link_libraries(test_v13_engineering PRIVATE opensmx)
+        if(GUOMI_BUILD_C_API)
+            target_compile_definitions(test_v13_engineering PRIVATE GUOMI_BUILD_C_API)
+            target_link_libraries(test_v13_engineering PRIVATE opensmx_c)
+        endif()
+        target_compile_definitions(test_v13_engineering PRIVATE
+            OPENSMX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        target_compile_options(test_v13_engineering PRIVATE
+            $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
+        )
+        add_test(NAME v13_engineering COMMAND test_v13_engineering)
+    endif()
 
-include(CTest)
+    # Scope-safe baseline comparator negative-control regression test
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(NAME baseline_comparator_controls
+                 COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_baselines.py")
+    endif()
 
-# CPU-only reference & registry smoke test (always built, including -DGUOMI_ENABLE_CUDA=OFF)
-add_executable(test_cpu_smoke tests/test_cpu_smoke.cpp)
-target_link_libraries(test_cpu_smoke PRIVATE guomi_gpu)
-add_test(NAME cpu_smoke COMMAND test_cpu_smoke)
+    if(GUOMI_ENABLE_CUDA)
+        # Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
+        if(GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
+            add_executable(test_all tests/test_all.cu $<TARGET_OBJECTS:opensmx_bench_hooks>)
+            target_link_libraries(test_all PRIVATE ${_OPENSMX_BENCH_DRIVERS})
+            add_test(NAME compliance_all COMMAND test_all)
+        endif()
 
-# Scope-safe baseline comparator negative-control regression test (runs via Python3 if available)
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_FOUND)
-    add_test(NAME baseline_comparator_controls
-             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_baselines.py")
-endif()
+        # Sustained multi-stream stability & zero-leak soak test
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stability_soak.cpp")
+            add_executable(test_stability_soak tests/test_stability_soak.cpp)
+            target_link_libraries(test_stability_soak PRIVATE opensmx)
+            target_compile_options(test_stability_soak PRIVATE
+                $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
+            )
+            add_test(NAME v13_stability_soak COMMAND test_stability_soak --seconds 3 --streams 4)
+        endif()
 
-if(GUOMI_ENABLE_CUDA)
-    # Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
-    add_executable(test_all tests/test_all.cu)
-    target_link_libraries(test_all PRIVATE guomi_gpu)
-    add_test(NAME compliance_all COMMAND test_all)
-
-    # Unified benchmark runner (--algo all|sm2|sm3|sm4|sm9 --runs N [--json path])
-    add_executable(bench_all benchmarks/bench_all.cu)
-    target_include_directories(bench_all PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(bench_all PRIVATE guomi_gpu)
-
-    # Four symmetric peer per-algorithm benchmarks
-    foreach(ALGO sm2 sm3 sm4 sm9)
-        add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
-        target_include_directories(bench_${ALGO} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-        target_link_libraries(bench_${ALGO} PRIVATE guomi_gpu)
-    endforeach()
-
-    # Tier-3 Host-to-Host End-to-End benchmark (H2D + Kernel + D2H + Sync)
-    add_executable(bench_e2e benchmarks/bench_e2e.cu)
-    target_include_directories(bench_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(bench_e2e PRIVATE guomi_gpu)
-
-    # Minimal application integration example
-    add_executable(demo_guomi examples/demo_guomi.cpp)
-    target_link_libraries(demo_guomi PRIVATE guomi_gpu)
-    add_test(NAME integration_demo COMMAND demo_guomi)
-
-    # Optional GmSSL 3.x cross-library interoperability test suite (-DGUOMI_GMSSL_DIR=/path/to/GmSSL)
-    set(GUOMI_GMSSL_DIR "" CACHE PATH "Optional path to built GmSSL 3.x root directory for cross-library interop tests")
-    if(GUOMI_GMSSL_DIR)
-        if(EXISTS "${GUOMI_GMSSL_DIR}/include/gmssl/sm9.h")
-            find_library(GMSSL_LIB NAMES gmssl
-                PATHS "${GUOMI_GMSSL_DIR}/build/bin" "${GUOMI_GMSSL_DIR}/build/lib"
-                      "${GUOMI_GMSSL_DIR}/build" "${GUOMI_GMSSL_DIR}/lib" "${GUOMI_GMSSL_DIR}/lib64"
-                NO_DEFAULT_PATH)
-            if(GMSSL_LIB)
-                message(STATUS "[guomi-gpu] Enabling GmSSL 3.x cross-library interop target: ${GMSSL_LIB}")
-                add_executable(test_gmssl_interop tests/test_gmssl_interop.cu)
-                target_include_directories(test_gmssl_interop PRIVATE "${GUOMI_GMSSL_DIR}/include")
-                target_link_libraries(test_gmssl_interop PRIVATE guomi_gpu "${GMSSL_LIB}")
-                add_test(NAME gmssl_interop COMMAND test_gmssl_interop)
+        # Optional GmSSL 3.x cross-library interoperability test suite
+        set(GUOMI_GMSSL_DIR "" CACHE PATH "Optional path to built GmSSL 3.x root directory for cross-library interop tests")
+        if(GUOMI_GMSSL_DIR AND GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM9)
+            if(EXISTS "${GUOMI_GMSSL_DIR}/include/gmssl/sm9.h")
+                find_library(GMSSL_LIB NAMES gmssl
+                    PATHS "${GUOMI_GMSSL_DIR}/build/bin" "${GUOMI_GMSSL_DIR}/build/lib"
+                          "${GUOMI_GMSSL_DIR}/build" "${GUOMI_GMSSL_DIR}/lib" "${GUOMI_GMSSL_DIR}/lib64"
+                    NO_DEFAULT_PATH)
+                if(GMSSL_LIB)
+                    message(STATUS "[OpenSMX] Enabling GmSSL 3.x cross-library interop target: ${GMSSL_LIB}")
+                    add_executable(test_gmssl_interop tests/test_gmssl_interop.cu)
+                    target_include_directories(test_gmssl_interop PRIVATE "${GUOMI_GMSSL_DIR}/include")
+                    target_link_libraries(test_gmssl_interop PRIVATE opensmx "${GMSSL_LIB}")
+                    add_test(NAME gmssl_interop COMMAND test_gmssl_interop)
+                else()
+                    message(WARNING "[OpenSMX] GUOMI_GMSSL_DIR='${GUOMI_GMSSL_DIR}' has headers but libgmssl was not found; skipping test_gmssl_interop")
+                endif()
             else()
-                message(WARNING "[guomi-gpu] GUOMI_GMSSL_DIR='${GUOMI_GMSSL_DIR}' has headers but libgmssl was not found; skipping test_gmssl_interop")
+                message(WARNING "[OpenSMX] GUOMI_GMSSL_DIR='${GUOMI_GMSSL_DIR}' does not contain include/gmssl/sm9.h; skipping test_gmssl_interop")
             endif()
-        else()
-            message(WARNING "[guomi-gpu] GUOMI_GMSSL_DIR='${GUOMI_GMSSL_DIR}' does not contain include/gmssl/sm9.h; skipping test_gmssl_interop")
+        endif()
+    endif()
+endif()
+
+# ----------------------------------------------------------------------------
+# 11. Benchmarks & Examples (gated cleanly)
+# ----------------------------------------------------------------------------
+if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_BUILD_BENCHMARKS)
+        if(GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
+            add_executable(bench_all benchmarks/bench_all.cu $<TARGET_OBJECTS:opensmx_bench_hooks>)
+            target_include_directories(bench_all PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_link_libraries(bench_all PRIVATE ${_OPENSMX_BENCH_DRIVERS})
+
+            add_executable(bench_e2e benchmarks/bench_e2e.cu)
+            target_include_directories(bench_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+            target_link_libraries(bench_e2e PRIVATE opensmx)
+        endif()
+
+        foreach(ALGO sm2 sm3 sm4 sm9)
+            string(TOUPPER "${ALGO}" ALGO_UP)
+            if(GUOMI_ENABLE_${ALGO_UP})
+                add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
+                target_include_directories(bench_${ALGO} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+                target_link_libraries(bench_${ALGO} PRIVATE opensmx_bench_${ALGO})
+            endif()
+        endforeach()
+    endif()
+
+    if(GUOMI_BUILD_EXAMPLES AND GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
+        add_executable(demo_guomi examples/demo_guomi.cpp)
+        target_link_libraries(demo_guomi PRIVATE opensmx)
+        if(GUOMI_BUILD_TESTS)
+            add_test(NAME integration_demo COMMAND demo_guomi)
         endif()
     endif()
 
-    # Optional OpenSSL 3.x tools: verify active compiler+headers+OpenSSL::Crypto actually expose EVP_MD_fetch
-    # (catches mixed Conda 1.1.x headers + system OpenSSL 3.x library toolchains at configure time!)
+    # Optional OpenSSL 3.x targets (verify EVP_MD_fetch works with active toolchain)
     if(GUOMI_BUILD_CROSSOVER_BENCH OR GUOMI_BUILD_OPENSSL_DIFF)
         find_package(OpenSSL 3.0 REQUIRED)
         include(CheckCXXSourceCompiles)
@@ -170,27 +429,129 @@ if(GUOMI_ENABLE_CUDA)
         unset(CMAKE_REQUIRED_INCLUDES)
         if(NOT GUOMI_OPENSSL3_EVP_FETCH_WORKS)
             message(FATAL_ERROR
-                "[guomi-gpu] OpenSSL ${OPENSSL_VERSION} was found (${OPENSSL_INCLUDE_DIR}), but the active "
+                "[OpenSMX] OpenSSL ${OPENSSL_VERSION} was found (${OPENSSL_INCLUDE_DIR}), but the active "
                 "C++ compiler (${CMAKE_CXX_COMPILER}) failed to compile/link EVP_MD_fetch(). "
-                "This typically happens when a Conda/virtual environment injects OpenSSL 1.1.x headers or "
-                "compiler wrappers ahead of the system toolchain. Rebuild in a fresh build directory with "
-                "a clean system PATH (e.g., env -i PATH=/usr/bin:/bin:/usr/local/cuda/bin HOME=$HOME cmake ...).")
+                "Rebuild in a fresh build directory with a clean system PATH.")
         endif()
     endif()
 
-    # Optional paired OpenSSL 3 CPU-vs-GPU SM3 crossover & batch-latency sweep benchmark
-    if(GUOMI_BUILD_CROSSOVER_BENCH)
+    if(GUOMI_BUILD_CROSSOVER_BENCH AND GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
         find_package(OpenMP REQUIRED)
         add_executable(bench_crossover benchmarks/bench_crossover.cpp)
-        target_link_libraries(bench_crossover PRIVATE guomi_gpu OpenSSL::Crypto OpenMP::OpenMP_CXX)
-        message(STATUS "[guomi-gpu] Enabling bench_crossover (OpenSSL ${OPENSSL_VERSION} + OpenMP)")
+        target_link_libraries(bench_crossover PRIVATE opensmx OpenSSL::Crypto OpenMP::OpenMP_CXX)
+        message(STATUS "[OpenSMX] Enabling bench_crossover (OpenSSL ${OPENSSL_VERSION} + OpenMP)")
     endif()
 
-    # Optional independent OpenSSL 3.x cross-library differential test suite
-    if(GUOMI_BUILD_OPENSSL_DIFF)
+    if(GUOMI_BUILD_OPENSSL_DIFF AND GUOMI_BUILD_TESTS AND GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
         add_executable(test_openssl_diff tests/test_openssl_diff.cpp)
-        target_link_libraries(test_openssl_diff PRIVATE guomi_gpu OpenSSL::Crypto)
+        target_link_libraries(test_openssl_diff PRIVATE opensmx OpenSSL::Crypto)
         add_test(NAME openssl_diff COMMAND test_openssl_diff)
-        message(STATUS "[guomi-gpu] Enabling test_openssl_diff (OpenSSL ${OPENSSL_VERSION})")
+        message(STATUS "[OpenSMX] Enabling test_openssl_diff (OpenSSL ${OPENSSL_VERSION})")
+    endif()
+endif()
+
+# ----------------------------------------------------------------------------
+# 12. Standard CMake Install, find_package(OpenSMX), and pkg-config Export
+# ----------------------------------------------------------------------------
+if(GUOMI_INSTALL)
+    install(TARGETS ${_OPENSMX_EXPORT_TARGETS}
+        EXPORT OpenSMXTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    if(GUOMI_BUILD_TOOLS)
+        install(TARGETS opensmx_calibrate
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+    endif()
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/guomi_gpu
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        FILES_MATCHING PATTERN "*.h"
+    )
+
+    set(_OPENSMX_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/OpenSMX")
+    install(EXPORT OpenSMXTargets
+        FILE OpenSMXTargets.cmake
+        NAMESPACE OpenSMX::
+        DESTINATION ${_OPENSMX_CMAKE_INSTALL_DIR}
+    )
+
+    # Boolean literals for OpenSMXConfig.cmake
+    foreach(_OPT GUOMI_ENABLE_CUDA GUOMI_ENABLE_SM2 GUOMI_ENABLE_SM3 GUOMI_ENABLE_SM4 GUOMI_ENABLE_SM9 GUOMI_BUILD_C_API GUOMI_BUILD_SHARED_C_API)
+        if(${_OPT})
+            set(${_OPT}_BOOL TRUE)
+        else()
+            set(${_OPT}_BOOL FALSE)
+        endif()
+    endforeach()
+
+    configure_package_config_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenSMXConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/OpenSMXConfig.cmake
+        INSTALL_DESTINATION ${_OPENSMX_CMAKE_INSTALL_DIR}
+    )
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/OpenSMXConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/OpenSMXConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/OpenSMXConfigVersion.cmake
+        DESTINATION ${_OPENSMX_CMAKE_INSTALL_DIR}
+    )
+
+    # pkg-config files (relocatable via ${pcfiledir})
+    file(RELATIVE_PATH OPENSMX_PC_REL_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+    string(REGEX REPLACE "/$" "" OPENSMX_PC_REL_PREFIX "${OPENSMX_PC_REL_PREFIX}")
+    set(OPENSMX_PC_CFLAGS "")
+    set(OPENSMX_PC_LIBS "")
+    if(GUOMI_ENABLE_SM9)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_SM9")
+        string(APPEND OPENSMX_PC_LIBS " -lopensmx_sm9")
+    endif()
+    if(GUOMI_ENABLE_SM2)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_SM2")
+        string(APPEND OPENSMX_PC_LIBS " -lopensmx_sm2")
+    endif()
+    if(GUOMI_ENABLE_SM4)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_SM4")
+        string(APPEND OPENSMX_PC_LIBS " -lopensmx_sm4")
+    endif()
+    if(GUOMI_ENABLE_SM3)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_SM3")
+        string(APPEND OPENSMX_PC_LIBS " -lopensmx_sm3")
+    endif()
+    string(APPEND OPENSMX_PC_LIBS " -lopensmx_core")
+    set(OPENSMX_PC_LIBS_PRIVATE "-lpthread -lm")
+    set(OPENSMX_PC_C_LIBS_PRIVATE "")
+    if(GUOMI_ENABLE_CUDA)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_CUDA")
+        set(OPENSMX_PC_LIBS_PRIVATE "-L${CUDAToolkit_LIBRARY_DIR} -Wl,-rpath,${CUDAToolkit_LIBRARY_DIR} -lcudart -lpthread -lm")
+    endif()
+    if(GUOMI_BUILD_C_API AND NOT GUOMI_BUILD_SHARED_C_API)
+        set(OPENSMX_PC_C_LIBS_PRIVATE "${OPENSMX_PC_LIBS} ${OPENSMX_PC_LIBS_PRIVATE} -lstdc++")
+    endif()
+    string(STRIP "${OPENSMX_PC_CFLAGS}" OPENSMX_PC_CFLAGS)
+    string(STRIP "${OPENSMX_PC_LIBS}" OPENSMX_PC_LIBS)
+
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/opensmx.pc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/opensmx.pc
+        @ONLY
+    )
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/opensmx.pc
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+    )
+    if(GUOMI_BUILD_C_API)
+        configure_file(
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/opensmx-c.pc.in
+            ${CMAKE_CURRENT_BINARY_DIR}/opensmx-c.pc
+            @ONLY
+        )
+        install(FILES ${CMAKE_CURRENT_BINARY_DIR}/opensmx-c.pc
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+        )
     endif()
 endif()

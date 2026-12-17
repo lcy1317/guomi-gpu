@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/@OPENSMX_PC_REL_PREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: OpenSMX
+Description: Modular GPU-accelerated Chinese commercial cryptography library (SM2, SM3, SM4, SM9)
+Version: @PROJECT_VERSION@
+Cflags: -I${includedir} @OPENSMX_PC_CFLAGS@
+Libs: -L${libdir} @OPENSMX_PC_LIBS@
+Libs.private: @OPENSMX_PC_LIBS_PRIVATE@

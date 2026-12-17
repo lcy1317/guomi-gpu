@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <cstddef>
 #include "guomi_gpu/backend.h"
+#include "guomi_gpu/status.h"
+#include "guomi_gpu/workspace.h"
 
 namespace guomi {
 namespace sm2 {
@@ -50,6 +52,36 @@ bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
                                 const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
                                 const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
                                 const uint8_t* sigs64, uint8_t* valid_out, size_t n);
+
+// Reusable-workspace SM2 host APIs (typed Status, dedicated stream, zero per-call cudaMalloc after warm-up).
+Status pubkey_from_privkey(GpuWorkspace& ws, const uint8_t* privkeys32, uint8_t* pubkeys64_out, size_t n);
+Status sign_messages_batch(GpuWorkspace& ws,
+                           const uint8_t* privkeys32, const uint8_t* pubkeys64,
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                           uint8_t* sigs64_out, size_t n);
+Status verify_messages_batch_async(GpuWorkspace& ws,
+                                   const uint8_t* pubkeys64,
+                                   const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                                   const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                   const uint8_t* sigs64, uint8_t* valid_out, size_t n);
+Status verify_messages_batch(GpuWorkspace& ws,
+                             const uint8_t* pubkeys64,
+                             const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                             const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                             const uint8_t* sigs64, uint8_t* valid_out, size_t n);
+
+// DER-to-bitmap batched SM2 message verifier:
+//   - Decodes ASN.1 DER signatures strictly (ITU-T X.690) and verifies valid encodings on GPU.
+//   - Writes per-item VerifyCode into status_codes_out:
+//       VerifyCode::Valid (1), VerifyCode::InvalidSig (0), or VerifyCode::InvalidDer (2).
+//   - Malformed DER items do NOT abort the batch; returns non-Ok Status only on batch-level errors.
+Status verify_der_messages_batch(GpuWorkspace& ws,
+                                 const uint8_t* pubkeys64,
+                                 const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                                 const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                 const uint8_t* ders, const size_t* der_offsets, const size_t* der_lengths,
+                                 uint8_t* status_codes_out, size_t n);
 
 // Verify GM/T 0003-2012 SM2 standard test vectors on CUDA
 bool verify_sm2_cuda(bool verbose = true);

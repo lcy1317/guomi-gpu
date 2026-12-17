@@ -1,0 +1,671 @@
+#include "guomi_gpu/backend.h"
+#include "guomi_gpu/dispatcher.h"
+#include "guomi_gpu/status.h"
+#include "guomi_gpu/workspace.h"
+
+#ifdef GUOMI_ENABLE_SM3
+#include "guomi_gpu/sm3.h"
+#endif
+#ifdef GUOMI_ENABLE_SM4
+#include "guomi_gpu/sm4.h"
+#endif
+#ifdef GUOMI_ENABLE_SM2
+#include "guomi_gpu/sm2.h"
+#endif
+#ifdef GUOMI_ENABLE_SM9
+#include "guomi_gpu/sm9.h"
+#endif
+#ifdef GUOMI_BUILD_C_API
+#include "guomi_gpu/opensmx_c.h"
+#endif
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifndef OPENSMX_SOURCE_DIR
+#define OPENSMX_SOURCE_DIR "."
+#endif
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { \
+        std::fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); \
+        return false; \
+    } \
+} while (0)
+
+using namespace guomi;
+
+static bool test_version_and_status() {
+    CHECK(OPENSMX_VERSION_MAJOR == 13, "major version must be 13");
+    CHECK(OPENSMX_ABI_VERSION == 1, "ABI version must be 1");
+    CHECK(std::strcmp(status_string(Status::Ok), "ok") == 0, "status_string(Ok)");
+    CHECK(std::strcmp(status_string(Status::Busy), "stream_busy") == 0, "status_string(Busy)");
+    CHECK(std::strcmp(status_string(Status::NotSupported), "not_supported") == 0, "status_string(NotSupported)");
+
+    // Workspace move semantics (works both with and without CUDA)
+    GpuWorkspace w1;
+    GpuWorkspace w2(std::move(w1));
+    GpuWorkspace w3;
+    w3 = std::move(w2);
+    if (BackendSelector::is_available(BackendType::Cuda)) {
+        CHECK(w3.is_valid(), "workspace must be valid when CUDA available");
+        CHECK(w3.synchronize() == Status::Ok, "empty workspace sync must succeed");
+        CHECK(w3.query_ready() == Status::Ok, "empty workspace query_ready must be Ok");
+    } else {
+        CHECK(!w3.is_valid(), "workspace must report invalid when CUDA unavailable");
+        CHECK(w3.synchronize() == Status::NotAvailable, "CPU-only workspace sync must return NotAvailable");
+        CHECK(w3.query_ready() == Status::NotAvailable, "CPU-only workspace query_ready must return NotAvailable");
+    }
+    w3.reset_buffers();
+    w3.release();
+    std::printf("[v13 Test] Version, Status & Workspace lifecycle : PASS\n");
+    return true;
+}
+
+static bool test_dispatcher_csv_json_budget() {
+    DynamicDispatcher disp;
+    const std::string csv_path = std::string(OPENSMX_SOURCE_DIR) + "/benchmarks/results/v12_4_paired_sm3_5060ti.csv";
+    Status st = disp.import_paired_sm3_csv(csv_path, 1024);
+    CHECK(st == Status::Ok, "import_paired_sm3_csv must succeed");
+
+    const OpCalibration* cal = disp.profile().find(OpKind::Sm3Hash);
+    CHECK(cal != nullptr, "SM3 calibration must exist after CSV import");
+    CHECK(cal->crossover_batch == 512u, "5060 Ti paired SM3 CSV crossover must be 512");
+    CHECK(cal->points.size() >= 10u, "expected >=10 batch points");
+
+    size_t rec_1ms = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0);
+    CHECK(rec_1ms == 8192u, "1ms p95 budget max batch on 5060 Ti CSV must be 8192");
+
+    size_t rec_1ms_q500 = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 500.0);
+    CHECK(rec_1ms_q500 == 4096u, "1ms budget with 500us queue wait must recommend 4096");
+
+    if (BackendSelector::is_available(BackendType::Cuda)) {
+        auto d_small = disp.select(OpKind::Sm3Hash, 64, 64 * 1024);
+        CHECK(d_small.backend == BackendType::Cpu, "batch 64 must select CPU");
+
+        auto d_large = disp.select(OpKind::Sm3Hash, 2048, 2048 * 1024);
+        CHECK(d_large.backend == BackendType::Cuda && d_large.meets_budget, "batch 2048 must select CUDA");
+
+        DispatchConstraints tight{};
+        tight.max_p95_us = 1000.0;
+        auto d_fit = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, tight);
+        CHECK(d_fit.backend == BackendType::Cuda && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
+
+        auto d_over = disp.select(OpKind::Sm3Hash, 16384, 16384 * 1024, tight);
+        CHECK(!d_over.meets_budget, "batch 16384 must flag meets_budget=false under 1ms p95 budget");
+
+        // Forced backend override
+        DispatchConstraints force_cpu{};
+        force_cpu.force_backend = BackendType::Cpu;
+        auto d_fcpu = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, force_cpu);
+        CHECK(d_fcpu.backend == BackendType::Cpu, "force_backend=Cpu must override curve");
+    } else {
+        auto d_cpu = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024);
+        CHECK(d_cpu.backend == BackendType::Cpu, "CPU-only build must always route to CPU");
+    }
+
+    // JSON round-trip test
+    const std::string tmp_json = "/tmp/opensmx_v13_test_profile.json";
+    CHECK(disp.save_profile(tmp_json) == Status::Ok, "save_profile JSON must succeed");
+    DynamicDispatcher disp2;
+    CHECK(disp2.load_profile(tmp_json) == Status::Ok, "load_profile JSON must succeed");
+    std::remove(tmp_json.c_str());
+
+    const OpCalibration* cal2 = disp2.profile().find(OpKind::Sm3Hash);
+    CHECK(cal2 != nullptr && cal2->crossover_batch == 512u, "JSON round-trip crossover mismatch");
+    CHECK(disp2.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0) == 8192u, "JSON round-trip budget mismatch");
+
+    // dispatch_custom callback routing test
+    int cpu_called = 0, gpu_called = 0;
+    Status dst = disp2.dispatch_custom(
+        OpKind::Sm3Hash, 32, 32 * 1024, DispatchConstraints{},
+        [&]() { ++cpu_called; return Status::Ok; },
+        [&]() { ++gpu_called; return Status::Ok; });
+    CHECK(dst == Status::Ok && cpu_called == 1 && gpu_called == 0, "dispatch_custom small batch -> CPU");
+
+    std::printf("[v13 Test] DynamicDispatcher CSV/JSON/budget     : PASS\n");
+    return true;
+}
+
+#ifdef GUOMI_ENABLE_SM3
+static bool test_sm3_workspace_and_dispatch() {
+    const size_t N = 1024;
+    const size_t L = 257;
+    std::vector<uint8_t> msgs(N * L);
+    std::vector<size_t> off(N), len(N, L);
+    for (size_t i = 0; i < msgs.size(); ++i) msgs[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+    for (size_t i = 0; i < N; ++i) off[i] = i * L;
+
+    std::vector<uint8_t> d_cpu(N * 32), d_gpu(N * 32), d_disp(N * 32);
+    CHECK(sm3::hash_messages_batch_cpu(msgs.data(), off.data(), len.data(), d_cpu.data(), N) == Status::Ok,
+          "SM3 CPU batch must succeed");
+
+    DynamicDispatcher disp;
+    if (!BackendSelector::is_available(BackendType::Cuda)) {
+        DispatchDecision dec{};
+        CHECK(disp.sm3_hash_batch(nullptr, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec) == Status::Ok,
+              "SM3 dispatcher CPU-only must succeed");
+        CHECK(dec.backend == BackendType::Cpu, "SM3 CPU-only must select Cpu");
+        CHECK(std::memcmp(d_cpu.data(), d_disp.data(), N * 32) == 0, "SM3 CPU-only digest mismatch");
+        std::printf("[v13 Test] SM3 Dispatcher (CPU-only)             : PASS\n");
+        return true;
+    }
+
+    GpuWorkspace ws;
+    // First call allocates buffers
+    CHECK(sm3::hash_messages_batch(ws, msgs.data(), off.data(), len.data(), d_gpu.data(), N) == Status::Ok,
+          "SM3 GPU workspace batch #1");
+    CHECK(std::memcmp(d_cpu.data(), d_gpu.data(), N * 32) == 0, "SM3 GPU #1 mismatch vs CPU");
+
+    auto st1 = ws.stats();
+    CHECK(st1.current_device_bytes > 0 && st1.alloc_count > 0, "SM3 workspace should allocate once");
+
+    // 10 repeated calls must perform ZERO additional cudaMalloc!
+    for (int iter = 0; iter < 10; ++iter) {
+        std::fill(d_gpu.begin(), d_gpu.end(), 0u);
+        CHECK(sm3::hash_messages_batch_async(ws, msgs.data(), off.data(), len.data(), d_gpu.data(), N) == Status::Ok,
+              "SM3 async launch");
+        CHECK(ws.synchronize() == Status::Ok, "SM3 async synchronize");
+        CHECK(std::memcmp(d_cpu.data(), d_gpu.data(), N * 32) == 0, "SM3 async result mismatch");
+    }
+    auto st2 = ws.stats();
+    CHECK(st2.alloc_count == st1.alloc_count, "zero reallocations expected on warm SM3 workspace");
+    CHECK(st2.reuse_hits >= st1.reuse_hits + 10u, "workspace reuse_hits must increment");
+
+    // Release and verify seamless re-allocation
+    ws.release();
+    CHECK(ws.stats().current_device_bytes == 0, "release() must free device arena");
+    CHECK(sm3::hash_messages_batch(ws, msgs.data(), off.data(), len.data(), d_gpu.data(), N) == Status::Ok,
+          "SM3 after release() must reallocate cleanly");
+    CHECK(std::memcmp(d_cpu.data(), d_gpu.data(), N * 32) == 0, "SM3 post-release mismatch");
+
+    // Failure recovery on same workspace
+    CHECK(sm3::hash_messages_batch(ws, nullptr, off.data(), len.data(), d_gpu.data(), N) == Status::InvalidArg,
+          "SM3 null msgs must return InvalidArgument");
+    CHECK(sm3::hash_messages_batch(ws, msgs.data(), off.data(), len.data(), d_gpu.data(), N) == Status::Ok,
+          "SM3 workspace must recover cleanly after InvalidArgument");
+
+    // Live SM3 calibrator + dynamic execution (small -> CPU, large -> CUDA)
+    CHECK(disp.calibrate_sm3(ws, 1024, 3) == Status::Ok, "live calibrate_sm3 must succeed");
+    DispatchDecision dec_small{}, dec_large{};
+    CHECK(disp.sm3_hash_batch(&ws, msgs.data(), off.data(), len.data(), d_disp.data(), 1, {}, &dec_small) == Status::Ok,
+          "dispatcher SM3 N=1");
+    CHECK(dec_small.backend == BackendType::Cpu, "N=1 SM3 must route to CPU");
+    CHECK(std::memcmp(d_cpu.data(), d_disp.data(), 32) == 0, "N=1 SM3 digest mismatch");
+
+    CHECK(disp.sm3_hash_batch(&ws, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec_large) == Status::Ok,
+          "dispatcher SM3 N=1024");
+    CHECK(dec_large.backend == BackendType::Cuda, "N=1024 SM3 must route to CUDA");
+    CHECK(std::memcmp(d_cpu.data(), d_disp.data(), N * 32) == 0, "N=1024 SM3 digest mismatch");
+
+    std::printf("[v13 Test] SM3 Workspace reuse, async & dispatch : PASS (allocs=%zu, reuse_hits=%zu)\n",
+                st2.alloc_count, st2.reuse_hits);
+    return true;
+}
+#endif
+
+#ifdef GUOMI_ENABLE_SM4
+static bool test_sm4_workspace_and_dispatch() {
+    const uint8_t key[16] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
+    const uint8_t iv[16]  = {0xf0,0xe1,0xd2,0xc3,0xb4,0xa5,0x96,0x87,0x78,0x69,0x5a,0x4b,0x3c,0x2d,0x1e,0x0f};
+    const size_t N_BYTES = 131072; // 128 KiB (8192 blocks)
+    std::vector<uint8_t> pt(N_BYTES), ct_cpu(N_BYTES), ct_gpu(N_BYTES), rt(N_BYTES);
+    for (size_t i = 0; i < N_BYTES; ++i) pt[i] = (uint8_t)((i * 73u + 5u) & 0xFFu);
+
+    sm4::Sm4CtrState st_cpu{};
+    sm4::sm4_ctr_init(st_cpu, key, iv, sm4::CtrMode::CTR128);
+    CHECK(sm4::sm4_ctr_crypt_cpu(st_cpu, pt.data(), ct_cpu.data(), N_BYTES) == Status::Ok, "SM4-CTR CPU");
+
+    if (!BackendSelector::is_available(BackendType::Cuda)) {
+        DynamicDispatcher disp;
+        sm4::Sm4CtrState st_d{};
+        sm4::sm4_ctr_init(st_d, key, iv, sm4::CtrMode::CTR128);
+        DispatchDecision dec{};
+        CHECK(disp.sm4_ctr_crypt(nullptr, st_d, pt.data(), ct_gpu.data(), N_BYTES, false, {}, &dec) == Status::Ok,
+              "SM4-CTR dispatcher CPU-only");
+        CHECK(dec.backend == BackendType::Cpu && std::memcmp(ct_cpu.data(), ct_gpu.data(), N_BYTES) == 0,
+              "SM4-CTR CPU-only mismatch");
+        std::printf("[v13 Test] SM4 Dispatcher (CPU-only)             : PASS\n");
+        return true;
+    }
+
+    GpuWorkspace ws;
+    // Segmented CTR streaming on workspace (odd chunk sizes + large chunk)
+    sm4::Sm4CtrState st_gpu{};
+    sm4::sm4_ctr_init(st_gpu, key, iv, sm4::CtrMode::CTR128);
+    CHECK(sm4::ctr_crypt(ws, st_gpu, pt.data(), ct_gpu.data(), 13) == Status::Ok, "SM4-CTR seg 1");
+    CHECK(sm4::ctr_crypt(ws, st_gpu, pt.data() + 13, ct_gpu.data() + 13, 37) == Status::Ok, "SM4-CTR seg 2");
+    CHECK(sm4::ctr_crypt(ws, st_gpu, pt.data() + 50, ct_gpu.data() + 50, N_BYTES - 50) == Status::Ok, "SM4-CTR seg 3");
+    CHECK(std::memcmp(ct_cpu.data(), ct_gpu.data(), N_BYTES) == 0, "SM4-CTR workspace segmented mismatch");
+
+    // Async ECB encrypt + decrypt roundtrip
+    CHECK(sm4::ecb_crypt_async(ws, key, pt.data(), ct_gpu.data(), N_BYTES, false) == Status::Ok, "SM4-ECB async enc");
+    CHECK(ws.synchronize() == Status::Ok, "SM4-ECB async enc sync");
+    CHECK(sm4::ecb_crypt_async(ws, key, ct_gpu.data(), rt.data(), N_BYTES, true) == Status::Ok, "SM4-ECB async dec");
+    CHECK(ws.synchronize() == Status::Ok, "SM4-ECB async dec sync");
+    CHECK(std::memcmp(pt.data(), rt.data(), N_BYTES) == 0, "SM4-ECB async roundtrip mismatch");
+
+    // Live SM4 calibrator + dispatcher
+    DynamicDispatcher disp;
+    CHECK(disp.calibrate_sm4(ws, OpKind::Sm4Ctr, 3) == Status::Ok, "calibrate_sm4 CTR");
+    DispatchDecision dec_s{}, dec_l{};
+    sm4::Sm4CtrState s1{}, s2{};
+    sm4::sm4_ctr_init(s1, key, iv, sm4::CtrMode::CTR128);
+    sm4::sm4_ctr_init(s2, key, iv, sm4::CtrMode::CTR128);
+    CHECK(disp.sm4_ctr_crypt(&ws, s1, pt.data(), rt.data(), 256, false, {}, &dec_s) == Status::Ok, "disp SM4 small");
+    CHECK(dec_s.backend == BackendType::Cpu, "256B SM4-CTR must route to CPU");
+    CHECK(std::memcmp(ct_cpu.data(), rt.data(), 256) == 0, "disp SM4 small mismatch");
+
+    CHECK(disp.sm4_ctr_crypt(&ws, s2, pt.data(), rt.data(), N_BYTES, false, {}, &dec_l) == Status::Ok, "disp SM4 large");
+    CHECK(dec_l.backend == BackendType::Cuda, "128KiB SM4-CTR must route to CUDA");
+    CHECK(std::memcmp(ct_cpu.data(), rt.data(), N_BYTES) == 0, "disp SM4 large mismatch");
+
+    std::printf("[v13 Test] SM4 Workspace, async ECB & dispatch   : PASS\n");
+    return true;
+}
+#endif
+
+#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+static bool test_sm2_der_bitmap_and_async() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+
+    const size_t N = 16;
+    std::vector<uint8_t> priv(N * 32, 0u), pub(N * 64, 0u), sigs(N * 64, 0u);
+    for (size_t i = 0; i < N; ++i) {
+        priv[i * 32 + 31] = (uint8_t)(i + 7u);
+        priv[i * 32 + 15] = (uint8_t)(0x40u + i);
+    }
+
+    GpuWorkspace ws;
+    CHECK(sm2::pubkey_from_privkey(ws, priv.data(), pub.data(), N) == Status::Ok, "SM2 pubkey_from_privkey");
+
+    std::vector<uint8_t> ids, msgs;
+    std::vector<size_t> ioff(N), ilen(N), moff(N), mlen(N);
+    const char* id_str = sm2::DEFAULT_ID;
+    size_t id_l = std::strlen(id_str);
+    for (size_t i = 0; i < N; ++i) {
+        ioff[i] = ids.size();
+        ilen[i] = id_l;
+        ids.insert(ids.end(), id_str, id_str + id_l);
+
+        std::string m = "OpenSMX v13.0 DER-to-bitmap test message #" + std::to_string(i);
+        moff[i] = msgs.size();
+        mlen[i] = m.size();
+        msgs.insert(msgs.end(), m.begin(), m.end());
+    }
+
+    CHECK(sm2::sign_messages_batch(ws, priv.data(), pub.data(),
+                                   ids.data(), ioff.data(), ilen.data(),
+                                   msgs.data(), moff.data(), mlen.data(),
+                                   sigs.data(), N) == Status::Ok, "SM2 sign_messages_batch");
+
+    // Async raw verify
+    std::vector<uint8_t> valid(N, 0u);
+    CHECK(sm2::verify_messages_batch_async(ws, pub.data(),
+                                           ids.data(), ioff.data(), ilen.data(),
+                                           msgs.data(), moff.data(), mlen.data(),
+                                           sigs.data(), valid.data(), N) == Status::Ok, "SM2 async verify");
+    CHECK(ws.synchronize() == Status::Ok, "SM2 async verify sync");
+    for (size_t i = 0; i < N; ++i) CHECK(valid[i] == 1u, "SM2 valid sig must pass");
+
+    // Build mixed DER batch:
+    //   [0..7]   valid DER signatures                       -> VerifyCode::Valid (1)
+    //   [8..11]  valid DER encoding of tampered signature   -> VerifyCode::InvalidSig (0)
+    //   [12..15] malformed DER encodings                    -> VerifyCode::InvalidDer (2)
+    std::vector<uint8_t> ders;
+    std::vector<size_t> doff(N), dlen(N);
+    const uint8_t bad_der_0[] = {0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01}; // negative r
+    const uint8_t bad_der_1[] = {0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01}; // non-minimal pad
+    const uint8_t bad_der_2[] = {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01}; // zero r
+    const uint8_t bad_der_3[] = {0x30, 0x10, 0x02, 0x01, 0x01}; // truncated
+
+    for (size_t i = 0; i < N; ++i) {
+        doff[i] = ders.size();
+        if (i < 12) {
+            uint8_t raw[64];
+            std::memcpy(raw, sigs.data() + i * 64, 64);
+            if (i >= 8) raw[31] ^= 0x01u; // tamper r
+            uint8_t der_buf[80];
+            size_t dl = sizeof(der_buf);
+            CHECK(sm2::sig_raw_to_der_cpu(raw, der_buf, &dl), "sig_raw_to_der_cpu");
+            dlen[i] = dl;
+            ders.insert(ders.end(), der_buf, der_buf + dl);
+        } else {
+            const uint8_t* ptr = (i == 12) ? bad_der_0 : (i == 13) ? bad_der_1 : (i == 14) ? bad_der_2 : bad_der_3;
+            size_t dl = (i == 12) ? sizeof(bad_der_0) : (i == 13) ? sizeof(bad_der_1) : (i == 14) ? sizeof(bad_der_2) : sizeof(bad_der_3);
+            dlen[i] = dl;
+            ders.insert(ders.end(), ptr, ptr + dl);
+        }
+    }
+
+    std::vector<uint8_t> codes(N, 0xFFu);
+    CHECK(sm2::verify_der_messages_batch(ws, pub.data(),
+                                         ids.data(), ioff.data(), ilen.data(),
+                                         msgs.data(), moff.data(), mlen.data(),
+                                         ders.data(), doff.data(), dlen.data(),
+                                         codes.data(), N) == Status::Ok,
+          "SM2 DER-to-bitmap must NOT abort on malformed DER items");
+
+    for (size_t i = 0; i < 8; ++i)  CHECK(codes[i] == (uint8_t)VerifyCode::Valid,      "expected VerifyCode::Valid");
+    for (size_t i = 8; i < 12; ++i) CHECK(codes[i] == (uint8_t)VerifyCode::InvalidSig, "expected VerifyCode::InvalidSig");
+    for (size_t i = 12; i < 16; ++i) CHECK(codes[i] == (uint8_t)VerifyCode::InvalidDer, "expected VerifyCode::InvalidDer");
+
+    // Batch where ALL items have malformed DER -> still returns Status::Ok with all InvalidDer!
+    std::vector<size_t> all_bad_off(4), all_bad_len(4);
+    for (size_t i = 0; i < 4; ++i) { all_bad_off[i] = doff[12 + i]; all_bad_len[i] = dlen[12 + i]; }
+    std::vector<uint8_t> codes4(4, 0xFFu);
+    CHECK(sm2::verify_der_messages_batch(ws, pub.data(),
+                                         ids.data(), ioff.data(), ilen.data(),
+                                         msgs.data(), moff.data(), mlen.data(),
+                                         ders.data(), all_bad_off.data(), all_bad_len.data(),
+                                         codes4.data(), 4) == Status::Ok,
+          "all-InvalidDer batch must still return Status::Ok");
+    for (size_t i = 0; i < 4; ++i) CHECK(codes4[i] == (uint8_t)VerifyCode::InvalidDer, "expected all InvalidDer");
+
+    // Batch-level error separation + clean recovery on same workspace
+    CHECK(sm2::verify_der_messages_batch(ws, nullptr, ids.data(), ioff.data(), ilen.data(),
+                                         msgs.data(), moff.data(), mlen.data(),
+                                         ders.data(), doff.data(), dlen.data(),
+                                         codes.data(), N) == Status::InvalidArg,
+          "null pubkeys64 must return InvalidArgument");
+    CHECK(sm2::verify_der_messages_batch(ws, pub.data(),
+                                         ids.data(), ioff.data(), ilen.data(),
+                                         msgs.data(), moff.data(), mlen.data(),
+                                         ders.data(), doff.data(), dlen.data(),
+                                         codes.data(), N) == Status::Ok,
+          "SM2 workspace must recover cleanly after batch-level error");
+
+    std::printf("[v13 Test] SM2 DER-to-bitmap & async verify      : PASS\n");
+    return true;
+}
+#endif
+
+#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+static bool test_sm9_workspace_mpk_cache() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+
+    const uint8_t ksA[32] = {
+        0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
+        0x80,0xCE,0x0B,0x66,0x34,0x0F,0x31,0x9F,0x34,0x8A,0x1D,0x5B,0x1F,0x2D,0xC5,0xF4
+    };
+    const uint8_t ksB[32] = {
+        0x00,0x02,0x41,0xF8,0x95,0x6A,0xE8,0x96,0x56,0xDC,0x65,0xD6,0x98,0xF1,0x3D,0x05,
+        0x91,0xDF,0x1C,0x77,0x45,0x10,0x42,0xA0,0x45,0x9B,0x2E,0x6C,0x20,0x3E,0xD6,0x05
+    };
+    uint8_t ppubsA[129], ppubsB[129];
+    CHECK(sm9::sm9_ibs_master_pubkey_cuda(ksA, ppubsA), "SM9 IBS MPK A");
+    CHECK(sm9::sm9_ibs_master_pubkey_cuda(ksB, ppubsB), "SM9 IBS MPK B");
+
+    const size_t N = 16;
+    std::vector<uint8_t> ids, msgs;
+    std::vector<size_t> ioff(N), ilen(N), moff(N), mlen(N);
+    for (size_t i = 0; i < N; ++i) {
+        std::string id = "alice_" + std::to_string(i) + "@opensmx.org";
+        ioff[i] = ids.size(); ilen[i] = id.size();
+        ids.insert(ids.end(), id.begin(), id.end());
+        std::string m = "SM9 workspace cache test payload #" + std::to_string(i);
+        moff[i] = msgs.size(); mlen[i] = m.size();
+        msgs.insert(msgs.end(), m.begin(), m.end());
+    }
+
+    std::vector<uint8_t> dsaA(N * 65), dsaB(N * 65);
+    CHECK(sm9::sm9_ibs_keygen_batch_cuda(ksA, ids.data(), ioff.data(), ilen.data(), dsaA.data(), N), "SM9 keygen A");
+    CHECK(sm9::sm9_ibs_keygen_batch_cuda(ksB, ids.data(), ioff.data(), ilen.data(), dsaB.data(), N), "SM9 keygen B");
+
+    GpuWorkspace ws;
+    std::vector<uint8_t> hA(N * 32), sA(N * 65), vA(N, 0u);
+    CHECK(sm9::ibs_sign_batch(ws, ppubsA, dsaA.data(), msgs.data(), moff.data(), mlen.data(), hA.data(), sA.data(), N) == Status::Ok,
+          "SM9 IBS sign A");
+    auto st1 = ws.stats();
+    CHECK(st1.sm9_mpk_cache_misses == 1u && st1.sm9_mpk_cache_hits == 0u, "first ppubsA must miss MPK cache once");
+
+    // First verify lazily populates p2_tbl (keeping cached gt_tbl); second verify + async verify must HIT!
+    CHECK(sm9::ibs_verify_batch(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
+                                msgs.data(), moff.data(), mlen.data(),
+                                hA.data(), sA.data(), vA.data(), N) == Status::Ok, "SM9 IBS verify A #1");
+    for (size_t i = 0; i < N; ++i) CHECK(vA[i] == 1u, "SM9 IBS verify A #1 valid");
+
+    auto st_after_v1 = ws.stats();
+    std::fill(vA.begin(), vA.end(), 0u);
+    CHECK(sm9::ibs_verify_batch_async(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
+                                      msgs.data(), moff.data(), mlen.data(),
+                                      hA.data(), sA.data(), vA.data(), N) == Status::Ok, "SM9 IBS async verify A");
+    CHECK(ws.synchronize() == Status::Ok, "SM9 IBS async sync");
+    for (size_t i = 0; i < N; ++i) CHECK(vA[i] == 1u, "SM9 IBS async verify A valid");
+
+    // Sign A again must also HIT cached ppubsA gt_tbl!
+    CHECK(sm9::ibs_sign_batch(ws, ppubsA, dsaA.data(), msgs.data(), moff.data(), mlen.data(), hA.data(), sA.data(), N) == Status::Ok,
+          "SM9 IBS sign A #2 (cached)");
+    auto st2 = ws.stats();
+    CHECK(st2.sm9_mpk_cache_misses == st_after_v1.sm9_mpk_cache_misses &&
+          st2.sm9_mpk_cache_hits == st_after_v1.sm9_mpk_cache_hits + 2u,
+          "ppubsA reuse must hit cache twice without additional misses");
+
+    // Switch master key to B -> must miss and NOT return stale A results!
+    std::vector<uint8_t> hB(N * 32), sB(N * 65), vB(N, 0u), vWrong(N, 1u);
+    CHECK(sm9::ibs_sign_batch(ws, ppubsB, dsaB.data(), msgs.data(), moff.data(), mlen.data(), hB.data(), sB.data(), N) == Status::Ok,
+          "SM9 IBS sign B");
+    CHECK(sm9::ibs_verify_batch(ws, ppubsB, ids.data(), ioff.data(), ilen.data(),
+                                msgs.data(), moff.data(), mlen.data(),
+                                hB.data(), sB.data(), vB.data(), N) == Status::Ok, "SM9 IBS verify B");
+    auto st_b_warm = ws.stats();
+    CHECK(sm9::ibs_verify_batch(ws, ppubsB, ids.data(), ioff.data(), ilen.data(),
+                                msgs.data(), moff.data(), mlen.data(),
+                                hA.data(), sA.data(), vWrong.data(), N) == Status::Ok, "SM9 cross-key verify");
+    for (size_t i = 0; i < N; ++i) {
+        CHECK(vB[i] == 1u, "SM9 B sig under B must pass");
+        CHECK(vWrong[i] == 0u, "SM9 A sig under B must fail");
+    }
+    auto st3 = ws.stats();
+    CHECK(st3.sm9_mpk_cache_misses > st2.sm9_mpk_cache_misses &&
+          st3.sm9_mpk_cache_hits == st_b_warm.sm9_mpk_cache_hits + 1u,
+          "key switch must refresh cache then hit on subsequent verify");
+
+    // IBE KEM encap/decap workspace + ppube65 cache check
+    const uint8_t ke[32] = {
+        0x00,0x01,0xED,0xEE,0x37,0x78,0xF4,0x41,0xF8,0xDE,0xA3,0xD9,0xFA,0x0A,0xCC,0x4E,
+        0x07,0xEE,0x36,0xC9,0x3F,0x9A,0x08,0x61,0x8A,0xF4,0xAD,0x85,0xCE,0xDE,0x1C,0x22
+    };
+    uint8_t ppube[65];
+    CHECK(sm9::sm9_ibe_master_pubkey_cuda(ke, ppube), "SM9 IBE MPK");
+    std::vector<uint8_t> deb(N * 129), c65(N * 65), k_enc(N * 32), k_dec(N * 32);
+    CHECK(sm9::sm9_ibe_keygen_batch_cuda(ke, ids.data(), ioff.data(), ilen.data(), deb.data(), N), "SM9 IBE keygen");
+    CHECK(sm9::ibe_kem_encap_batch(ws, ppube, ids.data(), ioff.data(), ilen.data(), 32, c65.data(), k_enc.data(), N) == Status::Ok,
+          "SM9 IBE encap #1");
+    auto st_ibe1 = ws.stats();
+    CHECK(sm9::ibe_kem_encap_batch(ws, ppube, ids.data(), ioff.data(), ilen.data(), 32, c65.data(), k_enc.data(), N) == Status::Ok,
+          "SM9 IBE encap #2 (cached ppube)");
+    CHECK(sm9::ibe_kem_decap_batch(ws, deb.data(), ids.data(), ioff.data(), ilen.data(), c65.data(), 32, k_dec.data(), N) == Status::Ok,
+          "SM9 IBE decap");
+    CHECK(std::memcmp(k_enc.data(), k_dec.data(), N * 32) == 0, "SM9 IBE KEM key mismatch");
+
+    auto st4 = ws.stats();
+    CHECK(st4.sm9_mpk_cache_misses == st_ibe1.sm9_mpk_cache_misses &&
+          st4.sm9_mpk_cache_hits == st_ibe1.sm9_mpk_cache_hits + 1u,
+          "IBE ppube65 second encap must hit cache");
+
+    std::printf("[v13 Test] SM9 Workspace MPK cache & async verify: PASS (hits=%zu, misses=%zu)\n",
+                st4.sm9_mpk_cache_hits, st4.sm9_mpk_cache_misses);
+    return true;
+}
+#endif
+
+#ifdef GUOMI_ENABLE_CUDA
+static bool test_multistream_concurrency() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> workers;
+
+#ifdef GUOMI_ENABLE_SM3
+    workers.emplace_back([&]() {
+        GpuWorkspace ws;
+        const size_t N = 512, L = 192;
+        std::vector<uint8_t> m(N * L), d_ref(N * 32), d_gpu(N * 32);
+        std::vector<size_t> off(N), len(N, L);
+        for (size_t i = 0; i < m.size(); ++i) m[i] = (uint8_t)(i * 19u + 3u);
+        for (size_t i = 0; i < N; ++i) off[i] = i * L;
+        sm3::hash_messages_batch_cpu(m.data(), off.data(), len.data(), d_ref.data(), N);
+        for (int it = 0; it < 20; ++it) {
+            if (sm3::hash_messages_batch(ws, m.data(), off.data(), len.data(), d_gpu.data(), N) != Status::Ok ||
+                std::memcmp(d_ref.data(), d_gpu.data(), N * 32) != 0) {
+                ok.store(false);
+                return;
+            }
+        }
+    });
+#endif
+
+#ifdef GUOMI_ENABLE_SM4
+    workers.emplace_back([&]() {
+        GpuWorkspace ws;
+        const uint8_t key[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        const uint8_t iv[16]  = {16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
+        const size_t BYTES = 65536;
+        std::vector<uint8_t> pt(BYTES), ct(BYTES), rt(BYTES);
+        for (size_t i = 0; i < BYTES; ++i) pt[i] = (uint8_t)(i ^ 0x5Au);
+        for (int it = 0; it < 20; ++it) {
+            sm4::Sm4CtrState s1{}, s2{};
+            sm4::sm4_ctr_init(s1, key, iv);
+            sm4::sm4_ctr_init(s2, key, iv);
+            if (sm4::ctr_crypt(ws, s1, pt.data(), ct.data(), BYTES) != Status::Ok ||
+                sm4::ctr_crypt(ws, s2, ct.data(), rt.data(), BYTES) != Status::Ok ||
+                std::memcmp(pt.data(), rt.data(), BYTES) != 0) {
+                ok.store(false);
+                return;
+            }
+        }
+    });
+#endif
+
+#ifdef GUOMI_ENABLE_SM2
+    workers.emplace_back([&]() {
+        GpuWorkspace ws;
+        const size_t N = 32;
+        std::vector<uint8_t> priv(N * 32, 0u), pub(N * 64), sig(N * 64), valid(N);
+        for (size_t i = 0; i < N; ++i) priv[i * 32 + 31] = (uint8_t)(i + 11u);
+        if (sm2::pubkey_from_privkey(ws, priv.data(), pub.data(), N) != Status::Ok) { ok.store(false); return; }
+        std::vector<uint8_t> ids(N * 16), msgs(N * 32);
+        std::vector<size_t> io(N), il(N, 16), mo(N), ml(N, 32);
+        for (size_t i = 0; i < N; ++i) {
+            std::memcpy(ids.data() + i * 16, sm2::DEFAULT_ID, 16);
+            io[i] = i * 16; mo[i] = i * 32;
+            msgs[i * 32] = (uint8_t)i;
+        }
+        for (int it = 0; it < 8; ++it) {
+            if (sm2::sign_messages_batch(ws, priv.data(), pub.data(), ids.data(), io.data(), il.data(),
+                                         msgs.data(), mo.data(), ml.data(), sig.data(), N) != Status::Ok ||
+                sm2::verify_messages_batch(ws, pub.data(), ids.data(), io.data(), il.data(),
+                                           msgs.data(), mo.data(), ml.data(), sig.data(), valid.data(), N) != Status::Ok) {
+                ok.store(false);
+                return;
+            }
+            for (size_t i = 0; i < N; ++i) {
+                if (valid[i] != 1u) { ok.store(false); return; }
+            }
+        }
+    });
+#endif
+
+#ifdef GUOMI_ENABLE_SM9
+    workers.emplace_back([&]() {
+        GpuWorkspace ws;
+        const uint8_t ks[32] = {
+            0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
+            0x80,0xCE,0x0B,0x66,0x34,0x0F,0x31,0x9F,0x34,0x8A,0x1D,0x5B,0x1F,0x2D,0xC5,0xF4
+        };
+        uint8_t ppubs[129];
+        if (!sm9::sm9_ibs_master_pubkey_cuda(ks, ppubs)) { ok.store(false); return; }
+        const size_t N = 16;
+        std::vector<uint8_t> ids(N * 8, 'A'), msgs(N * 24, 'M'), dsa(N * 65), h(N * 32), s(N * 65), v(N);
+        std::vector<size_t> io(N), il(N, 8), mo(N), ml(N, 24);
+        for (size_t i = 0; i < N; ++i) { io[i] = i * 8; mo[i] = i * 24; ids[i * 8] = (uint8_t)('a' + i); }
+        if (!sm9::sm9_ibs_keygen_batch_cuda(ks, ids.data(), io.data(), il.data(), dsa.data(), N)) { ok.store(false); return; }
+        for (int it = 0; it < 5; ++it) {
+            if (sm9::ibs_sign_batch(ws, ppubs, dsa.data(), msgs.data(), mo.data(), ml.data(), h.data(), s.data(), N) != Status::Ok ||
+                sm9::ibs_verify_batch(ws, ppubs, ids.data(), io.data(), il.data(),
+                                      msgs.data(), mo.data(), ml.data(), h.data(), s.data(), v.data(), N) != Status::Ok) {
+                ok.store(false);
+                return;
+            }
+            for (size_t i = 0; i < N; ++i) {
+                if (v[i] != 1u) { ok.store(false); return; }
+            }
+        }
+    });
+#endif
+
+    for (auto& t : workers) t.join();
+    CHECK(ok.load(), "multi-stream concurrent worker failed");
+    std::printf("[v13 Test] %zu-thread multi-stream concurrency    : PASS\n", workers.size());
+    return true;
+}
+#endif
+
+#ifdef GUOMI_BUILD_C_API
+static bool test_c_abi_sanity() {
+    CHECK(opensmx_abi_version() == OPENSMX_C_ABI_VERSION, "C ABI version mismatch");
+    CHECK(opensmx_has_component("core") == 1, "C ABI must report core");
+    CHECK(opensmx_has_component("c_api") == 1, "C ABI must report c_api");
+    CHECK(opensmx_has_component("nonexistent") == 0, "C ABI unknown component must return 0");
+
+    opensmx_workspace_t* ws = nullptr;
+    opensmx_dispatcher_t* disp = nullptr;
+    CHECK(opensmx_workspace_create(&ws) == OPENSMX_OK && ws != nullptr, "C workspace create");
+    CHECK(opensmx_dispatcher_create(&disp) == OPENSMX_OK && disp != nullptr, "C dispatcher create");
+
+    if (opensmx_has_component("sm3")) {
+        uint8_t d1[32] = {0}, d2[32] = {0};
+        const uint8_t msg[] = {'a', 'b', 'c'};
+        size_t off = 0, len = 3;
+        CHECK(opensmx_sm3_cpu(msg, 3, d1) == OPENSMX_OK, "C sm3_cpu");
+        opensmx_dispatch_decision_t dec{};
+        CHECK(opensmx_dispatcher_sm3_hash_batch(disp, ws, msg, &off, &len, d2, 1, nullptr, &dec) == OPENSMX_OK,
+              "C dispatcher sm3");
+        CHECK(std::memcmp(d1, d2, 32) == 0, "C dispatcher sm3 mismatch");
+    }
+
+    opensmx_workspace_stats_t stats{};
+    CHECK(opensmx_workspace_get_stats(ws, &stats) == OPENSMX_OK, "C workspace get_stats");
+    opensmx_dispatcher_destroy(disp);
+    opensmx_workspace_destroy(ws);
+    std::printf("[v13 Test] C99 ABI sanity check                  : PASS\n");
+    return true;
+}
+#endif
+
+int main() {
+    bool all_ok = true;
+    all_ok &= test_version_and_status();
+    all_ok &= test_dispatcher_csv_json_budget();
+#ifdef GUOMI_ENABLE_SM3
+    all_ok &= test_sm3_workspace_and_dispatch();
+#endif
+#ifdef GUOMI_ENABLE_SM4
+    all_ok &= test_sm4_workspace_and_dispatch();
+#endif
+#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+    all_ok &= test_sm2_der_bitmap_and_async();
+#endif
+#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+    all_ok &= test_sm9_workspace_mpk_cache();
+#endif
+#ifdef GUOMI_ENABLE_CUDA
+    all_ok &= test_multistream_concurrency();
+#endif
+#ifdef GUOMI_BUILD_C_API
+    all_ok &= test_c_abi_sanity();
+#endif
+
+    if (all_ok) {
+        std::printf("\nALL v13.0 ENGINEERING TESTS PASSED!\n");
+        return 0;
+    }
+    std::fprintf(stderr, "\nONE OR MORE v13.0 ENGINEERING TESTS FAILED!\n");
+    return 1;
+}

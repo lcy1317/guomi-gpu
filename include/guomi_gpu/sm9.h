@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <cstddef>
 #include "guomi_gpu/backend.h"
+#include "guomi_gpu/status.h"
+#include "guomi_gpu/workspace.h"
 
 namespace guomi {
 namespace sm9 {
@@ -91,6 +93,32 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
                                    const uint8_t* self_ids, const size_t* self_id_offsets, const size_t* self_id_lengths,
                                    const uint8_t* peer_ids, const size_t* peer_id_offsets, const size_t* peer_id_lengths,
                                    size_t klen, uint8_t* sk_out, size_t n);
+
+// Reusable-workspace SM9 host APIs (typed Status, dedicated non-blocking stream, cached master-pubkey tables).
+Status h1_batch(GpuWorkspace& ws,
+                const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                uint8_t hid, uint8_t* h1_32_out, size_t n);
+Status ibs_sign_batch(GpuWorkspace& ws, const uint8_t ppubs129[129], const uint8_t* dsa65_list,
+                      const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                      uint8_t* h32_out, uint8_t* s65_out, size_t n,
+                      const uint8_t* optional_r32 = nullptr);
+Status ibs_verify_batch_async(GpuWorkspace& ws, const uint8_t ppubs129[129],
+                              const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                              const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                              const uint8_t* h32_list, const uint8_t* s65_list,
+                              uint8_t* valid_out, size_t n);
+Status ibs_verify_batch(GpuWorkspace& ws, const uint8_t ppubs129[129],
+                        const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                        const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                        const uint8_t* h32_list, const uint8_t* s65_list,
+                        uint8_t* valid_out, size_t n);
+Status ibe_kem_encap_batch(GpuWorkspace& ws, const uint8_t ppube65[65],
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           size_t klen, uint8_t* c65_out, uint8_t* key_out, size_t n,
+                           const uint8_t* optional_r32 = nullptr);
+Status ibe_kem_decap_batch(GpuWorkspace& ws, const uint8_t* deb129_list,
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           const uint8_t* c65_list, size_t klen, uint8_t* key_out, size_t n);
 
 // Verify GM/T 0044-2016 standard test vectors on GPU (Pairing, G1/G2/GT, IBS, IBE, KA)
 bool verify_sm9_standard_vectors(bool verbose = true);

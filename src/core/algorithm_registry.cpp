@@ -1,9 +1,30 @@
-#include "guomi_gpu/guomi_all.h"
+#include "guomi_gpu/backend.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 
 namespace guomi {
+
+namespace {
+struct AlgoHooks {
+    AlgorithmRegistry::VerifyHookFn verify_fn = nullptr;
+    AlgorithmRegistry::BenchHookFn  bench_fn  = nullptr;
+};
+
+std::array<AlgoHooks, 4>& hook_table() {
+    static std::array<AlgoHooks, 4> table{};
+    return table;
+}
+} // namespace
+
+void AlgorithmRegistry::register_hooks(AlgorithmType algo, VerifyHookFn verify_fn, BenchHookFn bench_fn) {
+    size_t idx = static_cast<size_t>(algo);
+    if (idx < hook_table().size()) {
+        hook_table()[idx].verify_fn = verify_fn;
+        hook_table()[idx].bench_fn  = bench_fn;
+    }
+}
 
 const std::vector<AlgorithmDescriptor>& AlgorithmRegistry::all() {
     static const std::vector<AlgorithmDescriptor> kAlgos = {
@@ -32,53 +53,34 @@ bool AlgorithmRegistry::parse_name(const std::string& name, AlgorithmType& out) 
 }
 
 bool AlgorithmRegistry::verify(AlgorithmType algo, bool verbose) {
-#ifdef GUOMI_ENABLE_CUDA
-    switch (algo) {
-        case AlgorithmType::Sm2: return sm2::verify_cuda(verbose);
-        case AlgorithmType::Sm3: return sm3::verify_cuda(verbose);
-        case AlgorithmType::Sm4: return sm4::verify_cuda(verbose);
-        case AlgorithmType::Sm9: return sm9::verify_cuda(verbose);
-        default:                 return false;
-    }
-#else
     const auto& desc = describe(algo);
+    size_t idx = static_cast<size_t>(algo);
+    if (idx < hook_table().size() && hook_table()[idx].verify_fn) {
+        return hook_table()[idx].verify_fn(verbose);
+    }
     if (verbose) {
-        fprintf(stderr, "[guomi-gpu] Unsupported: GPU verification for '%s' requires GUOMI_ENABLE_CUDA=ON "
-                        "(CPU-only build provides sm3_cpu, sm4_*_cpu, sm4_ctr_init, and SM2 ZA/DER helpers).\n",
+        fprintf(stderr, "[guomi-gpu] Unsupported: GPU verification for '%s' requires CUDA and the benchmark/compliance driver module "
+                        "(CPU-only or runtime-only component builds omit verification/benchmark drivers).\n",
                 desc.id);
     }
     return false;
-#endif
 }
 
 void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
     const auto& desc = describe(algo);
-#ifdef GUOMI_ENABLE_CUDA
-    int r = (runs > 0) ? runs : desc.default_bench_runs;
-    switch (algo) {
-        case AlgorithmType::Sm2:
-            sm2::run_benchmark(r);
-            break;
-        case AlgorithmType::Sm3: {
+    size_t idx = static_cast<size_t>(algo);
+    if (idx < hook_table().size() && hook_table()[idx].bench_fn) {
+        int r = (runs > 0) ? runs : desc.default_bench_runs;
+        if (algo == AlgorithmType::Sm3) {
             auto dev = BackendSelector::query_device(BackendType::Cuda);
             printf("\n=== SM3 CUDA Benchmarks on %s ===\n", dev.name.c_str());
-            sm3::run_benchmark(r);
-            break;
         }
-        case AlgorithmType::Sm4: {
-            auto dev = BackendSelector::query_device(BackendType::Cuda);
-            printf("\n=== SM4 CUDA Benchmarks on %s ===\n", dev.name.c_str());
-            sm4::run_benchmark(r);
-            break;
-        }
-        case AlgorithmType::Sm9:
-            sm9::run_benchmark(r);
-            break;
+        hook_table()[idx].bench_fn(r);
+        return;
     }
-#else
     (void)runs;
-    fprintf(stderr, "[guomi-gpu] Unsupported: GPU benchmark for '%s' requires GUOMI_ENABLE_CUDA=ON.\n", desc.id);
-#endif
+    fprintf(stderr, "[guomi-gpu] Unsupported: GPU benchmark for '%s' requires CUDA and the benchmark driver module.\n",
+            desc.id);
 }
 
 } // namespace guomi

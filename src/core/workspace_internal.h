@@ -1,0 +1,122 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include "guomi_gpu/workspace.h"
+
+#ifdef GUOMI_ENABLE_CUDA
+#include <cuda_runtime.h>
+#endif
+
+namespace guomi {
+
+struct GpuWorkspace::Impl {
+#ifdef GUOMI_ENABLE_CUDA
+    cudaStream_t stream = nullptr;
+#else
+    void* stream = nullptr;
+#endif
+    bool owns_stream = false;
+    bool valid       = false;
+    Status last_st   = Status::Ok;
+
+    // Grow-only reusable 256-byte aligned arenas
+    uint8_t* dev_ptr        = nullptr;
+    size_t   dev_cap        = 0;
+    size_t   dev_used       = 0;
+
+    uint8_t* secret_ptr     = nullptr;
+    size_t   secret_cap     = 0;
+    size_t   secret_used    = 0;
+
+    uint8_t* host_ptr       = nullptr;
+    size_t   host_cap       = 0;
+    size_t   host_used      = 0;
+
+    // Persistent SM9 master-public-key table caches (stored as raw device slabs so core has zero SM9 coupling)
+    uint8_t  sm9_ibs_key[129] = {};
+    uint8_t* sm9_ibs_dev      = nullptr;
+    size_t   sm9_ibs_cap      = 0;
+    bool     sm9_ibs_valid    = false;
+    bool     sm9_ibs_has_gt   = false;
+    bool     sm9_ibs_has_p2   = false;
+
+    uint8_t  sm9_ibe_key[65]  = {};
+    uint8_t* sm9_ibe_dev      = nullptr;
+    size_t   sm9_ibe_cap      = 0;
+    bool     sm9_ibe_valid    = false;
+    bool     sm9_ibe_has_gt   = false;
+    bool     sm9_ibe_has_p1   = false;
+
+    WorkspaceStats stats{};
+
+    static inline size_t align256(size_t n) noexcept {
+        return (n + 255u) & ~size_t(255u);
+    }
+
+    void update_device_watermark() noexcept {
+        size_t cur = dev_cap + secret_cap + sm9_ibs_cap + sm9_ibe_cap;
+        stats.current_device_bytes = cur;
+        if (cur > stats.peak_device_bytes) stats.peak_device_bytes = cur;
+    }
+
+    void update_host_watermark() noexcept {
+        stats.current_host_bytes = host_cap;
+        if (host_cap > stats.peak_host_bytes) stats.peak_host_bytes = host_cap;
+    }
+
+    Status ensure_dev_arena(size_t total_bytes);
+    Status ensure_secret_arena(size_t total_bytes);
+    Status ensure_host_arena(size_t total_bytes);
+    Status ensure_sm9_ibs_slab(size_t total_bytes);
+    Status ensure_sm9_ibe_slab(size_t total_bytes);
+
+    void begin_dev_frame() noexcept    { dev_used = 0; }
+    void begin_secret_frame() noexcept { secret_used = 0; }
+    void begin_host_frame() noexcept   { host_used = 0; }
+
+    template <typename T>
+    T* bump_dev(size_t count) noexcept {
+        if (count == 0) return nullptr;
+        size_t bytes = align256(count * sizeof(T));
+        if (dev_used + bytes > dev_cap) return nullptr;
+        T* p = reinterpret_cast<T*>(dev_ptr + dev_used);
+        dev_used += bytes;
+        return p;
+    }
+
+    template <typename T>
+    T* bump_secret(size_t count) noexcept {
+        if (count == 0) return nullptr;
+        size_t bytes = align256(count * sizeof(T));
+        if (secret_used + bytes > secret_cap) return nullptr;
+        T* p = reinterpret_cast<T*>(secret_ptr + secret_used);
+        secret_used += bytes;
+        return p;
+    }
+
+    template <typename T>
+    T* bump_host(size_t count) noexcept {
+        if (count == 0) return nullptr;
+        size_t bytes = align256(count * sizeof(T));
+        if (host_used + bytes > host_cap) return nullptr;
+        T* p = reinterpret_cast<T*>(host_ptr + host_used);
+        host_used += bytes;
+        return p;
+    }
+
+    void scrub_secret_async() noexcept;
+    void invalidate_sm9_caches() noexcept;
+    void release_all() noexcept;
+};
+
+#ifdef GUOMI_ENABLE_CUDA
+inline Status cuda_err_to_status(cudaError_t err) noexcept {
+    if (err == cudaSuccess) return Status::Ok;
+    if (err == cudaErrorMemoryAllocation) return Status::OutOfMemory;
+    if (err == cudaErrorNoDevice || err == cudaErrorInsufficientDriver) return Status::NotAvailable;
+    return Status::CudaRuntime;
+}
+#endif
+
+} // namespace guomi
