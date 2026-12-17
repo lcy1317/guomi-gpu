@@ -53,9 +53,24 @@ def detect_cuda_compiler_from_cache(build_dir):
         return ""
     with open(cache, "r") as f:
         for line in f:
-            if line.startswith("CMAKE_CUDA_COMPILER:FILEPATH="):
+            if re.match(r"^CMAKE_CUDA_COMPILER:(FILEPATH|STRING|UNINITIALIZED)=", line):
                 val = line.split("=", 1)[1].strip()
                 if val and os.path.isfile(val):
+                    return val
+    return ""
+
+
+def detect_cuda_arch_from_cache(build_dir):
+    if not build_dir:
+        return ""
+    cache = os.path.join(build_dir, "CMakeCache.txt")
+    if not os.path.isfile(cache):
+        return ""
+    with open(cache, "r") as f:
+        for line in f:
+            if re.match(r"^CMAKE_CUDA_ARCHITECTURES:(STRING|UNINITIALIZED)=", line):
+                val = line.split("=", 1)[1].strip()
+                if val:
                     return val
     return ""
 
@@ -304,7 +319,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source-dir", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     ap.add_argument("--build-dir", default="")
-    ap.add_argument("--cuda-arch", default="120")
+    ap.add_argument("--cuda-arch", default="",
+                    help="CUDA architecture(s) for SM3-only sub-build (auto-detected from --build-dir/CMakeCache.txt if omitted)")
     ap.add_argument("--cuda-compiler", default="",
                     help="Explicit nvcc path for SM3-only sub-build (auto-detected from --build-dir/CMakeCache.txt if omitted)")
     ap.add_argument("--no-cuda", action="store_true")
@@ -312,8 +328,13 @@ def main():
     args = ap.parse_args()
 
     cuda_compiler = args.cuda_compiler or detect_cuda_compiler_from_cache(args.build_dir)
+    cuda_arch = args.cuda_arch or detect_cuda_arch_from_cache(args.build_dir) or "native"
+    if cuda_compiler and not args.no_cuda:
+        bindir = os.path.dirname(os.path.abspath(cuda_compiler))
+        os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
+        os.environ["CUDAToolkit_ROOT"] = os.path.dirname(bindir)
     if not args.skip_sm3_only:
-        test_sm3_only(args.source_dir, args.cuda_arch, not args.no_cuda, cuda_compiler)
+        test_sm3_only(args.source_dir, cuda_arch, not args.no_cuda, cuda_compiler)
     if args.build_dir:
         test_full_install(args.source_dir, os.path.abspath(args.build_dir))
 

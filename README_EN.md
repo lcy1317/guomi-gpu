@@ -4,7 +4,7 @@
 
 Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-standardized ShangMi algorithms (**SM2 / SM3 / SM4 / SM9**), featuring independently buildable per-algorithm components, standard CMake installation (`find_package(OpenSMX)`, `pkg-config`), a stable C99 ABI (`OpenSMX::c_api`), reusable multi-stream GPU workspaces (`GpuWorkspace`), a per-machine calibrated CPU/GPU dynamic dispatcher (`DynamicDispatcher`), and always-available CPU reference implementations (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
 
-- **Version**: `v13.1` (modular engineering release: independently buildable components `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`, standard `cmake --install` / `find_package(OpenSMX 13.1)` / relocatable `pkg-config` exports, `49/49` installed C++ runtime declarations and `54/54` stable C99 ABI (`SOVERSION 1`) verified linkable, reusable multi-stream `GpuWorkspace` & async execution APIs, SM2 DER-to-bitmap batch verification, SM9 persistent master-public-key table caching, `DynamicDispatcher` with real CPU P95 & execution-path provenance + `opensmx_calibrate` CLI, paired `bench_workspace` runner, and multi-stream stability soak tests; previous releases archived at tags [`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0), [`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5), down to [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
+- **Version**: `v13.1.1` (modular engineering release: independently buildable components `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`, standard `cmake --install` / `find_package(OpenSMX 13.1)` / relocatable `pkg-config` exports, `49/49` installed C++ runtime declarations and `54/54` stable C99 ABI (`SOVERSION 1`) verified linkable, reusable multi-stream `GpuWorkspace` & async execution APIs, SM2 DER-to-bitmap batch verification, SM9 persistent master-public-key table caching, `DynamicDispatcher` with real CPU P95 & execution-path provenance + `opensmx_calibrate` CLI, paired `bench_workspace` runner, and multi-stream stability soak tests; previous releases archived at tags [`v13.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.1), [`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0), [`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5), down to [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
 - **Verified Toolchains**:
   - `sm_120` (RTX 5060 Ti, 16 GB): **CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89` (RTX 4090, 24 GB): **CUDA 12.9.86** + CMake ≥ 3.18 *(Note: CUDA 12.9.86 `ptxas` crashes compiling `sm9_api_cuda.cu` for `sm_120`; accordingly, default CMake selects `80;86;89;90` on CUDA `< 13.0` and `80;86;89;90;100;120` on CUDA `>= 13.0` unless `-DCMAKE_CUDA_ARCHITECTURES` is passed explicitly.)*
@@ -55,6 +55,7 @@ for name, rows_n, pids_n in [("bench_all", 32, 1), ("bench_e2e", 90, 3), ("cold"
     assert set(counts.values()) == {1 if rows_n == 32 else 3} and all(r["verified"] is True for r in rows)
     print(name, rows_n, pids_n, "PASS")
 PY
+# On other GPU models, pass the matching GPU short name (e.g., "RTX 4090")
 python3 scripts/compare_baselines.py --jsonl "$OUT_DIR/bench_all.jsonl" --gpu-short "RTX 5060 Ti"
 
 # 4. CPU-only reference build (zero CUDA dependency)
@@ -95,9 +96,10 @@ cmake --build build_sm3 -j$(nproc) && cmake --install build_sm3
 
 #    6b. Install all components + C99 ABI (exports OpenSMXConfig.cmake, opensmx.pc, opensmx-c.pc)
 cmake --install build --prefix /tmp/opensmx_prefix
-#    Direct pkg-config usage (both C++17 static and C99 shared work without --static):
-#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
-#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
+#    Direct pkg-config usage (export PKG_CONFIG_PATH first; both C++17 static and C99 shared work without --static):
+#      export PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig
+#      c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
+#      cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
 
 #    6c. End-to-end out-of-tree consumer suite (49/49 header linkage + 54/54 C99 ABI + SM3-only nm audit + pkg-config)
 #        Auto-detects nvcc from build/CMakeCache.txt (or pass --cuda-compiler /path/to/nvcc)
@@ -232,7 +234,7 @@ On our 16 GB RTX 5060 Ti (`sm_120`, CUDA 13.2.78), `bench_all --runs 10 --json b
 ## 5. License, Citation & References
 
 - **License**: Released under the standard **[MIT License](LICENSE.txt)** (identical copy in [`LICENSE`](LICENSE)).
-- **Recommended Citation**: If you use OpenSMX (`guomi-gpu`) in academic work or benchmarks, please cite this repository (`https://github.com/lcy1317/guomi-gpu`, release `v13.1`).
+- **Recommended Citation**: If you use OpenSMX (`guomi-gpu`) in academic work or benchmarks, please cite this repository (`https://github.com/lcy1317/guomi-gpu`, release `v13.1.1`).
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Q. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO 22(3), Article 84, pp. 84:1–84:27 (2025). https://doi.org/10.1145/3736176

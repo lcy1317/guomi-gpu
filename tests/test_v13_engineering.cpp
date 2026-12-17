@@ -73,11 +73,17 @@ static bool test_version_and_status() {
 
 static std::string make_unique_tmp_dir() {
 #if defined(__linux__) || defined(__unix__)
-    char tmpl[] = "/tmp/opensmx_v13_test_XXXXXX";
-    char* d = ::mkdtemp(tmpl);
+    const char* env_tmp = std::getenv("TMPDIR");
+    std::string base = (env_tmp && env_tmp[0]) ? std::string(env_tmp) : std::string("/tmp");
+    while (base.size() > 1 && base.back() == '/') base.pop_back();
+    std::string tmpl = base + "/opensmx_test_XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    char* d = ::mkdtemp(buf.data());
     if (d) return std::string(d);
+    std::perror("mkdtemp");
 #endif
-    return "/tmp";
+    return std::string();
 }
 
 static bool write_text_file(const std::string& path, const std::string& body) {
@@ -116,7 +122,20 @@ static bool test_dispatcher_csv_json_budget() {
         c70.expected_cpu_backend = "external_evp8";
         auto d70 = disp.select(OpKind::Sm3Hash, 256, 256 * 1024, c70);
         CHECK(!d70.meets_budget, "70us budget where EVP8 P50<70<P95 MUST report meets_budget=false");
-        if (d70.backend == BackendType::Cpu) {
+        // Verify imported quantile independently of local GPU model.
+        bool checked_256 = false;
+        for (const auto& pt : cal->points) {
+            if (pt.batch == 256) {
+                CHECK(pt.cpu_p50_us < 70.0 && pt.cpu_p95_us > 70.0, "N=256 fixture must bracket 70us");
+                checked_256 = true;
+            }
+        }
+        CHECK(checked_256, "missing N=256 point in fixture");
+        const auto dev = BackendSelector::query_device(BackendType::Cuda);
+        if (dev.available && dev.name != disp.profile().gpu_name) {
+            CHECK(d70.estimated_p95_us == 0.0 && !d70.meets_budget,
+                  "foreign GPU profile must not supply a local tail estimate");
+        } else if (d70.backend == BackendType::Cpu) {
             CHECK(d70.estimated_p95_us > 70.0, "CPU estimated_p95_us must reflect real CPU P95 (>70us), not P50");
         }
     }
@@ -128,6 +147,33 @@ static bool test_dispatcher_csv_json_budget() {
         auto d70b = disp.select(OpKind::Sm3Hash, 256, 256 * 1024, c70_builtin);
         CHECK(!d70b.meets_budget, "external_evp8 profile MUST NOT claim builtin_cpu_1t meets 70us budget");
     }
+    // (b2) Legacy CUDA curve MUST NOT claim budget met for built-in workspace CUDA path!
+    {
+        DispatchConstraints c_leg_ws{};
+        c_leg_ws.force_backend = BackendType::Cuda;
+        c_leg_ws.max_p95_us = 5000.0;
+        c_leg_ws.expected_cpu_backend = "builtin_cpu_1t";
+        auto d_lw = disp.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_leg_ws);
+        CHECK(!d_lw.meets_budget, "legacy_cuda curve must not claim budget met for workspace path");
+    }
+#ifdef GUOMI_ENABLE_SM3
+    // (b3) Built-in sm3_hash_batch executor MUST lock expected_cpu_backend to builtin_cpu_1t (ignore explicit external_evp8)!
+    {
+        const size_t N256 = 256;
+        std::vector<uint8_t> m256(N256 * 1024, 0x42u), out256(N256 * 32, 0u);
+        std::vector<size_t> off256(N256), len256(N256, 1024);
+        for (size_t i = 0; i < N256; ++i) off256[i] = i * 1024;
+        DispatchConstraints c_override{};
+        c_override.max_p95_us = 80.0;
+        c_override.expected_cpu_backend = "external_evp8";
+        DispatchDecision dec_ov{};
+        CHECK(disp.sm3_hash_batch(nullptr, m256.data(), off256.data(), len256.data(),
+                                  out256.data(), N256, c_override, &dec_ov) == Status::Ok,
+              "sm3_hash_batch with explicit external_evp8 constraint must execute safely");
+        CHECK(!dec_ov.meets_budget,
+              "built-in sm3_hash_batch must NOT report meets_budget=true using external_evp8 curve");
+    }
+#endif
     // (c) Uncalibrated dispatcher with explicit p95 budget MUST report meets_budget == false!
     {
         DynamicDispatcher uncal;
@@ -166,6 +212,7 @@ static bool test_dispatcher_csv_json_budget() {
 
     // Per-process unique temp directory for JSON & negative-control tests
     const std::string tmp_dir = make_unique_tmp_dir();
+    CHECK(!tmp_dir.empty(), "failed to create unique temporary directory (check TMPDIR)");
     const std::string tmp_json = tmp_dir + "/profile.json";
     CHECK(disp.save_profile(tmp_json) == Status::Ok, "save_profile JSON must succeed");
     DynamicDispatcher disp2;
@@ -186,6 +233,7 @@ static bool test_dispatcher_csv_json_budget() {
         {"empty_pts",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[]}]}"},
         {"rev_gpu95",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":10}]}]}"},
         {"rev_cpu95",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":5,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]}"},
+        {"dup_curve",  "{\"schema_version\":1,\"gpu_name\":\"G\",\"ops\":[{\"op\":\"sm3_hash\",\"cpu_backend\":\"builtin_cpu_1t\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]},{\"op\":\"sm3_hash\",\"cpu_backend\":\"builtin_cpu_1t\",\"points\":[{\"batch\":64,\"cpu_p50_us\":20,\"cpu_p95_us\":25,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]}"},
         {"trailing",   "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]} junk"}
     };
     for (const auto& kv : bad_jsons) {
@@ -193,6 +241,26 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(write_text_file(p, kv.second), "write bad json fixture");
         DynamicDispatcher bad_d;
         CHECK(bad_d.load_profile(p) != Status::Ok, std::string("load_profile must reject ").append(kv.first).c_str());
+        std::remove(p.c_str());
+    }
+
+    // Missing gpu_name JSON MUST NOT claim local GPU budget satisfaction!
+    {
+        std::string p = tmp_dir + "/no_gpu_name.json";
+        const char* no_gpu =
+            "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"cpu_backend\":\"builtin_cpu_1t\","
+            "\"gpu_path\":\"workspace_cuda\",\"points\":[{\"batch\":64,\"cpu_p50_us\":500,\"cpu_p95_us\":600,"
+            "\"gpu_p50_us\":50,\"gpu_p95_us\":60},{\"batch\":1024,\"cpu_p50_us\":5000,\"cpu_p95_us\":6000,"
+            "\"gpu_p50_us\":100,\"gpu_p95_us\":120}]}]}";
+        CHECK(write_text_file(p, no_gpu), "write no_gpu_name fixture");
+        DynamicDispatcher ng;
+        CHECK(ng.load_profile(p) == Status::Ok, "missing gpu_name JSON may load for inspection");
+        DispatchConstraints c_ng{};
+        c_ng.force_backend = BackendType::Cuda;
+        c_ng.max_p95_us = 300.0;
+        c_ng.expected_cpu_backend = "builtin_cpu_1t";
+        auto d_ng = ng.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_ng);
+        CHECK(!d_ng.meets_budget, "profile without gpu_name must NOT promise local GPU budget met");
         std::remove(p.c_str());
     }
 
@@ -213,6 +281,10 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(fd.profile().gpu_name == "Mock Foreign GPU 9999", "foreign gpu_name preserved");
         CHECK(fd.profile().compute_cap == "unknown" && fd.profile().sm_count == 0,
               "foreign GPU import must NOT mix local compute_cap/sm_count");
+        // Cross-device CSV merge onto existing populated profile MUST be rejected!
+        DynamicDispatcher disp_copy(disp.profile());
+        CHECK(disp_copy.import_paired_sm3_csv(p, 1024) == Status::InvalidArg,
+              "cross-device CSV import onto populated profile must return InvalidArg");
         std::remove(p.c_str());
     }
 
@@ -234,7 +306,13 @@ static bool test_dispatcher_csv_json_budget() {
         {"incomplete", std::string(hdr) +
             "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVP8,200.0\n"},
         {"duplicate", std::string(hdr) +
-            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"}
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"thr_method_mismatch", std::string(hdr) +
+            "\"G\",4,1,64,0,0,EVP8,20.0\n\"G\",4,1,64,0,1,GPU,90.0\n\"G\",4,1,1024,0,0,EVP8,200.0\n\"G\",4,1,1024,0,1,GPU,100.0\n"},
+        {"bad_method_suffix", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVPnotanumber,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVPnotanumber,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"missing_position_col", "gpu,threads,process,batch,rep,method,us\n"
+            "\"G\",8,1,64,0,EVP8,20.0\n\"G\",8,1,64,0,GPU,90.0\n\"G\",8,1,1024,0,EVP8,200.0\n\"G\",8,1,1024,0,GPU,100.0\n"}
     };
     for (const auto& kv : bad_csvs) {
         std::string p = tmp_dir + "/" + kv.first + ".csv";
@@ -794,9 +872,9 @@ int main() {
 #endif
 
     if (all_ok) {
-        std::printf("\nALL v13.0 ENGINEERING TESTS PASSED!\n");
+        std::printf("\nALL ENGINEERING TESTS PASSED!\n");
         return 0;
     }
-    std::fprintf(stderr, "\nONE OR MORE v13.0 ENGINEERING TESTS FAILED!\n");
+    std::fprintf(stderr, "\nONE OR MORE ENGINEERING TESTS FAILED!\n");
     return 1;
 }

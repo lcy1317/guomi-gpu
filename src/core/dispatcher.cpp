@@ -516,6 +516,7 @@ Status CalibrationProfile::load_json(const std::string& path) {
                 parsed.cpu_threads = (int)v;
             } else if (key == "ops") {
                 has_ops = true;
+                std::set<std::pair<int, std::string>> seen_curves;
                 if (!r.consume('[')) return Status::IoError;
                 if (!r.peek(']')) {
                     while (true) {
@@ -618,6 +619,7 @@ Status CalibrationProfile::load_json(const std::string& path) {
                             r.consume('}');
                         }
                         if (!have_op || !have_points || cal.points.empty()) return Status::IoError;
+                        if (!seen_curves.insert({(int)cal.op, cal.cpu_backend}).second) return Status::IoError;
                         parsed.upsert(cal);
                         if (r.consume(']')) break;
                         if (!r.consume(',')) return Status::IoError;
@@ -668,6 +670,7 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
     if (idx_batch < 0 || idx_method < 0 || idx_us < 0) return Status::IoError;
     const size_t expected_cols = cols.size();
     const bool has_pairing_keys = (idx_proc >= 0 && idx_rep >= 0 && idx_pos >= 0);
+    if (!has_pairing_keys && (idx_proc >= 0 || idx_rep >= 0 || idx_pos >= 0)) return Status::IoError;
 
     struct Bucket {
         std::vector<double> gpu_us;
@@ -732,6 +735,8 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
         } else if (m == "EVP1" || m == "CPU1" || m == "CPU") {
             bk.cpu_1t_us.push_back(us);
         } else if (m.rfind("EVP", 0) == 0 || m.rfind("CPU", 0) == 0) {
+            int suffix_threads = 0;
+            if (!parse_strict_int(m.substr(3), suffix_threads) || suffix_threads <= 1) return Status::IoError;
             if (detected_mt_method.empty()) detected_mt_method = m;
             else if (detected_mt_method != m) return Status::IoError; // mixed EVP4/EVP8 rejected!
             bk.cpu_mt_us.push_back(us);
@@ -765,6 +770,11 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
     cal.crossover_batch = 0;
     cal.gpu_path = "legacy_cuda";
     const bool use_mt = !detected_mt_method.empty();
+    if (use_mt && detected_threads > 0 &&
+        detected_mt_method != "EVP" + std::to_string(detected_threads) &&
+        detected_mt_method != "CPU" + std::to_string(detected_threads)) {
+        return Status::IoError;
+    }
     cal.cpu_backend = use_mt ? ("external_" + to_lower_ascii(detected_mt_method)) : "external_evp1";
     cal.cpu_threads = (use_mt && detected_threads > 0) ? detected_threads : 1;
 
@@ -780,6 +790,11 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
         cal.points.push_back(pt);
     }
     if (cal.points.size() < 2u) return Status::IoError;
+
+    // A single profile carries one device identity; refuse cross-device merge/relabeling.
+    if (!ops.empty() && (detected_gpu.empty() || gpu_name != detected_gpu)) {
+        return Status::InvalidArg;
+    }
 
     // Preserve hardware metadata honesty: never pair an imported GPU name with a DIFFERENT local GPU's CC/SMs!
     if (!detected_gpu.empty()) {
@@ -857,9 +872,9 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
         }
     }
 
-    // GPU curve matches local device only when profile_.gpu_name is empty or matches local CUDA GPU name.
-    bool gpu_device_matches = cuda_avail && cal_any && !cal_any->points.empty() &&
-                              (profile_.gpu_name.empty() || profile_.gpu_name == local_dev.name);
+    // Require an explicit, matching local GPU identity before trusting GPU latency estimates.
+    const bool gpu_device_matches = cuda_avail && cal_any && !cal_any->points.empty() &&
+                                    !profile_.gpu_name.empty() && profile_.gpu_name == local_dev.name;
 
     double est_cpu_p50 = 0.0, est_cpu_p95 = 0.0, est_gpu_p50 = 0.0, est_gpu_p95 = 0.0;
     const OpCalibration* cal = cal_any;
@@ -896,7 +911,10 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
     dec.threshold_batch = threshold;
 
     const bool cpu_p95_known = cpu_path_matches && (est_cpu_p95 > 0.0);
-    const bool gpu_p95_known = gpu_device_matches && (est_gpu_p95 > 0.0);
+    // Built-in execution helpers run on GpuWorkspace; do not reuse legacy_cuda P95 estimates for them.
+    const bool gpu_path_matches = gpu_device_matches &&
+        (constraints.expected_cpu_backend != "builtin_cpu_1t" || cal->gpu_path == "workspace_cuda");
+    const bool gpu_p95_known = gpu_path_matches && (est_gpu_p95 > 0.0);
     const bool budget_active = (constraints.max_p95_us > 0.0);
 
     // 1. Explicit backend override
@@ -912,11 +930,11 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
     if (constraints.force_backend == BackendType::Cuda) {
         if (cuda_avail) {
             dec.backend = BackendType::Cuda;
-            dec.estimated_p50_us = gpu_device_matches ? (est_gpu_p50 + constraints.estimated_queue_wait_us) : 0.0;
+            dec.estimated_p50_us = gpu_path_matches ? (est_gpu_p50 + constraints.estimated_queue_wait_us) : 0.0;
             dec.estimated_p95_us = gpu_p95_known ? (est_gpu_p95 + constraints.estimated_queue_wait_us) : 0.0;
             dec.meets_budget = !budget_active || (gpu_p95_known && dec.estimated_p95_us <= constraints.max_p95_us);
-            dec.reason = gpu_device_matches ? "forced CUDA backend"
-                                            : "forced CUDA backend (no matching local GPU calibration curve)";
+            dec.reason = gpu_path_matches ? "forced CUDA backend"
+                                          : "forced CUDA backend (no matching local GPU calibration curve)";
             return dec;
         }
         dec.backend = BackendType::Cpu;
@@ -1034,8 +1052,8 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
                 return dec;
             }
             dec.backend = (batch_size >= threshold) ? BackendType::Cuda : BackendType::Cpu;
-            dec.estimated_p50_us = (dec.backend == BackendType::Cuda) ? gpu_total_p50 : 0.0;
-            dec.estimated_p95_us = (dec.backend == BackendType::Cuda) ? gpu_total_p95 : 0.0;
+            dec.estimated_p50_us = (dec.backend == BackendType::Cuda && gpu_path_matches) ? gpu_total_p50 : 0.0;
+            dec.estimated_p95_us = (dec.backend == BackendType::Cuda && gpu_p95_known) ? gpu_total_p95 : 0.0;
             dec.meets_budget = false;
             dec.reason = "calibrated cpu_backend mismatch (run opensmx_calibrate for builtin_cpu_1t or use dispatch_custom)";
             return dec;

@@ -4,7 +4,7 @@
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的模块化 C++17 / C99 / CUDA 批量密码计算库，支持按算法独立构建与标准 CMake 安装（`find_package(OpenSMX)`、`pkg-config`）、稳定 C99 ABI（`OpenSMX::c_api`）、可复用多流 GPU 工作区（`GpuWorkspace`）、按机器校准的 CPU/GPU 动态调度器（`DynamicDispatcher`），以及常驻 CPU 参考实现（`OpenCL` / `KUDA` 预留 HAL Stub，标注 `[Planned]`）。
 
-- **当前版本**：`v13.1`（模块化工程版本：支持按算法独立构建 `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`、标准 `cmake --install` / `find_package(OpenSMX 13.1)` / 可重定位 `pkg-config` 导出、`49/49` 已安装 C++ 运行时声明与 `54/54` 稳定 C99 ABI（`SOVERSION 1`）100% 可链接审计、多流可复用 `GpuWorkspace` 与异步执行、SM2 DER-to-bitmap 批验签、SM9 主公钥表缓存、带真实 CPU P95 与执行路径溯源的 `DynamicDispatcher` + `opensmx_calibrate` CLI、正式配对工作区基准 `bench_workspace` 与多流稳定性长测；历史版本见 [`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0)、[`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5) 至 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
+- **当前版本**：`v13.1.1`（模块化工程版本：支持按算法独立构建 `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`、标准 `cmake --install` / `find_package(OpenSMX 13.1)` / 可重定位 `pkg-config` 导出、`49/49` 已安装 C++ 运行时声明与 `54/54` 稳定 C99 ABI（`SOVERSION 1`）100% 可链接审计、多流可复用 `GpuWorkspace` 与异步执行、SM2 DER-to-bitmap 批验签、SM9 主公钥表缓存、带真实 CPU P95 与执行路径溯源的 `DynamicDispatcher` + `opensmx_calibrate` CLI、正式配对工作区基准 `bench_workspace` 与多流稳定性长测；历史版本见 [`v13.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.1)、[`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0)、[`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5) 至 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
 - **已验证工具链**：
   - `sm_120`（RTX 5060 Ti, 16 GB）：**CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89`（RTX 4090, 24 GB）：**CUDA 12.9.86** + CMake ≥ 3.18 *（注：CUDA 12.9.86 的 `ptxas` 编译 `sm9_api_cuda.cu` 的 `sm_120` 目标时会触发段错误，因此默认 CMake 在 CUDA `< 13.0` 时选择 `80;86;89;90`，在 CUDA `>= 13.0` 时选择 `80;86;89;90;100;120`，显式传入 `-DCMAKE_CUDA_ARCHITECTURES` 时始终尊重用户配置。）*
@@ -53,6 +53,7 @@ for name, rows_n, pids_n in [("bench_all", 32, 1), ("bench_e2e", 90, 3), ("cold"
     assert set(counts.values()) == {1 if rows_n == 32 else 3} and all(r["verified"] is True for r in rows)
     print(name, rows_n, pids_n, "PASS")
 PY
+# 若在其他型号 GPU 上运行，请将 --gpu-short 替换为对应型号简称（如 "RTX 4090"）
 python3 scripts/compare_baselines.py --jsonl "$OUT_DIR/bench_all.jsonl" --gpu-short "RTX 5060 Ti"
 
 # 4. 纯 CPU 参考辅助构建（无 CUDA 依赖）
@@ -92,9 +93,10 @@ cmake --build build_sm3 -j$(nproc) && cmake --install build_sm3
 
 #    6b. 安装完整库与稳定 C99 ABI（含 OpenSMXConfig.cmake、opensmx.pc、opensmx-c.pc）
 cmake --install build --prefix /tmp/opensmx_prefix
-#    支持 pkg-config 直接编译链接（C++17 静态库与纯 C99 动态库均无需 --static）：
-#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
-#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
+#    支持 pkg-config 直接编译链接（先导出 PKG_CONFIG_PATH，再执行编译；C++17 静态库与纯 C99 动态库均无需 --static）：
+#      export PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig
+#      c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
+#      cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
 
 #    6c. 运行端到端库外消费者验证（49/49 头文件链接 + 54/54 C99 ABI + SM3-only 符号审计 + pkg-config）
 #        自动从 build/CMakeCache.txt 继承 nvcc，亦可显式传 --cuda-compiler /path/to/nvcc
@@ -229,7 +231,7 @@ GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs
 ## 5. 许可证、推荐引用与参考文献
 
 - **开源许可**：采用标准 **[MIT License](LICENSE.txt)**（与 [`LICENSE`](LICENSE) 一致）。
-- **推荐引用**：若在学术论文或评测中使用 OpenSMX（`guomi-gpu`），建议引用本仓库（`https://github.com/lcy1317/guomi-gpu`，版本 `v13.1`）。
+- **推荐引用**：若在学术论文或评测中使用 OpenSMX（`guomi-gpu`），建议引用本仓库（`https://github.com/lcy1317/guomi-gpu`，版本 `v13.1.1`）。
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Q. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO 22(3), Article 84, pp. 84:1–84:27 (2025). https://doi.org/10.1145/3736176

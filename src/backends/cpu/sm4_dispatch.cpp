@@ -26,7 +26,9 @@ void sm4_med_p95(std::vector<double> v, double& med, double& p95) {
 Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
                                         OpCalibration* out) {
     if (mode != OpKind::Sm4Ctr && mode != OpKind::Sm4Ecb) return Status::InvalidArg;
-    if (!BackendSelector::is_available(BackendType::Cuda)) return Status::NotAvailable;
+    const auto device = BackendSelector::query_device(BackendType::Cuda);
+    if (!device.available) return Status::NotAvailable;
+    if (!profile_.ops.empty() && profile_.gpu_name != device.name) return Status::InvalidArg;
     if (reps < 3) reps = 3;
 
     // Batch sizes measured in 16-byte SM4 blocks (256 B up to 4 MiB)
@@ -133,7 +135,7 @@ Status DynamicDispatcher::sm4_ctr_crypt(GpuWorkspace* ws,
                                         const DispatchConstraints& constraints,
                                         DispatchDecision* decision_out) const {
     DispatchConstraints eff = constraints;
-    if (eff.expected_cpu_backend.empty()) eff.expected_cpu_backend = "builtin_cpu_1t";
+    eff.expected_cpu_backend = "builtin_cpu_1t";
     if (len_bytes == 0) {
         if (decision_out) *decision_out = select(OpKind::Sm4Ctr, 0, 0, eff);
         return Status::Ok;
@@ -157,7 +159,7 @@ Status DynamicDispatcher::sm4_ecb_crypt(GpuWorkspace* ws,
                                         const DispatchConstraints& constraints,
                                         DispatchDecision* decision_out) const {
     DispatchConstraints eff = constraints;
-    if (eff.expected_cpu_backend.empty()) eff.expected_cpu_backend = "builtin_cpu_1t";
+    eff.expected_cpu_backend = "builtin_cpu_1t";
     if (len_bytes == 0) {
         if (decision_out) *decision_out = select(OpKind::Sm4Ecb, 0, 0, eff);
         return Status::Ok;
