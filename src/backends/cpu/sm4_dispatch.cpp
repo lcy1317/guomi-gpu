@@ -53,6 +53,9 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
     cal.op = mode;
     cal.msg_bytes_ref = 16;
     cal.crossover_batch = 0;
+    cal.cpu_backend = "builtin_cpu_1t";
+    cal.gpu_path = "workspace_cuda";
+    cal.cpu_threads = 1;
 
     bool verified_once = false;
     for (size_t nb : block_counts) {
@@ -111,15 +114,14 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
         }
         CalibrationPoint pt_rec{};
         pt_rec.batch = nb;
-        double dummy = 0.0;
-        sm4_med_p95(cpu_us, pt_rec.cpu_p50_us, dummy);
+        sm4_med_p95(cpu_us, pt_rec.cpu_p50_us, pt_rec.cpu_p95_us);
         sm4_med_p95(gpu_us, pt_rec.gpu_p50_us, pt_rec.gpu_p95_us);
         cal.points.push_back(pt_rec);
     }
 
     profile_.upsert(cal);
     if (out) {
-        const OpCalibration* stored = profile_.find(mode);
+        const OpCalibration* stored = profile_.find(mode, "builtin_cpu_1t");
         if (stored) *out = *stored;
     }
     return Status::Ok;
@@ -130,13 +132,15 @@ Status DynamicDispatcher::sm4_ctr_crypt(GpuWorkspace* ws,
                                         size_t len_bytes, bool allow_ctr32_wrap,
                                         const DispatchConstraints& constraints,
                                         DispatchDecision* decision_out) const {
+    DispatchConstraints eff = constraints;
+    if (eff.expected_cpu_backend.empty()) eff.expected_cpu_backend = "builtin_cpu_1t";
     if (len_bytes == 0) {
-        if (decision_out) *decision_out = select(OpKind::Sm4Ctr, 0, 0, constraints);
+        if (decision_out) *decision_out = select(OpKind::Sm4Ctr, 0, 0, eff);
         return Status::Ok;
     }
     if (!in || !out) return Status::InvalidArg;
     size_t n_blocks = (len_bytes + 15u) / 16u;
-    DispatchDecision dec = select(OpKind::Sm4Ctr, n_blocks, len_bytes, constraints);
+    DispatchDecision dec = select(OpKind::Sm4Ctr, n_blocks, len_bytes, eff);
     if (decision_out) *decision_out = dec;
 
     if (dec.backend == BackendType::Cuda) {
@@ -152,13 +156,15 @@ Status DynamicDispatcher::sm4_ecb_crypt(GpuWorkspace* ws,
                                         size_t len_bytes, bool decrypt,
                                         const DispatchConstraints& constraints,
                                         DispatchDecision* decision_out) const {
+    DispatchConstraints eff = constraints;
+    if (eff.expected_cpu_backend.empty()) eff.expected_cpu_backend = "builtin_cpu_1t";
     if (len_bytes == 0) {
-        if (decision_out) *decision_out = select(OpKind::Sm4Ecb, 0, 0, constraints);
+        if (decision_out) *decision_out = select(OpKind::Sm4Ecb, 0, 0, eff);
         return Status::Ok;
     }
     if (!key || !in || !out || (len_bytes % 16u) != 0) return Status::InvalidArg;
     size_t n_blocks = len_bytes / 16u;
-    DispatchDecision dec = select(OpKind::Sm4Ecb, n_blocks, len_bytes, constraints);
+    DispatchDecision dec = select(OpKind::Sm4Ecb, n_blocks, len_bytes, eff);
     if (decision_out) *decision_out = dec;
 
     if (dec.backend == BackendType::Cuda) {

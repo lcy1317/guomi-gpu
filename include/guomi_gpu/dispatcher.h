@@ -31,14 +31,18 @@ bool parse_op_kind(const std::string& name, OpKind& out) noexcept;
 struct CalibrationPoint {
     size_t batch      = 0;
     double cpu_p50_us = 0.0;
+    double cpu_p95_us = 0.0; // Observed CPU nearest-rank p95 (never substituted with cpu_p50_us)
     double gpu_p50_us = 0.0;
     double gpu_p95_us = 0.0;
 };
 
 struct OpCalibration {
     OpKind op = OpKind::Sm3Hash;
-    size_t crossover_batch = 0; // First batch size where GPU median <= CPU median (0 = unknown)
+    size_t crossover_batch = 0; // First batch size where GPU median <= CPU median (0 = none/unknown)
     size_t msg_bytes_ref   = 0; // Representative message/block payload size in bytes
+    std::string cpu_backend;    // Execution path tag, e.g. "builtin_cpu_1t", "external_evp8"
+    std::string gpu_path;       // GPU execution path tag, e.g. "workspace_cuda", "legacy_cuda"
+    int cpu_threads        = 1;
     std::vector<CalibrationPoint> points;
 };
 
@@ -55,7 +59,9 @@ struct CalibrationProfile {
     Status save_json(const std::string& path) const;
     Status import_paired_sm3_csv(const std::string& csv_path, size_t msg_bytes = 1024);
 
-    const OpCalibration* find(OpKind op) const noexcept;
+    // When cpu_backend is non-empty, returns only an entry matching both (op, cpu_backend).
+    // When cpu_backend is empty, prefers "builtin_cpu_1t" if present, else the first entry for op.
+    const OpCalibration* find(OpKind op, const std::string& cpu_backend = "") const noexcept;
     void upsert(const OpCalibration& cal);
 };
 
@@ -63,6 +69,7 @@ struct DispatchConstraints {
     double max_p95_us              = 0.0; // 0 = no explicit tail-latency cap
     double estimated_queue_wait_us = 0.0; // Caller-estimated batch formation / queue wait
     BackendType force_backend      = BackendType::Auto;
+    std::string expected_cpu_backend;     // Optional CPU path filter (auto-set to "builtin_cpu_1t" by built-in executors)
 };
 
 struct DispatchDecision {
@@ -75,9 +82,9 @@ struct DispatchDecision {
 };
 
 // Per-machine calibrated CPU/GPU dynamic dispatcher.
-// Loads optional machine profile from OPENSMX_CALIBRATION_FILE or explicit load/calibration calls,
-// selects CPU vs GPU based on batch size, payload size, and optional p95 + queue-wait budget,
-// and executes SM3/SM4 directly on the chosen backend (reusing GpuWorkspace when routed to CUDA).
+// Separates execution-path provenance ("builtin_cpu_1t" vs external baselines such as "external_evp8"),
+// evaluates tail-latency budgets strictly against recorded P95 latencies, and executes SM3/SM4 directly
+// on the chosen backend (reusing GpuWorkspace when routed to CUDA).
 class DynamicDispatcher {
 public:
     DynamicDispatcher();
@@ -90,21 +97,22 @@ public:
     void set_profile(const CalibrationProfile& profile);
     const CalibrationProfile& profile() const noexcept { return profile_; }
 
-    // Select CPU or CUDA for a given workload and optional latency budget.
+    // Select CPU or CUDA for a given workload and optional P95 latency budget.
     DispatchDecision select(OpKind op, size_t batch_size, size_t total_payload_bytes = 0,
                             const DispatchConstraints& constraints = {}) const;
 
     // Return the largest calibrated batch size whose (gpu_p95_us + queue_wait_us) <= max_p95_us
-    // and where GPU is faster than CPU (0 if none satisfies the budget).
-    size_t recommend_max_batch(OpKind op, double max_p95_us, double queue_wait_us = 0.0) const;
+    // and where GPU median <= CPU median (0 if none satisfies the budget).
+    size_t recommend_max_batch(OpKind op, double max_p95_us, double queue_wait_us = 0.0,
+                               const std::string& cpu_backend = "") const;
 
-    // Live on-machine paired calibrators (zero external libraries required; uses built-in CPU reference + GpuWorkspace).
+    // Live on-machine paired calibrators (records real CPU & GPU P50/P95 for builtin_cpu_1t + workspace_cuda).
     Status calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes = 1024, int reps = 5,
                          OpCalibration* out = nullptr);
     Status calibrate_sm4(GpuWorkspace& ws, OpKind mode = OpKind::Sm4Ctr, int reps = 5,
                          OpCalibration* out = nullptr);
 
-    // Built-in dynamic execution helpers (CPU reference for small batches / CPU-only, GpuWorkspace for GPU batches).
+    // Built-in dynamic execution helpers (automatically constrain CPU calibration matching to "builtin_cpu_1t").
     Status sm3_hash_batch(GpuWorkspace* ws,
                           const uint8_t* msgs, const size_t* offsets, const size_t* lengths,
                           uint8_t* digests32_out, size_t n_msgs,
@@ -123,7 +131,8 @@ public:
                          const DispatchConstraints& constraints = {},
                          DispatchDecision* decision_out = nullptr) const;
 
-    // Generic callback router for operations where the caller supplies a CPU fallback (e.g., OpenSSL SM2 / GmSSL SM9).
+    // Generic callback router for operations where the caller supplies a custom CPU fallback
+    // (e.g., 8-thread OpenSSL EVP SM3, OpenSSL SM2, or GmSSL SM9).
     template <typename CpuFn, typename GpuFn>
     Status dispatch_custom(OpKind op, size_t batch_size, size_t total_payload_bytes,
                            const DispatchConstraints& constraints,

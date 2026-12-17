@@ -1,5 +1,6 @@
 #include "guomi_gpu/sm2.h"
 #include "guomi_gpu/sm3.h"
+#include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include "sm2_dev.cuh"
 #include <cstdio>

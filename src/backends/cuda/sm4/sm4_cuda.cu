@@ -1,4 +1,5 @@
 #include "guomi_gpu/sm4.h"
+#include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include <cstdio>
 #include <cstring>
@@ -76,22 +77,6 @@ __device__ __forceinline__ void gf4_mul_lop3(uint32_t& r1, uint32_t& r0,
     r0 = lop3<0x6A>(a0, b0, t);
 }
 
-__device__ __forceinline__ void gf16_mul_lop3(uint32_t& r3, uint32_t& r2, uint32_t& r1, uint32_t& r0,
-                                              uint32_t a3, uint32_t a2, uint32_t a1, uint32_t a0,
-                                              uint32_t b3, uint32_t b2, uint32_t b1, uint32_t b0) {
-    uint32_t p1, p0, q1, q0, t1, t0;
-    uint32_t sa_hi = a3 ^ a2, sa_lo = a1 ^ a0;
-    uint32_t a31 = a3 ^ a1, a20 = a2 ^ a0;
-    uint32_t b31 = b3 ^ b1, b20 = b2 ^ b0;
-    gf4_mul_lop3(p1, p0, a3, a2, sa_hi, b3, b2);
-    gf4_mul_lop3(q1, q0, a1, a0, sa_lo, b1, b0);
-    gf4_mul_lop3(t1, t0, a31, a20, sa_hi ^ sa_lo, b31, b20);
-    // mul_N(t1, t0) = (t0, t1 ^ t0) -> r3=p1^t0, r2=p0^t1^t0, r1=q1^t0, r0=q0^t1^t0
-    r3 = p1 ^ t0;
-    r2 = lop3<0x96>(p0, t1, t0);
-    r1 = q1 ^ t0;
-    r0 = lop3<0x96>(q0, t1, t0);
-}
 
 __device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t um[8]) {
     uint32_t x0 = b[0], x1 = b[1], x2 = b[2], x3 = b[3];

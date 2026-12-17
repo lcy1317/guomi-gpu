@@ -1,4 +1,5 @@
 #include "guomi_gpu/sm3.h"
+#include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include <cstdio>
 #include <cstring>

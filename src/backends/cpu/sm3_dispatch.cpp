@@ -53,6 +53,9 @@ Status DynamicDispatcher::calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes, int 
     cal.op = OpKind::Sm3Hash;
     cal.msg_bytes_ref = msg_bytes;
     cal.crossover_batch = 0;
+    cal.cpu_backend = "builtin_cpu_1t";
+    cal.gpu_path = "workspace_cuda";
+    cal.cpu_threads = 1;
 
     bool verified_once = false;
     for (size_t b : batches) {
@@ -91,15 +94,14 @@ Status DynamicDispatcher::calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes, int 
         }
         CalibrationPoint pt{};
         pt.batch = b;
-        double dummy = 0.0;
-        sm3_med_p95(cpu_us, pt.cpu_p50_us, dummy);
+        sm3_med_p95(cpu_us, pt.cpu_p50_us, pt.cpu_p95_us);
         sm3_med_p95(gpu_us, pt.gpu_p50_us, pt.gpu_p95_us);
         cal.points.push_back(pt);
     }
 
     profile_.upsert(cal);
     if (out) {
-        const OpCalibration* stored = profile_.find(OpKind::Sm3Hash);
+        const OpCalibration* stored = profile_.find(OpKind::Sm3Hash, "builtin_cpu_1t");
         if (stored) *out = *stored;
     }
     return Status::Ok;
@@ -110,9 +112,11 @@ Status DynamicDispatcher::sm3_hash_batch(GpuWorkspace* ws,
                                          uint8_t* digests32_out, size_t n_msgs,
                                          const DispatchConstraints& constraints,
                                          DispatchDecision* decision_out) const {
+    DispatchConstraints eff = constraints;
+    if (eff.expected_cpu_backend.empty()) eff.expected_cpu_backend = "builtin_cpu_1t";
     if (n_msgs == 0) {
         if (decision_out) {
-            *decision_out = select(OpKind::Sm3Hash, 0, 0, constraints);
+            *decision_out = select(OpKind::Sm3Hash, 0, 0, eff);
         }
         return Status::Ok;
     }
@@ -125,7 +129,7 @@ Status DynamicDispatcher::sm3_hash_batch(GpuWorkspace* ws,
         total_bytes += lengths[i];
     }
 
-    DispatchDecision dec = select(OpKind::Sm3Hash, n_msgs, total_bytes, constraints);
+    DispatchDecision dec = select(OpKind::Sm3Hash, n_msgs, total_bytes, eff);
     if (decision_out) *decision_out = dec;
 
     if (dec.backend == BackendType::Cuda) {

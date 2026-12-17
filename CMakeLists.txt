@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSMX VERSION 13.0.0 LANGUAGES CXX)
+project(OpenSMX VERSION 13.1.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -285,6 +285,7 @@ if(GUOMI_ENABLE_CUDA AND (GUOMI_BUILD_TESTS OR GUOMI_BUILD_BENCHMARKS))
         list(APPEND _OPENSMX_BENCH_DRIVERS opensmx_bench_sm9)
     endif()
     add_library(opensmx_bench_hooks OBJECT src/core/bench_hooks_register.cpp)
+    target_include_directories(opensmx_bench_hooks PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(opensmx_bench_hooks PUBLIC ${_OPENSMX_CPP_COMPONENTS})
 endif()
 
@@ -339,11 +340,12 @@ if(GUOMI_BUILD_TESTS)
         # Unified compliance test suite (SM2 | SM3 | SM4 | SM9)
         if(GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)
             add_executable(test_all tests/test_all.cu $<TARGET_OBJECTS:opensmx_bench_hooks>)
+            target_include_directories(test_all PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
             target_link_libraries(test_all PRIVATE ${_OPENSMX_BENCH_DRIVERS})
             add_test(NAME compliance_all COMMAND test_all)
         endif()
 
-        # Sustained multi-stream stability & zero-leak soak test
+        # Sustained multi-stream stability & zero-leak soak test (exit 77 = CTest Skipped when no GPU)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_stability_soak.cpp")
             add_executable(test_stability_soak tests/test_stability_soak.cpp)
             target_link_libraries(test_stability_soak PRIVATE opensmx)
@@ -351,6 +353,7 @@ if(GUOMI_BUILD_TESTS)
                 $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
             )
             add_test(NAME v13_stability_soak COMMAND test_stability_soak --seconds 3 --streams 4)
+            set_tests_properties(v13_stability_soak PROPERTIES SKIP_RETURN_CODE 77)
         endif()
 
         # Optional GmSSL 3.x cross-library interoperability test suite
@@ -392,14 +395,13 @@ if(GUOMI_ENABLE_CUDA)
             target_link_libraries(bench_e2e PRIVATE opensmx)
         endif()
 
-        foreach(ALGO sm2 sm3 sm4 sm9)
-            string(TOUPPER "${ALGO}" ALGO_UP)
-            if(GUOMI_ENABLE_${ALGO_UP})
-                add_executable(bench_${ALGO} benchmarks/bench_${ALGO}.cu)
-                target_include_directories(bench_${ALGO} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-                target_link_libraries(bench_${ALGO} PRIVATE opensmx_bench_${ALGO})
-            endif()
-        endforeach()
+        if(GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM9)
+            add_executable(bench_workspace benchmarks/bench_workspace.cpp)
+            target_link_libraries(bench_workspace PRIVATE opensmx)
+            target_compile_options(bench_workspace PRIVATE
+                $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
+            )
+        endif()
     endif()
 
     if(GUOMI_BUILD_EXAMPLES AND GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4 AND GUOMI_ENABLE_SM9)

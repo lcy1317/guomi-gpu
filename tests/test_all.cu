@@ -1,4 +1,5 @@
 #include "guomi_gpu/guomi_all.h"
+#include "core/bench_drivers.h"
 #include <cstdio>
 
 int main() {

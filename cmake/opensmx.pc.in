@@ -7,5 +7,5 @@ Name: OpenSMX
 Description: Modular GPU-accelerated Chinese commercial cryptography library (SM2, SM3, SM4, SM9)
 Version: @PROJECT_VERSION@
 Cflags: -I${includedir} @OPENSMX_PC_CFLAGS@
-Libs: -L${libdir} @OPENSMX_PC_LIBS@
+Libs: -L${libdir} @OPENSMX_PC_LIBS@ @OPENSMX_PC_LIBS_PRIVATE@
 Libs.private: @OPENSMX_PC_LIBS_PRIVATE@

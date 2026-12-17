@@ -83,15 +83,5 @@ Status verify_der_messages_batch(GpuWorkspace& ws,
                                  const uint8_t* ders, const size_t* der_offsets, const size_t* der_lengths,
                                  uint8_t* status_codes_out, size_t n);
 
-// Verify GM/T 0003-2012 SM2 standard test vectors on CUDA
-bool verify_sm2_cuda(bool verbose = true);
-
-// Run SM2 CUDA benchmark suite (Sign, Verify, Fixed PMul, Unknown PMul; prints w=24 table build time & VRAM)
-void run_sm2_benchmark(int runs = 15);
-
-// Unified peer API aliases
-inline bool verify_cuda(bool verbose = true) { return verify_sm2_cuda(verbose); }
-inline void run_benchmark(int runs = 15)     { run_sm2_benchmark(runs); }
-
 } // namespace sm2
 } // namespace guomi

@@ -368,6 +368,24 @@ def validate_record_integrity(rec: dict, idx: int, expected_hw=None):
             if not valid_pb or pb == 0:
                 errs.append("missing or zero payload_bytes for Gbps throughput verification")
             else:
+                op_name = str(rec.get("operation", ""))
+                tier_name = str(rec.get("tier", ""))
+                expected_bpu = None
+                if tier_name == "T1":
+                    if op_name in ("SM3 64B", "SM3 Multi-Block"):
+                        expected_bpu = 64
+                    elif op_name.startswith("SM4-"):
+                        expected_bpu = 16
+                elif tier_name == "T2" and op_name == "SM3 Full-Msg Padded (1024B)":
+                    expected_bpu = 1024
+                if expected_bpu is not None:
+                    if not valid_bs:
+                        errs.append(f"missing batch_size for {op_name} payload_bytes semantic check")
+                    elif pb != bs * expected_bpu:
+                        errs.append(
+                            f"payload_bytes ({pb}) disagrees with batch_size*bytes_per_unit "
+                            f"({bs}*{expected_bpu}={bs * expected_bpu}) for {op_name}"
+                        )
                 exp_gbps = (float(pb) * 8.0) / (mean_ms * 1e6)
                 if abs(gbps - exp_gbps) / max(exp_gbps, 1e-12) > 0.02:
                     errs.append(f"throughput_gbps ({gbps:.4f}) inconsistent with payload_bytes/mean_ms ({exp_gbps:.4f})")

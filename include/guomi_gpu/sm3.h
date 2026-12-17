@@ -32,15 +32,5 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
 Status hash_messages_batch(GpuWorkspace& ws, const uint8_t* msgs, const size_t* offsets,
                            const size_t* lengths, uint8_t* digests32_out, size_t n_msgs);
 
-// Verify GM/T 0004-2012 SM3 standard test vectors & boundary-length batched hashing on CUDA
-bool verify_sm3_cuda(bool verbose = true);
-
-// Run SM3 CUDA benchmark suite (Raw 64B/Multi-Block compression + Full-Message padded hashing)
-void run_sm3_benchmark(int runs = 20);
-
-// Unified peer API aliases
-inline bool verify_cuda(bool verbose = true) { return verify_sm3_cuda(verbose); }
-inline void run_benchmark(int runs = 20)     { run_sm3_benchmark(runs); }
-
 } // namespace sm3
 } // namespace guomi

@@ -367,6 +367,15 @@ def main():
         r = run_cmp(p_nanr, ["--gpu-short", "RTX 5060 Ti"])
         assert r.returncode == 1 and count_ratios(r.stdout) == 0
 
+        # 32. Doubled payload_bytes + throughput_gbps violating T1 bytes-per-unit semantics -> rc=1, 0 ratios
+        p_dbl = tmp / "double_payload.jsonl"
+        write_jsonl(p_dbl, [
+            dict(base_sm3_64, payload_bytes=base_sm3_64["payload_bytes"] * 2, throughput_gbps=base_sm3_64["throughput_gbps"] * 2.0),
+            dict(base_sm4_ctr, payload_bytes=base_sm4_ctr["payload_bytes"] * 2, throughput_gbps=base_sm4_ctr["throughput_gbps"] * 2.0),
+        ])
+        r = run_cmp(p_dbl, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0, f"double_payload was NOT rejected!\n{r.stdout}\n{r.stderr}"
+
         # --- Part B: verify_paired_csv.py controls (9 cases) ---
 
         valid_rows = build_valid_paired_rows()
@@ -404,7 +413,7 @@ def main():
             r = run_paired(p_t)
             assert r.returncode != 0, f"paired_threads{bad_t} was NOT rejected!\n{r.stdout}"
 
-    print("PASS: All 40 compare_baselines.py & verify_paired_csv.py integrity controls passed!")
+    print("PASS: All 41 compare_baselines.py & verify_paired_csv.py integrity controls passed!")
 
 
 if __name__ == "__main__":

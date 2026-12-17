@@ -1,18 +1,5 @@
 #include "guomi_gpu/backend.h"
-#ifdef GUOMI_ENABLE_CUDA
-#ifdef GUOMI_ENABLE_SM2
-#include "guomi_gpu/sm2.h"
-#endif
-#ifdef GUOMI_ENABLE_SM3
-#include "guomi_gpu/sm3.h"
-#endif
-#ifdef GUOMI_ENABLE_SM4
-#include "guomi_gpu/sm4.h"
-#endif
-#ifdef GUOMI_ENABLE_SM9
-#include "guomi_gpu/sm9.h"
-#endif
-#endif
+#include "core/bench_drivers.h"
 
 namespace guomi {
 

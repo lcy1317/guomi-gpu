@@ -23,9 +23,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__linux__) || defined(__unix__)
+#include <unistd.h>
+#endif
 
 #ifndef OPENSMX_SOURCE_DIR
 #define OPENSMX_SOURCE_DIR "."
@@ -67,31 +71,83 @@ static bool test_version_and_status() {
     return true;
 }
 
+static std::string make_unique_tmp_dir() {
+#if defined(__linux__) || defined(__unix__)
+    char tmpl[] = "/tmp/opensmx_v13_test_XXXXXX";
+    char* d = ::mkdtemp(tmpl);
+    if (d) return std::string(d);
+#endif
+    return "/tmp";
+}
+
+static bool write_text_file(const std::string& path, const std::string& body) {
+    std::ofstream ofs(path, std::ios::out | std::ios::trunc);
+    if (!ofs) return false;
+    ofs << body;
+    return ofs.good();
+}
+
 static bool test_dispatcher_csv_json_budget() {
     DynamicDispatcher disp;
     const std::string csv_path = std::string(OPENSMX_SOURCE_DIR) + "/benchmarks/results/v12_4_paired_sm3_5060ti.csv";
     Status st = disp.import_paired_sm3_csv(csv_path, 1024);
     CHECK(st == Status::Ok, "import_paired_sm3_csv must succeed");
 
-    const OpCalibration* cal = disp.profile().find(OpKind::Sm3Hash);
-    CHECK(cal != nullptr, "SM3 calibration must exist after CSV import");
+    const OpCalibration* cal = disp.profile().find(OpKind::Sm3Hash, "external_evp8");
+    CHECK(cal != nullptr, "SM3 external_evp8 calibration must exist after CSV import");
     CHECK(cal->crossover_batch == 512u, "5060 Ti paired SM3 CSV crossover must be 512");
     CHECK(cal->points.size() >= 10u, "expected >=10 batch points");
+    for (const auto& pt : cal->points) {
+        CHECK(pt.cpu_p95_us >= pt.cpu_p50_us && pt.cpu_p95_us > 0.0, "imported CPU P95 must be preserved and >= P50");
+        CHECK(pt.gpu_p95_us >= pt.gpu_p50_us && pt.gpu_p95_us > 0.0, "imported GPU P95 must be >= P50");
+    }
 
-    size_t rec_1ms = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0);
+    size_t rec_1ms = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0, "external_evp8");
     CHECK(rec_1ms == 8192u, "1ms p95 budget max batch on 5060 Ti CSV must be 8192");
 
-    size_t rec_1ms_q500 = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 500.0);
+    size_t rec_1ms_q500 = disp.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 500.0, "external_evp8");
     CHECK(rec_1ms_q500 == 4096u, "1ms budget with 500us queue wait must recommend 4096");
 
-    if (BackendSelector::is_available(BackendType::Cuda)) {
-        auto d_small = disp.select(OpKind::Sm3Hash, 64, 64 * 1024);
+    // Regression 1 (P1): 70 us budget at N=256x1KiB (where external EVP8 P50=68.4 < 70 < P95=72.0).
+    // (a) Same backend ("external_evp8"): MUST use real CPU P95 (72.0 > 70) -> meets_budget == false!
+    {
+        DispatchConstraints c70{};
+        c70.max_p95_us = 70.0;
+        c70.expected_cpu_backend = "external_evp8";
+        auto d70 = disp.select(OpKind::Sm3Hash, 256, 256 * 1024, c70);
+        CHECK(!d70.meets_budget, "70us budget where EVP8 P50<70<P95 MUST report meets_budget=false");
+        if (d70.backend == BackendType::Cpu) {
+            CHECK(d70.estimated_p95_us > 70.0, "CPU estimated_p95_us must reflect real CPU P95 (>70us), not P50");
+        }
+    }
+    // (b) Built-in CPU path ("builtin_cpu_1t"): external_evp8 curve MUST NOT claim budget met for builtin_cpu_1t!
+    {
+        DispatchConstraints c70_builtin{};
+        c70_builtin.max_p95_us = 70.0;
+        c70_builtin.expected_cpu_backend = "builtin_cpu_1t";
+        auto d70b = disp.select(OpKind::Sm3Hash, 256, 256 * 1024, c70_builtin);
+        CHECK(!d70b.meets_budget, "external_evp8 profile MUST NOT claim builtin_cpu_1t meets 70us budget");
+    }
+    // (c) Uncalibrated dispatcher with explicit p95 budget MUST report meets_budget == false!
+    {
+        DynamicDispatcher uncal;
+        DispatchConstraints c100{};
+        c100.max_p95_us = 100.0;
+        auto du = uncal.select(OpKind::Sm3Hash, 64, 64 * 1024, c100);
+        CHECK(!du.meets_budget, "uncalibrated dispatcher cannot claim p95 budget is satisfied");
+    }
+
+    const auto local_dev = BackendSelector::query_device(BackendType::Cuda);
+    if (local_dev.available && local_dev.name == disp.profile().gpu_name) {
+        DispatchConstraints ext{};
+        ext.expected_cpu_backend = "external_evp8";
+        auto d_small = disp.select(OpKind::Sm3Hash, 64, 64 * 1024, ext);
         CHECK(d_small.backend == BackendType::Cpu, "batch 64 must select CPU");
 
-        auto d_large = disp.select(OpKind::Sm3Hash, 2048, 2048 * 1024);
+        auto d_large = disp.select(OpKind::Sm3Hash, 2048, 2048 * 1024, ext);
         CHECK(d_large.backend == BackendType::Cuda && d_large.meets_budget, "batch 2048 must select CUDA");
 
-        DispatchConstraints tight{};
+        DispatchConstraints tight = ext;
         tight.max_p95_us = 1000.0;
         auto d_fit = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, tight);
         CHECK(d_fit.backend == BackendType::Cuda && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
@@ -99,36 +155,111 @@ static bool test_dispatcher_csv_json_budget() {
         auto d_over = disp.select(OpKind::Sm3Hash, 16384, 16384 * 1024, tight);
         CHECK(!d_over.meets_budget, "batch 16384 must flag meets_budget=false under 1ms p95 budget");
 
-        // Forced backend override
-        DispatchConstraints force_cpu{};
+        DispatchConstraints force_cpu = ext;
         force_cpu.force_backend = BackendType::Cpu;
         auto d_fcpu = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, force_cpu);
         CHECK(d_fcpu.backend == BackendType::Cpu, "force_backend=Cpu must override curve");
-    } else {
+    } else if (!local_dev.available) {
         auto d_cpu = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024);
         CHECK(d_cpu.backend == BackendType::Cpu, "CPU-only build must always route to CPU");
     }
 
-    // JSON round-trip test
-    const std::string tmp_json = "/tmp/opensmx_v13_test_profile.json";
+    // Per-process unique temp directory for JSON & negative-control tests
+    const std::string tmp_dir = make_unique_tmp_dir();
+    const std::string tmp_json = tmp_dir + "/profile.json";
     CHECK(disp.save_profile(tmp_json) == Status::Ok, "save_profile JSON must succeed");
     DynamicDispatcher disp2;
     CHECK(disp2.load_profile(tmp_json) == Status::Ok, "load_profile JSON must succeed");
-    std::remove(tmp_json.c_str());
 
-    const OpCalibration* cal2 = disp2.profile().find(OpKind::Sm3Hash);
+    const OpCalibration* cal2 = disp2.profile().find(OpKind::Sm3Hash, "external_evp8");
     CHECK(cal2 != nullptr && cal2->crossover_batch == 512u, "JSON round-trip crossover mismatch");
-    CHECK(disp2.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0) == 8192u, "JSON round-trip budget mismatch");
+    CHECK(cal2->points[0].cpu_p95_us > 0.0, "JSON round-trip must preserve cpu_p95_us");
+    CHECK(disp2.recommend_max_batch(OpKind::Sm3Hash, 1000.0, 0.0, "external_evp8") == 8192u,
+          "JSON round-trip budget mismatch");
+
+    // Regression 2 (P1): Strict JSON rejection controls (partial schema 1.5, schema 2, missing ops,
+    // empty points, reversed P95 < P50, trailing text).
+    const std::pair<const char*, const char*> bad_jsons[] = {
+        {"schema_1_5", "{\"schema_version\":1.5,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]}"},
+        {"schema_2",   "{\"schema_version\":2,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]}"},
+        {"no_ops",     "{\"schema_version\":1,\"gpu_name\":\"test\"}"},
+        {"empty_pts",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[]}]}"},
+        {"rev_gpu95",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":10}]}]}"},
+        {"rev_cpu95",  "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":5,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]}"},
+        {"trailing",   "{\"schema_version\":1,\"ops\":[{\"op\":\"sm3_hash\",\"points\":[{\"batch\":64,\"cpu_p50_us\":10,\"cpu_p95_us\":12,\"gpu_p50_us\":50,\"gpu_p95_us\":60}]}]} junk"}
+    };
+    for (const auto& kv : bad_jsons) {
+        std::string p = tmp_dir + "/" + kv.first + ".json";
+        CHECK(write_text_file(p, kv.second), "write bad json fixture");
+        DynamicDispatcher bad_d;
+        CHECK(bad_d.load_profile(p) != Status::Ok, std::string("load_profile must reject ").append(kv.first).c_str());
+        std::remove(p.c_str());
+    }
+
+    // Regression 3 (P1): Strict CSV rejection controls + cross-machine metadata honesty
+    const char* hdr = "gpu,threads,process,batch,rep,position,method,us\n";
+    const std::string valid_foreign_csv = std::string(hdr) +
+        "\"Mock Foreign GPU 9999\",8,1,64,0,0,EVP8,20.0\n"
+        "\"Mock Foreign GPU 9999\",8,1,64,0,1,GPU,90.0\n"
+        "\"Mock Foreign GPU 9999\",8,1,64,0,2,EVP1,120.0\n"
+        "\"Mock Foreign GPU 9999\",8,1,1024,0,0,EVP8,280.0\n"
+        "\"Mock Foreign GPU 9999\",8,1,1024,0,1,GPU,160.0\n"
+        "\"Mock Foreign GPU 9999\",8,1,1024,0,2,EVP1,1950.0\n";
+    {
+        std::string p = tmp_dir + "/foreign_valid.csv";
+        CHECK(write_text_file(p, valid_foreign_csv), "write foreign csv");
+        DynamicDispatcher fd;
+        CHECK(fd.import_paired_sm3_csv(p, 1024) == Status::Ok, "valid foreign CSV must import");
+        CHECK(fd.profile().gpu_name == "Mock Foreign GPU 9999", "foreign gpu_name preserved");
+        CHECK(fd.profile().compute_cap == "unknown" && fd.profile().sm_count == 0,
+              "foreign GPU import must NOT mix local compute_cap/sm_count");
+        std::remove(p.c_str());
+    }
+
+    const std::pair<const char*, std::string> bad_csvs[] = {
+        {"zero_us", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,0\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"neg_us", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,-1\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"nan_us", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,nan\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"inf_us", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,inf\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"},
+        {"mixed_gpu", std::string(hdr) +
+            "\"G1\",8,1,64,0,0,EVP8,20.0\n\"G1\",8,1,64,0,1,GPU,90.0\n\"G2\",8,1,1024,0,0,EVP8,200.0\n\"G2\",8,1,1024,0,1,GPU,100.0\n"},
+        {"mixed_thr", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",4,1,1024,0,0,EVP4,200.0\n\"G\",4,1,1024,0,1,GPU,100.0\n"},
+        {"one_batch", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n"},
+        {"incomplete", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVP8,200.0\n"},
+        {"duplicate", std::string(hdr) +
+            "\"G\",8,1,64,0,0,EVP8,20.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,64,0,1,GPU,90.0\n\"G\",8,1,1024,0,0,EVP8,200.0\n\"G\",8,1,1024,0,1,GPU,100.0\n"}
+    };
+    for (const auto& kv : bad_csvs) {
+        std::string p = tmp_dir + "/" + kv.first + ".csv";
+        CHECK(write_text_file(p, kv.second), "write bad csv fixture");
+        DynamicDispatcher bd;
+        CHECK(bd.import_paired_sm3_csv(p, 1024) != Status::Ok, std::string("import_paired_sm3_csv must reject ").append(kv.first).c_str());
+        std::remove(p.c_str());
+    }
+
+    std::remove(tmp_json.c_str());
+#if defined(__linux__) || defined(__unix__)
+    ::rmdir(tmp_dir.c_str());
+#endif
 
     // dispatch_custom callback routing test
     int cpu_called = 0, gpu_called = 0;
+    DispatchConstraints custom_c{};
+    custom_c.expected_cpu_backend = "external_evp8";
     Status dst = disp2.dispatch_custom(
-        OpKind::Sm3Hash, 32, 32 * 1024, DispatchConstraints{},
+        OpKind::Sm3Hash, 32, 32 * 1024, custom_c,
         [&]() { ++cpu_called; return Status::Ok; },
         [&]() { ++gpu_called; return Status::Ok; });
     CHECK(dst == Status::Ok && cpu_called == 1 && gpu_called == 0, "dispatch_custom small batch -> CPU");
 
-    std::printf("[v13 Test] DynamicDispatcher CSV/JSON/budget     : PASS\n");
+    std::printf("[v13 Test] DynamicDispatcher P95, strict CSV/JSON: PASS\n");
     return true;
 }
 

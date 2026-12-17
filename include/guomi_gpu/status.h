@@ -2,9 +2,9 @@
 #include <cstdint>
 
 #define OPENSMX_VERSION_MAJOR 13
-#define OPENSMX_VERSION_MINOR 0
+#define OPENSMX_VERSION_MINOR 1
 #define OPENSMX_VERSION_PATCH 0
-#define OPENSMX_VERSION_STRING "13.0.0"
+#define OPENSMX_VERSION_STRING "13.1.0"
 #define OPENSMX_ABI_VERSION 1
 
 namespace guomi {

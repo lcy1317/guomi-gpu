@@ -135,23 +135,34 @@ int main(int argc, char** argv) {
         }
 #endif
     } else if (!no_live) {
-        std::printf("[opensmx_calibrate] CUDA unavailable; skipping live GPU calibration.\n");
+        std::fprintf(stderr,
+                     "ERROR: Live GPU calibration requested, but no CUDA device is available "
+                     "(pass --no-live with --in or --import-paired-sm3 for offline profile operations).\n");
+        return 1;
     }
 
     const auto& prof = disp.profile();
+    if (prof.ops.empty()) {
+        std::fprintf(stderr, "ERROR: Calibration profile contains zero operation curves; refusing to succeed.\n");
+        return 1;
+    }
     std::printf("\n=== OpenSMX v%d.%d.%d Per-Machine Calibration Summary ===\n",
                 OPENSMX_VERSION_MAJOR, OPENSMX_VERSION_MINOR, OPENSMX_VERSION_PATCH);
     std::printf("GPU: %s (CC %s, %d SMs) | CPU threads: %d\n",
                 prof.gpu_name.c_str(), prof.compute_cap.c_str(), prof.sm_count, prof.cpu_threads);
     for (const auto& c : prof.ops) {
-        size_t rec = disp.recommend_max_batch(c.op, budget_us, queue_wait_us);
-        std::printf("\nOp: %-10s | crossover_batch=%zu | ref_bytes=%zu | max_batch(p95<=%.0fus, wait=%.0fus)=%zu\n",
-                    op_kind_name(c.op), c.crossover_batch, c.msg_bytes_ref, budget_us, queue_wait_us, rec);
-        std::printf("  %-10s %12s %12s %12s %10s\n", "batch", "cpu_p50(us)", "gpu_p50(us)", "gpu_p95(us)", "winner");
+        size_t rec = disp.recommend_max_batch(c.op, budget_us, queue_wait_us, c.cpu_backend);
+        std::printf("\nOp: %-10s | cpu=%-14s | gpu=%-14s | crossover=%zu | ref=%zuB | max_batch(p95<=%.0fus, wait=%.0fus)=%zu\n",
+                    op_kind_name(c.op),
+                    c.cpu_backend.empty() ? "unknown" : c.cpu_backend.c_str(),
+                    c.gpu_path.empty() ? "unknown" : c.gpu_path.c_str(),
+                    c.crossover_batch, c.msg_bytes_ref, budget_us, queue_wait_us, rec);
+        std::printf("  %-10s %12s %12s %12s %12s %10s\n",
+                    "batch", "cpu_p50(us)", "cpu_p95(us)", "gpu_p50(us)", "gpu_p95(us)", "winner");
         for (const auto& pt : c.points) {
             const char* w = (pt.gpu_p50_us <= pt.cpu_p50_us) ? "GPU" : "CPU";
-            std::printf("  %-10zu %12.2f %12.2f %12.2f %10s\n",
-                        pt.batch, pt.cpu_p50_us, pt.gpu_p50_us, pt.gpu_p95_us, w);
+            std::printf("  %-10zu %12.2f %12.2f %12.2f %12.2f %10s\n",
+                        pt.batch, pt.cpu_p50_us, pt.cpu_p95_us, pt.gpu_p50_us, pt.gpu_p95_us, w);
         }
     }
 

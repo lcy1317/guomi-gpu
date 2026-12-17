@@ -4,15 +4,15 @@
 
 Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-standardized ShangMi algorithms (**SM2 / SM3 / SM4 / SM9**), featuring independently buildable per-algorithm components, standard CMake installation (`find_package(OpenSMX)`, `pkg-config`), a stable C99 ABI (`OpenSMX::c_api`), reusable multi-stream GPU workspaces (`GpuWorkspace`), a per-machine calibrated CPU/GPU dynamic dispatcher (`DynamicDispatcher`), and always-available CPU reference implementations (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
 
-- **Version**: `v13.0` (engineering architecture release: modular per-algorithm CMake components `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`, standard `cmake --install` / `find_package(OpenSMX)` / relocatable `pkg-config` exports, stable C99 ABI (`SOVERSION 1`), reusable non-blocking multi-stream `GpuWorkspace` & async execution APIs, SM2 DER-to-bitmap batch verification, SM9 persistent master-public-key table caching, per-machine calibrated `DynamicDispatcher` & `opensmx_calibrate` CLI, and out-of-tree consumer + long-running stability soak tests; previous releases archived at tags [`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5), [`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4), [`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3), [`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2), [`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1), and [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
+- **Version**: `v13.1` (interface hardening & dead-code cleanup: removed 9 unlinked internal benchmark-driver declarations from installed public headers so `49/49` C++ runtime declarations and `54/54` C99 ABI symbols link cleanly from an installed prefix; preserved real `cpu_p95_us` and `cpu_backend`/`gpu_path` provenance in `DynamicDispatcher` with strict CSV/JSON validation; switched GPU-absent `test_stability_soak` to CTest skip code `77` and made live `opensmx_calibrate` fail non-zero without CUDA; fixed direct `pkg-config --libs opensmx` static linking; added official `bench_workspace` paired runner and Tier-1 payload-byte semantic checks in `compare_baselines.py`; removed 28 unused legacy kernels, 4 duplicate per-algorithm bench wrappers, and 2.8 MB of obsolete PNG screenshots; previous releases archived at tags [`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0), [`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5), [`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4), down to [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
 - **Verified Toolchains**:
   - `sm_120` (RTX 5060 Ti, 16 GB): **CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89` (RTX 4090, 24 GB): **CUDA 12.9.86** + CMake ≥ 3.18 *(Note: CUDA 12.9.86 `ptxas` crashes compiling `sm9_api_cuda.cu` for `sm_120`; accordingly, default CMake selects `80;86;89;90` on CUDA `< 13.0` and `80;86;89;90;100;120` on CUDA `>= 13.0` unless `-DCMAKE_CUDA_ARCHITECTURES` is passed explicitly.)*
   - CPU-only (`-DGUOMI_ENABLE_CUDA=OFF`): links cleanly without the CUDA Toolkit and passes `cpu_smoke`, `v13_engineering`, and `baseline_comparator_controls` via CTest.
-- **Modular Packaging, Multi-Stream Reuse & Verification (`v13.0`)**:
-  - **Independent Builds & Zero Benchmark Bloat**: Building SM3-only (`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`) produces **`355 KiB`** total (`libopensmx_core.a` + `libopensmx_sm3.a`), completing full CUDA `sm_120` configure + compile + install + out-of-tree consumer verification in ~**5.6 s** with **zero** SM2/SM4/SM9 or benchmark symbols verified via `nm`. Subproject integration (`add_subdirectory`) disables tests, benchmarks, and examples by default.
-  - **Reusable Multi-Stream Workspace & Persistent Caching (RTX 5060 Ti)**: `GpuWorkspace` (dedicated `cudaStreamNonBlocking` per workspace + grow-only 256B-aligned device/pinned-host arenas + cached SM9 `P_pub_s`/`P_pub_e` tables, zero global `cudaDeviceSynchronize()`) speeds up single-stream SM3 (`N=1024 × 1 KiB`) by **`1.43×`** (`155.9 -> 108.7 µs`) and SM9-IBS verify (`N=64`) by **`2.10×`** (`14.55 -> 6.92 ms`); under 4-thread concurrent multi-stream execution, SM3 throughput scales **`3.81×`** (`4.86M -> 18.50M op/s`) and SM9-IBS verify throughput scales **`8.48×`** (`4,382 -> 37,149 op/s`).
-  - **Compliance, Cross-Library & Stability Verification**: A full CUDA build registers `cpu_smoke`, `v13_engineering`, `compliance_all` (`37` internal checks), `v13_stability_soak` (4 concurrent workspaces verifying SM3+SM4+SM2+SM9 every cycle; 15 s soak completes `5,948` verified cycles with `0` steady-state allocations, **`0 bytes`** VRAM delta, `p50=10.25 ms / p95=10.51 ms / p99=10.56 ms`), `integration_demo`, and `baseline_comparator_controls` (40 integrity checks); optional targets add `gmssl_interop` ([GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d), `20` checks) and `openssl_diff` (OpenSSL 3.x differential suite). Out-of-tree consumer tests in [`tests/test_consumer_install.py`](tests/test_consumer_install.py) verify SM3-only symbol isolation, `pkg-config`, pure C99 (`-std=c99 -Wall -Wextra -Werror`; `libopensmx_c.so` exports 54 `opensmx_*` symbols with 0 leaked C++ symbols), and C++17 installed consumers.
+- **Modular Packaging, Multi-Stream Reuse & Verification (`v13.1`)**:
+  - **Independent Builds & 100% Linkable Installed Headers**: Building SM3-only (`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`) produces ~**`401 KiB`** (`libopensmx_core.a` + `libopensmx_sm3.a`) with **zero** SM2/SM4/SM9 or benchmark symbols verified via `nm`. [`tests/test_consumer_install.py`](tests/test_consumer_install.py) verifies all **`49/49`** non-inline declarations in installed `sm2.h`/`sm3.h`/`sm4.h`/`sm9.h` link cleanly, and verifies `libopensmx_c.so` exports an exact **`54/54`** match against installed `opensmx_c.h` with 0 leaked C++ symbols.
+  - **Reusable Multi-Stream Workspace & Persistent Caching (`bench_workspace`, 8 interleaved blocks, full per-call output verification)**: `GpuWorkspace` (dedicated `cudaStreamNonBlocking` per workspace + grow-only 256B-aligned device/pinned-host arenas + cached SM9 `P_pub_s`/`P_pub_e` tables, zero global `cudaDeviceSynchronize()`) yields on RTX 5060 Ti: SM3 (`N=1024 × 1 KiB`) **`1.49×`** single-stream (`198.3 -> 133.7 µs/batch`) and **`3.76×`** 4-stream (`6.13M -> 23.26M op/s`; note that multi-stream SM3 concurrency depends on host memory/PCIe topology and varies across platforms); SM9-IBS verify (`N=64`) **`2.11×`** single-stream (`14.60 -> 6.94 ms/batch`) and **`8.44×`** 4-stream (`4,385 -> 37,024 op/s`), reproducing persistent MPK cache gains reliably across machines.
+  - **Compliance, Cross-Library & Stability Verification**: A full CUDA build registers `cpu_smoke`, `v13_engineering` (including 70 µs P95/provenance dispatch controls, malformed CSV/JSON rejection, and cross-machine metadata checks), `compliance_all` (`37` internal checks), `v13_stability_soak` (4 concurrent workspaces verifying SM3+SM4+SM2+SM9 every cycle with `0` steady-state workspace pool allocs, `0 bytes` sampled free VRAM net drop, and 16-lifecycle create/destroy churn check; exits `77` = CTest `Skipped` when no GPU is visible), `integration_demo`, and `baseline_comparator_controls` (41 integrity checks including Tier-1 payload-byte semantics); optional targets add `gmssl_interop` ([GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d), `20` checks) and `openssl_diff` (OpenSSL 3.x differential suite).
 - **Host-to-Host Tier-3 Summary (RTX 5060 Ti, `v12.4`, 3-process median)**: **`6.85M op/s`** SM2 64B message signing (range `6.81M–6.92M`, `N=4,096`, `0.60 ms` median batch, `296.1 µs` at `N=1`), **`4.57M op/s`** SM2 verification, **`106.34 Gb/s`** padded 1 KiB SM3 (range `104.92–108.07 Gb/s`, `N=65,536`), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 first median crossover at **`N=256–512`** peaking at **`4.12×`** (`N=16,384`) on an Intel Core Ultra 7 265K host.
 - **12-GPU Archived Matrix & Offline Dashboard**: 360 archived rows from `v12.0` (`204` Tier-1 primitive rows + `156` Tier-2 device-resident scheme rows across 12 NVIDIA GPUs, `sm_86`–`sm_120`) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv).
 
@@ -85,7 +85,7 @@ python3 scripts/verify_paired_csv.py paired_sm3.csv
 ./build_ext/bench_crossover --mode batch_sweep --reps 31 \
   --csv batch_sweep.csv --raw-csv batch_sweep_raw.csv
 
-# 6. Modular Component Builds, Standard Install, find_package(OpenSMX) & Consumer Tests (v13.0)
+# 6. Modular Component Builds, Standard Install, find_package(OpenSMX), pkg-config & Consumer Tests (v13.1)
 #    6a. Build and install SM3-only (skips SM2/SM4/SM9 and all benchmark drivers)
 cmake -B build_sm3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/opensmx_sm3 \
       -DCMAKE_CUDA_ARCHITECTURES=120 \
@@ -95,16 +95,21 @@ cmake --build build_sm3 -j$(nproc) && cmake --install build_sm3
 
 #    6b. Install all components + C99 ABI (exports OpenSMXConfig.cmake, opensmx.pc, opensmx-c.pc)
 cmake --install build --prefix /tmp/opensmx_prefix
+#    Direct pkg-config usage (both C++17 static and C99 shared work without --static):
+#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
+#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
 
-#    6c. End-to-end out-of-tree consumer suite (SM3-only nm audit + pure C99 ABI + C++17 + pkg-config)
+#    6c. End-to-end out-of-tree consumer suite (49/49 header linkage + 54/54 C99 ABI + SM3-only nm audit + pkg-config)
+#        Auto-detects nvcc from build/CMakeCache.txt (or pass --cuda-compiler /path/to/nvcc)
 python3 tests/test_consumer_install.py --cuda-arch 120 --build-dir build
 
-#    6d. Per-machine CPU/GPU crossover calibration & extended multi-stream stability soak
+#    6d. Per-machine CPU/GPU calibration, paired workspace benchmark & multi-stream stability soak
 ./build/opensmx_calibrate --reps 7 --budget-us 1000 --out opensmx_profile.json
+./build/bench_workspace --blocks 8 --csv workspace_paired.csv
 ./build/test_stability_soak --seconds 15 --streams 4
 ```
 
-### 1.1 Modular Components & External Integration (`v13.0`)
+### 1.1 Modular Components & External Integration (`v13.1`)
 
 Downstream projects consume OpenSMX cleanly via `find_package(OpenSMX 13.0 REQUIRED COMPONENTS ...)` or `pkg-config` without compiling unused algorithms or benchmark drivers:
 

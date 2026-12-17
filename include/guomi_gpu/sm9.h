@@ -120,19 +120,5 @@ Status ibe_kem_decap_batch(GpuWorkspace& ws, const uint8_t* deb129_list,
                            const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
                            const uint8_t* c65_list, size_t klen, uint8_t* key_out, size_t n);
 
-// Verify GM/T 0044-2016 standard test vectors on GPU (Pairing, G1/G2/GT, IBS, IBE, KA)
-bool verify_sm9_standard_vectors(bool verbose = true);
-// Query exact (pass, skip, fail) counts recorded by the most recent verify_sm9_standard_vectors call.
-void last_verify_counts(int& n_pass, int& n_skip, int& n_fail);
-
-// Run full GAPS-comparable SM9 benchmark suite on CUDA (Table 4 curve ops + Table 2 IBS/IBE/KA)
-void run_sm9_full_benchmark(int runs = 10);
-
-// Unified peer API aliases
-inline bool verify_sm9_cuda(bool verbose = true) { return verify_sm9_standard_vectors(verbose); }
-inline void run_sm9_benchmark(int runs = 10)     { run_sm9_full_benchmark(runs); }
-inline bool verify_cuda(bool verbose = true)     { return verify_sm9_standard_vectors(verbose); }
-inline void run_benchmark(int runs = 10)         { run_sm9_full_benchmark(runs); }
-
 } // namespace sm9
 } // namespace guomi

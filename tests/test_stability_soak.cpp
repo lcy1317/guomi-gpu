@@ -68,8 +68,8 @@ int main(int argc, char** argv) {
     if (num_streams > 16) num_streams = 16;
 
     if (!BackendSelector::is_available(BackendType::Cuda)) {
-        std::printf("[Soak] CUDA unavailable; skipping GPU stability soak.\n");
-        return 0;
+        std::fprintf(stderr, "[Soak] SKIP: No CUDA device available (returning CTest skip code 77).\n");
+        return 77;
     }
 
     // Prepare deterministic shared read-only test fixtures across enabled algorithms
@@ -257,21 +257,43 @@ int main(int argc, char** argv) {
                                 ? (long long)(vram_free_start - vram_free_end)
                                 : 0LL;
 
-    // Release workspaces and verify clean teardown
+    // Release workspaces and run workspace create/destroy churn check
     for (int k = 0; k < num_streams; ++k) workspaces[k].release();
+    size_t vram_after_release = 0;
+#ifdef GUOMI_ENABLE_CUDA
+    cudaMemGetInfo(&vram_after_release, &vram_total);
+#endif
+    for (int c = 0; c < 16; ++c) {
+        GpuWorkspace churn_ws;
+        std::vector<uint8_t> b3(512 * 32), b4(131072), b2(64), b9(32);
+        if (!run_cycle(churn_ws, b3, b4, b2, b9)) {
+            std::fprintf(stderr, "FAIL: Workspace create/destroy churn failed on iter %d!\n", c);
+            return 1;
+        }
+    }
+    size_t vram_after_churn = 0;
+#ifdef GUOMI_ENABLE_CUDA
+    cudaMemGetInfo(&vram_after_churn, &vram_total);
+#endif
+    long long churn_drop_bytes = (vram_after_release > vram_after_churn)
+                                 ? (long long)(vram_after_release - vram_after_churn)
+                                 : 0LL;
 
     double p50 = 0.0, p95 = 0.0, p99 = 0.0;
     percentiles(cycle_us, p50, p95, p99);
 
-    std::printf("=== OpenSMX v13.0 Multi-Stream Stability Soak Report ===\n");
-    std::printf("  Duration           : %.2f s (%d concurrent workspaces/streams)\n", elapsed_s, num_streams);
-    std::printf("  Completed cycles   : %llu (SM3+SM4+SM2+SM9 verified every cycle)\n",
+    std::printf("=== OpenSMX v%d.%d.%d Multi-Stream Stability Soak Report ===\n",
+                OPENSMX_VERSION_MAJOR, OPENSMX_VERSION_MINOR, OPENSMX_VERSION_PATCH);
+    std::printf("  Duration                  : %.2f s (%d concurrent workspaces/streams)\n", elapsed_s, num_streams);
+    std::printf("  Completed cycles          : %llu (SM3+SM4+SM2+SM9 verified every cycle)\n",
                 (unsigned long long)total_cycles.load());
-    std::printf("  Cycle latency (us) : p50=%.1f | p95=%.1f | p99=%.1f\n", p50, p95, p99);
-    std::printf("  Steady-state allocs: %zu (reuse_hits=%zu, sm9_mpk_hits=%zu)\n",
+    std::printf("  Cycle latency (us)        : p50=%.1f | p95=%.1f | p99=%.1f\n", p50, p95, p99);
+    std::printf("  Steady-state pool allocs  : %zu (reuse_hits=%zu, sm9_mpk_hits=%zu)\n",
                 steady_alloc_delta, total_reuse_hits, total_mpk_hits);
-    std::printf("  VRAM delta         : %lld bytes (free start=%.1f MiB, end=%.1f MiB)\n",
+    std::printf("  Sampled VRAM net drop     : %lld bytes (free start=%.1f MiB, end=%.1f MiB)\n",
                 vram_leak_bytes, vram_free_start / 1048576.0, vram_free_end / 1048576.0);
+    std::printf("  Create/destroy churn drop : %lld bytes (16 fresh workspace lifecycles)\n",
+                churn_drop_bytes);
 
     if (failed.load()) {
         std::fprintf(stderr, "FAIL: One or more soak workers encountered an execution or verification error!\n");
@@ -286,12 +308,12 @@ int main(int argc, char** argv) {
                      steady_alloc_delta);
         return 1;
     }
-    // Allow tiny CUDA driver jitter (<4 MiB), expect 0 B in steady state
-    if (vram_leak_bytes > (4LL << 20)) {
-        std::fprintf(stderr, "FAIL: VRAM leak exceeded threshold (%lld bytes)!\n", vram_leak_bytes);
+    if (vram_leak_bytes > (4LL << 20) || churn_drop_bytes > (4LL << 20)) {
+        std::fprintf(stderr, "FAIL: Sampled VRAM drop exceeded threshold (steady=%lld B, churn=%lld B)!\n",
+                     vram_leak_bytes, churn_drop_bytes);
         return 1;
     }
 
-    std::printf("[Soak] STABILITY & ZERO-LEAK VERIFICATION : PASS\n");
+    std::printf("[Soak] STABILITY & STEADY-STATE POOL VERIFICATION : PASS\n");
     return 0;
 }

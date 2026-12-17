@@ -65,15 +65,5 @@ Status ecb_crypt_async(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* i
 Status ecb_crypt(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* in, uint8_t* out,
                  size_t len_bytes, bool decrypt = false);
 
-// Verify GM/T 0002-2016 SM4 standard test vectors & CTR128/CTR32 boundary/streaming on CUDA
-bool verify_sm4_cuda(bool verbose = true);
-
-// Run SM4 CUDA benchmark suite (ECB & CTR separated; GCM not included)
-void run_sm4_benchmark(int runs = 20);
-
-// Unified peer API aliases
-inline bool verify_cuda(bool verbose = true) { return verify_sm4_cuda(verbose); }
-inline void run_benchmark(int runs = 20)     { run_sm4_benchmark(runs); }
-
 } // namespace sm4
 } // namespace guomi

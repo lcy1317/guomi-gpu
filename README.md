@@ -4,15 +4,15 @@
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的模块化 C++17 / C99 / CUDA 批量密码计算库，支持按算法独立构建与标准 CMake 安装（`find_package(OpenSMX)`、`pkg-config`）、稳定 C99 ABI（`OpenSMX::c_api`）、可复用多流 GPU 工作区（`GpuWorkspace`）、按机器校准的 CPU/GPU 动态调度器（`DynamicDispatcher`），以及常驻 CPU 参考实现（`OpenCL` / `KUDA` 预留 HAL Stub，标注 `[Planned]`）。
 
-- **当前版本**：`v13.0`（工程化升级：按算法拆分独立可构建组件 `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`、标准 `cmake --install` / `find_package(OpenSMX)` / `pkg-config` 导出、稳定 C99 ABI（`SOVERSION 1`）、可复用多流 `GpuWorkspace` 与异步执行接口、SM2 DER-to-bitmap 批量验签、SM9 主公钥持久化表缓存、按机器校准的 `DynamicDispatcher` 与 `opensmx_calibrate` CLI、以及独立库外消费者测试与多流零泄漏稳定性长测；历史版本见 [`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5)、[`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4)、[`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3)、[`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2)、[`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1) 与 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
+- **当前版本**：`v13.1`（接口健全性与代码清理更新：剥离已安装头文件中的 9 个内部基准驱动声明，实现 `49/49` C++ 运行时声明与 `54/54` C99 ABI 符号 100% 可链接审计；`DynamicDispatcher` 保存真实 `cpu_p95_us` 并区分执行路径来源 `cpu_backend`/`gpu_path` 与严格 CSV/JSON 校验；无 GPU 时 `test_stability_soak` 返回 CTest 跳过码 `77` 且 `opensmx_calibrate` 实时校准返回非零；修复 `pkg-config --libs opensmx` 直链静态库；新增正式 `bench_workspace` 复现工具与 `compare_baselines.py` 负载字节语义校验；清理 28 个未使用遗留内核、4 个冗余单算法基准包装与 2.8 MB 弃用截图；历史版本见 [`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0)、[`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5)、[`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4) 至 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
 - **已验证工具链**：
   - `sm_120`（RTX 5060 Ti, 16 GB）：**CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89`（RTX 4090, 24 GB）：**CUDA 12.9.86** + CMake ≥ 3.18 *（注：CUDA 12.9.86 的 `ptxas` 编译 `sm9_api_cuda.cu` 的 `sm_120` 目标时会触发段错误，因此默认 CMake 在 CUDA `< 13.0` 时选择 `80;86;89;90`，在 CUDA `>= 13.0` 时选择 `80;86;89;90;100;120`，显式传入 `-DCMAKE_CUDA_ARCHITECTURES` 时始终尊重用户配置。）*
   - 纯 CPU 构建（`-DGUOMI_ENABLE_CUDA=OFF`）：无需 CUDA Toolkit 即可编译链接并通过 CTest `cpu_smoke`、`v13_engineering`（检测到 Python 3 时同时运行 `baseline_comparator_controls`）。
-- **模块化构建与工程验证（`v13.0`）**：
-  - **按需编译与零基准污染**：仅启用 SM3（`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`）时，`libopensmx_core.a` + `libopensmx_sm3.a` 合计仅 **`355 KiB`**，全新 CUDA `sm_120` 配置+编译+安装+独立消费者构建全程仅需约 **5.6 秒**，经 `nm` 审计零 SM2/SM4/SM9 与基准驱动符号；作为子项目（`add_subdirectory`）集成时默认不构建测试、基准与示例。
-  - **可复用多流工作区与持久化缓存（RTX 5060 Ti 实测）**：`GpuWorkspace`（每实例独立非阻塞 `cudaStream_t` + 256B 对齐单次增长显存/锁页内存池 + SM9 主公钥表缓存，永不调用全局 `cudaDeviceSynchronize()`）在单流下使 SM3（`N=1024 × 1 KiB`）端到端加速 **`1.43×`**（`155.9 -> 108.7 µs`）、SM9-IBS 验签（`N=64`）加速 **`2.10×`**（`14.55 -> 6.92 ms`）；在 4 线程多流并发下，SM3 吞吐提升 **`3.81×`**（`4.86M -> 18.50M op/s`），SM9-IBS 验签吞吐提升 **`8.48×`**（`4,382 -> 37,149 op/s`）。
-  - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`、`compliance_all`（`37` 项标准检查）、`v13_stability_soak`（4 流并发循环执行 SM3+SM4+SM2+SM9 并逐轮校验，15 秒长测完成 `5,948` 轮，稳态新增分配 `0` 次、显存泄漏 **`0 bytes`**、`p50=10.25 ms / p95=10.51 ms / p99=10.56 ms`）、`integration_demo` 与 `baseline_comparator_controls`（40 项对照）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) `20` 项互操作检查）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试）；独立库外消费者测试套件 [`tests/test_consumer_install.py`](tests/test_consumer_install.py) 覆盖 SM3-only、`pkg-config`、纯 C99（`-std=c99 -Wall -Wextra -Werror`，`libopensmx_c.so` 导出 54 个 `opensmx_*` 符号且零 C++ 符号泄漏）与 C++17 消费者。
+- **模块化构建与工程验证（`v13.1`）**：
+  - **按需编译与 100% 头文件可链接**：仅启用 SM3（`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`）时，`libopensmx_core.a` + `libopensmx_sm3.a` 合计约 **`401 KiB`**，经 `nm` 审计零 SM2/SM4/SM9 与基准驱动符号；[`tests/test_consumer_install.py`](tests/test_consumer_install.py) 逐一核验已安装 `sm2.h`/`sm3.h`/`sm4.h`/`sm9.h` 全部 **`49/49`** 个非内联声明可从安装前缀无错链接，以及 `libopensmx_c.so` 精确导出全部 **`54/54`** 个 `opensmx_*` 符号且零 C++ 符号泄漏。
+  - **可复用多流工作区与持久化缓存（正式 `bench_workspace` 8 区块交替配对实测，逐轮全量输出校验）**：`GpuWorkspace`（每实例独立非阻塞 `cudaStream_t` + 256B 对齐显存/锁页内存池 + SM9 主公钥表缓存，永不调用全局 `cudaDeviceSynchronize()`）在 RTX 5060 Ti 上实测：SM3（`N=1024 × 1 KiB`）单流 **`1.49×`**（`198.3 -> 133.7 µs/batch`）、4 流并发 **`3.76×`**（`6.13M -> 23.26M op/s`，注：多流 SM3 受宿主机内存/PCIe 拓扑影响，不同平台收益存在差异）；SM9-IBS 验签（`N=64`）单流 **`2.11×`**（`14.60 -> 6.94 ms/batch`）、4 流并发 **`8.44×`**（`4,385 -> 37,024 op/s`，在多平台均稳定复现主公钥表缓存收益）。
+  - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`（含 70 µs P95 预算与执行路径隔离回归、畸形 CSV/JSON 与跨机元数据负对照）、`compliance_all`（`37` 项标准检查）、`v13_stability_soak`（4 流并发循环执行 SM3+SM4+SM2+SM9 并逐轮校验，稳态工作区池新增分配 `0` 次、采样可用显存净下降 `0 bytes`、含 16 轮工作区创建/销毁压力检验；无 GPU 时返回退出码 `77` 记为 `Skipped`）、`integration_demo` 与 `baseline_comparator_controls`（41 项对照，含 T1 负载字节数语义检查）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) `20` 项互操作检查）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试）。
 - **主机端到端 Tier-3 实测（RTX 5060 Ti, `v12.4`，3 独立进程中位数）**：SM2 64B 原文批量签名 **`6.85M op/s`**（区间 `6.81M–6.92M`，`N=4,096`，中位批时延 `0.60 ms`，单条 `N=1` 为 `296.1 µs`）、验签 **`4.57M op/s`**，完整填充 1 KiB SM3 达 **`106.34 Gb/s`**（区间 `104.92–108.07 Gb/s`，`N=65,536`）；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**，峰值 **`4.12×`**（`N=16,384`）。
 - **12-GPU 历史矩阵与离线看板**：归档自 `v12.0` 的 12 款 NVIDIA GPU 实测矩阵（`sm_86`、`sm_89`、`sm_100`、`sm_120`，360 行 = `204` 行 Tier-1 + `156` 行 Tier-2）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv)。
 
@@ -82,7 +82,7 @@ python3 scripts/verify_paired_csv.py paired_sm3.csv
 ./build_ext/bench_crossover --mode batch_sweep --reps 31 \
   --csv batch_sweep.csv --raw-csv batch_sweep_raw.csv
 
-# 6. 模块化裁剪、标准安装、find_package(OpenSMX) 与独立消费者测试（v13.0）
+# 6. 模块化裁剪、标准安装、find_package(OpenSMX)、pkg-config 与独立消费者测试（v13.1）
 #    6a. 仅构建并安装 SM3 组件（不编译 SM2/SM4/SM9 及基准驱动）
 cmake -B build_sm3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/opensmx_sm3 \
       -DCMAKE_CUDA_ARCHITECTURES=120 \
@@ -92,16 +92,21 @@ cmake --build build_sm3 -j$(nproc) && cmake --install build_sm3
 
 #    6b. 安装完整库与稳定 C99 ABI（含 OpenSMXConfig.cmake、opensmx.pc、opensmx-c.pc）
 cmake --install build --prefix /tmp/opensmx_prefix
+#    支持 pkg-config 直接编译链接（C++17 静态库与纯 C99 动态库均无需 --static）：
+#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
+#      PKG_CONFIG_PATH=/tmp/opensmx_prefix/lib/pkgconfig cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
 
-#    6c. 运行端到端库外消费者验证（SM3-only 符号审计 + 纯 C99 ABI + C++17 + pkg-config）
+#    6c. 运行端到端库外消费者验证（49/49 头文件链接 + 54/54 C99 ABI + SM3-only 符号审计 + pkg-config）
+#        自动从 build/CMakeCache.txt 继承 nvcc，亦可显式传 --cuda-compiler /path/to/nvcc
 python3 tests/test_consumer_install.py --cuda-arch 120 --build-dir build
 
-#    6d. 本机 CPU/GPU 交叉校准与多流稳定性长测
+#    6d. 本机 CPU/GPU 交叉校准、配对工作区对照与多流稳定性长测
 ./build/opensmx_calibrate --reps 7 --budget-us 1000 --out opensmx_profile.json
+./build/bench_workspace --blocks 8 --csv workspace_paired.csv
 ./build/test_stability_soak --seconds 15 --streams 4
 ```
 
-### 1.1 模块化组件与外部集成（`v13.0`）
+### 1.1 模块化组件与外部集成（`v13.1`）
 
 外部工程可通过 `find_package(OpenSMX 13.0 REQUIRED COMPONENTS ...)` 或 `pkg-config` 按需链接，无需拉入未使用的密码算法或基准驱动：
 
