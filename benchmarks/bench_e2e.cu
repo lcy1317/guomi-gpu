@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v12.4):
+// 3-Tier End-to-End Benchmark (v13.1):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):

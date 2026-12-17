@@ -55,7 +55,7 @@ def write_csv(path: Path, rows):
 
 def main():
     base_sm2 = {
-        "version": "v12.4",
+        "version": "v13.1",
         "gpu": "NVIDIA GeForce RTX 5060 Ti",
         "cc": "12.0",
         "sm_count": 36,
@@ -90,7 +90,7 @@ def main():
     )
     sm3_64_ms = 0.2535
     base_sm3_64 = {
-        "version": "v12.4",
+        "version": "v13.1",
         "gpu": "NVIDIA GeForce RTX 5060 Ti",
         "cc": "12.0",
         "sm_count": 36,
@@ -161,7 +161,7 @@ def main():
     )
     sm9_ms = 470.3
     base_sm9_3080 = {
-        "version": "v12.4",
+        "version": "v13.1",
         "gpu": "NVIDIA GeForce RTX 3080",
         "cc": "8.6",
         "sm_count": 68,

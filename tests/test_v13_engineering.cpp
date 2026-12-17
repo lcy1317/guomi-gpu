@@ -89,7 +89,7 @@ static bool write_text_file(const std::string& path, const std::string& body) {
 
 static bool test_dispatcher_csv_json_budget() {
     DynamicDispatcher disp;
-    const std::string csv_path = std::string(OPENSMX_SOURCE_DIR) + "/benchmarks/results/v12_4_paired_sm3_5060ti.csv";
+    const std::string csv_path = std::string(OPENSMX_SOURCE_DIR) + "/benchmarks/results/v13_1_paired_sm3_5060ti.csv";
     Status st = disp.import_paired_sm3_csv(csv_path, 1024);
     CHECK(st == Status::Ok, "import_paired_sm3_csv must succeed");
 

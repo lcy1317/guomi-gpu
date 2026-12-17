@@ -11,7 +11,7 @@ static void print_usage(const char* prog) {
         "Usage: %s [options]\n"
         "  --out <path.json>            Write calibrated JSON profile\n"
         "  --in <path.json>             Load existing JSON profile before updating\n"
-        "  --import-paired-sm3 <csv>    Import paired CPU/GPU SM3 CSV (e.g. v12_4_paired_sm3_5060ti.csv)\n"
+        "  --import-paired-sm3 <csv>    Import paired CPU/GPU SM3 CSV (e.g. v13_1_paired_sm3_5060ti.csv)\n"
         "  --ops <list>                 Comma-separated live ops: sm3,sm4_ctr,sm4_ecb (default: enabled ops)\n"
         "  --no-live                    Skip live GPU calibration (use with --in / --import-paired-sm3)\n"
         "  --msg-bytes <N>              SM3 representative message length in bytes (default: 1024)\n"

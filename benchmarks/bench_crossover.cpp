@@ -1,4 +1,4 @@
-// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.4)
+// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v13.1)
 // Build with: cmake -B build -DGUOMI_BUILD_CROSSOVER_BENCH=ON && cmake --build build --target bench_crossover
 //
 // Modes:
