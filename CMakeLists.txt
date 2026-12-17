@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(guomi-gpu VERSION 12.4.0 LANGUAGES CXX)
+project(guomi-gpu VERSION 12.5.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)

@@ -179,6 +179,7 @@ def load_matrix_metadata(csv_path: Path):
     baselines_by_gpu = {}
     short_to_full = {}
     full_norm_to_short = {}
+    hw_by_short = {}
     with csv_path.open(newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             sn = (r.get("short_name") or "").strip()
@@ -190,6 +191,10 @@ def load_matrix_metadata(csv_path: Path):
                 short_to_full[sn] = gn
                 full_norm_to_short[normalize_gpu_name(gn)] = sn
             full_norm_to_short[normalize_gpu_name(sn)] = sn
+            cc_s = (r.get("compute_cap") or "").strip()
+            sm_s = (r.get("sm_count") or "").strip()
+            if sn not in hw_by_short and cc_s and sm_s.isdigit():
+                hw_by_short[sn] = {"cc": cc_s, "sm_count": int(sm_s)}
 
             base_str = (r.get("baseline_throughput") or "").strip()
             ratio_str = (r.get("speedup_vs_baseline_x") or "").strip()
@@ -204,7 +209,7 @@ def load_matrix_metadata(csv_path: Path):
                 "unit": r["unit"].strip(),
                 "source": r["baseline_source"].strip(),
             }
-    return baselines_by_gpu, short_to_full, full_norm_to_short
+    return baselines_by_gpu, short_to_full, full_norm_to_short, hw_by_short
 
 
 def validate_single_source_gpu(records):
@@ -223,7 +228,7 @@ def validate_single_source_gpu(records):
     return next(iter(gpu_names))
 
 
-def validate_record_integrity(rec: dict, idx: int):
+def validate_record_integrity(rec: dict, idx: int, expected_hw=None):
     """Return a list of integrity error strings for a single record (empty list means valid)."""
     errs = []
     op = str(rec.get("operation", "?")).strip()
@@ -235,23 +240,45 @@ def validate_record_integrity(rec: dict, idx: int):
     if rec.get("verified") is not True:
         errs.append("unverified record (verified != true)")
 
-    # 2. Verification count check (n_checked must be positive int when present or on eligible T1 records)
+    # 2. Hardware metadata consistency against matched matrix GPU (when available)
+    if expected_hw is not None:
+        if "cc" in rec and rec["cc"] is not None:
+            cc_val = str(rec["cc"]).strip()
+            if cc_val != expected_hw["cc"]:
+                errs.append(f"cc={cc_val!r} disagrees with expected {expected_hw['cc']!r}")
+        if "sm_count" in rec and rec["sm_count"] is not None:
+            sm_val = rec["sm_count"]
+            if not is_strict_int(sm_val) or sm_val != expected_hw["sm_count"]:
+                errs.append(f"sm_count={sm_val!r} disagrees with expected {expected_hw['sm_count']}")
+
+    # 3. Verification counts & run coverage checks
+    nc = rec.get("n_checked")
     if "n_checked" in rec:
-        nc = rec["n_checked"]
         if not is_strict_int(nc) or nc <= 0:
             errs.append(f"n_checked={nc!r} (must be positive integer)")
     elif policy is not None and policy.get("eligible") and tier == policy.get("tier"):
         errs.append("missing required n_checked on eligible record")
 
+    na = rec.get("n_attempted")
     if "n_attempted" in rec:
-        na = rec["n_attempted"]
-        nc = rec.get("n_checked")
         if not is_strict_int(na) or na <= 0:
             errs.append(f"n_attempted={na!r} (must be positive integer)")
-        elif is_strict_int(nc) and nc < na:
-            errs.append(f"n_checked ({nc}) < n_attempted ({na})")
+        elif is_strict_int(nc) and nc != na:
+            errs.append(f"n_checked ({nc}) != n_attempted ({na})")
 
-    # 3. Finite positive rate check
+    runs = rec.get("runs")
+    if "runs" in rec and rec["runs"] is not None:
+        if not is_strict_int(runs) or runs <= 0:
+            errs.append(f"runs={runs!r} (must be positive integer)")
+
+    checked_runs = rec.get("checked_runs")
+    if "checked_runs" in rec and rec["checked_runs"] is not None:
+        if not is_strict_int(checked_runs) or checked_runs <= 0:
+            errs.append(f"checked_runs={checked_runs!r} (must be positive integer)")
+        elif is_strict_int(runs) and runs > 0 and checked_runs > runs:
+            errs.append(f"checked_runs ({checked_runs}) > runs ({runs})")
+
+    # 4. Finite positive rate check
     gbps, ok_gbps = parse_finite_nonneg(rec, "throughput_gbps", 0.0)
     ops, ok_ops = parse_finite_nonneg(rec, "throughput_ops", 0.0)
     if not ok_gbps or not ok_ops:
@@ -267,7 +294,7 @@ def validate_record_integrity(rec: dict, idx: int):
     unit = "Gbps" if gbps > 0.0 else "op/s"
     is_unit_mismatch = (policy is not None and unit != policy["unit"])
 
-    # 4. Cross-check raw_ms vs mean_ms when both are present
+    # 5. Require timing data and cross-check raw_ms vs mean_ms, runs, and p95_ms
     mean_ms = None
     if "mean_ms" in rec and rec["mean_ms"] is not None:
         mv, ok_m = parse_finite_nonneg(rec, "mean_ms", 0.0)
@@ -276,6 +303,7 @@ def validate_record_integrity(rec: dict, idx: int):
         else:
             mean_ms = mv
 
+    parsed_raw = None
     if "raw_ms" in rec and rec["raw_ms"] is not None:
         raw = rec["raw_ms"]
         if not isinstance(raw, list) or len(raw) == 0:
@@ -289,33 +317,64 @@ def validate_record_integrity(rec: dict, idx: int):
                     break
                 parsed_raw.append(float(v))
             if parsed_raw is not None:
-                raw_mean = statistics.fmean(parsed_raw)
+                if is_strict_int(runs) and runs > 0 and len(parsed_raw) != runs:
+                    errs.append(f"runs ({runs}) != len(raw_ms) ({len(parsed_raw)})")
+                raw_mean = sum(parsed_raw) / len(parsed_raw)
                 if mean_ms is not None and abs(mean_ms - raw_mean) / max(raw_mean, 1e-12) > 0.01:
                     errs.append(f"mean_ms ({mean_ms:.6f}) disagrees with raw_ms mean ({raw_mean:.6f})")
                 elif mean_ms is None:
                     mean_ms = raw_mean
 
-    # 5. Cross-check throughput against batch_size / payload_bytes and mean_ms (rejects altered batch or forged rate)
+    if "p95_ms" in rec and rec["p95_ms"] is not None:
+        pv, ok_p = parse_finite_nonneg(rec, "p95_ms", 0.0)
+        if not ok_p or pv <= 0.0:
+            errs.append(f"invalid p95_ms={rec['p95_ms']!r}")
+        elif parsed_raw is not None:
+            s_raw = sorted(parsed_raw)
+            exp_p95 = s_raw[max(1, min(len(s_raw), int(math.ceil(0.95 * len(s_raw))))) - 1]
+            if abs(pv - exp_p95) / max(exp_p95, 1e-12) > 0.01:
+                errs.append(f"p95_ms ({pv:.6f}) disagrees with raw_ms p95 ({exp_p95:.6f})")
+
+    if mean_ms is None:
+        errs.append("missing timing fields (mean_ms or raw_ms required to verify throughput)")
+
+    # 6. Validate sizing fields, check upper bound on n_checked/n_attempted, and recompute throughput
+    bs = rec.get("batch_size")
+    pb = rec.get("payload_bytes")
+    valid_bs = is_strict_int(bs) and bs > 0
+    valid_pb = is_strict_int(pb) and pb >= 0
+
+    if "batch_size" in rec and rec["batch_size"] is not None and not valid_bs:
+        errs.append(f"invalid batch_size={bs!r}")
+    if "payload_bytes" in rec and rec["payload_bytes"] is not None and not valid_pb:
+        errs.append(f"invalid payload_bytes={pb!r}")
+
+    if valid_bs or (valid_pb and pb > 0):
+        max_units = max(bs if valid_bs else 0, (pb // 16) if valid_pb else 0)
+        if is_strict_int(nc) and nc > max_units:
+            errs.append(f"n_checked ({nc}) exceeds workload capacity ({max_units})")
+        if is_strict_int(na) and na > max_units:
+            errs.append(f"n_attempted ({na}) exceeds workload capacity ({max_units})")
+
     if mean_ms is not None and not is_unit_mismatch:
-        if "batch_size" in rec and rec["batch_size"] is not None:
-            bs = rec["batch_size"]
-            if not is_strict_int(bs) or bs <= 0:
-                errs.append(f"invalid batch_size={bs!r}")
-            elif ops > 0.0:
+        if unit == "op/s":
+            if not valid_bs:
+                errs.append("missing required batch_size for op/s throughput verification")
+            else:
                 exp_ops = float(bs) / (mean_ms * 1e-3)
                 if abs(ops - exp_ops) / max(exp_ops, 1e-12) > 0.02:
                     errs.append(f"throughput_ops ({ops:.2f}) inconsistent with batch_size/mean_ms ({exp_ops:.2f})")
-        if "payload_bytes" in rec and rec["payload_bytes"] is not None:
-            pb = rec["payload_bytes"]
-            if not is_strict_int(pb) or pb < 0:
-                errs.append(f"invalid payload_bytes={pb!r}")
-            elif gbps > 0.0:
-                if pb == 0:
-                    errs.append("throughput_gbps > 0 with payload_bytes == 0")
-                else:
-                    exp_gbps = (float(pb) * 8.0) / (mean_ms * 1e6)
-                    if abs(gbps - exp_gbps) / max(exp_gbps, 1e-12) > 0.02:
-                        errs.append(f"throughput_gbps ({gbps:.4f}) inconsistent with payload_bytes/mean_ms ({exp_gbps:.4f})")
+        elif unit == "Gbps":
+            if not valid_pb or pb == 0:
+                errs.append("missing or zero payload_bytes for Gbps throughput verification")
+            else:
+                exp_gbps = (float(pb) * 8.0) / (mean_ms * 1e6)
+                if abs(gbps - exp_gbps) / max(exp_gbps, 1e-12) > 0.02:
+                    errs.append(f"throughput_gbps ({gbps:.4f}) inconsistent with payload_bytes/mean_ms ({exp_gbps:.4f})")
+            if valid_bs and ops > 0.0:
+                exp_ops = float(bs) / (mean_ms * 1e-3)
+                if abs(ops - exp_ops) / max(exp_ops, 1e-12) > 0.02:
+                    errs.append(f"throughput_ops ({ops:.2f}) inconsistent with batch_size/mean_ms ({exp_ops:.2f})")
 
     return errs
 
@@ -334,7 +393,7 @@ def main():
 
     try:
         records = load_jsonl(args.jsonl)
-        baselines_by_gpu, short_to_full, full_norm_to_short = load_matrix_metadata(args.matrix_csv)
+        baselines_by_gpu, short_to_full, full_norm_to_short, hw_by_short = load_matrix_metadata(args.matrix_csv)
         jsonl_gpu_raw = validate_single_source_gpu(records)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -373,9 +432,10 @@ def main():
         active_short = resolved_short
 
     # Pass 1: Validate ALL records before printing ANY ratio rows (all-or-nothing integrity gate).
+    expected_hw = hw_by_short.get(active_short) if active_short else None
     record_errors = {}
     for idx, rec in enumerate(records, 1):
-        errs = validate_record_integrity(rec, idx)
+        errs = validate_record_integrity(rec, idx, expected_hw=expected_hw)
         if errs:
             record_errors[idx] = errs
 

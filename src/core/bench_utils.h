@@ -20,7 +20,7 @@
 
 namespace guomi {
 
-static constexpr const char* GUOMI_VERSION_STR = "v12.4";
+static constexpr const char* GUOMI_VERSION_STR = "v12.5";
 
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \

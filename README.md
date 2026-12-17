@@ -4,12 +4,12 @@
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的 C++17 / CUDA 批量密码计算库，提供 CUDA GPU 后端、常驻编译的 CPU 参考辅助函数（`SM3`、`SM4` 块运算与 CTR 初始化、`SM2` $Z_A$ 及严格 ITU-T X.690 DER 编解码）和主机端可调用批量 API（`OpenCL` / `KUDA` 预留 HAL Stub，标注 `[Planned]`）。
 
-- **当前版本**：`v12.4`（历史版本见 [`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3)、[`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2)、[`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1) 与 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
+- **当前版本**：`v12.5`（维护更新：独立目录归档脚本、基线比对器严格字段校验与 SM9 失败行归属分离，未改动任何计时内核，沿用已验证的 `v12.4` 性能归档；历史版本见 [`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4)、[`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3)、[`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2)、[`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1) 与 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
 - **已验证工具链**：
   - `sm_120`（RTX 5060 Ti, 16 GB）：**CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89`（RTX 4090, 24 GB）：**CUDA 12.9.86** + CMake ≥ 3.18 *（注：CUDA 12.9.86 的 `ptxas` 编译 `sm9_api_cuda.cu` 的 `sm_120` 目标时会触发段错误，因此默认 CMake 在 CUDA `< 13.0` 时选择 `80;86;89;90`，在 CUDA `>= 13.0` 时选择 `80;86;89;90;100;120`，显式传入 `-DCMAKE_CUDA_ARCHITECTURES` 时始终尊重用户配置。）*
   - 纯 CPU 构建（`-DGUOMI_ENABLE_CUDA=OFF`）：无需 CUDA Toolkit 即可编译链接并通过 CTest `cpu_smoke`（检测到 Python 3 时同时运行 `baseline_comparator_controls`）。
-- **合规验证与跨库互操作**：CUDA 构建默认向 CTest 注册 3 项 C++ 测试（`cpu_smoke`、`compliance_all` 与 `integration_demo`），检测到 Python 3 时额外注册 `baseline_comparator_controls`（30 项基线比对器与配对 CSV 完整性负对照）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) 共 `20` 项协议互操作、编码与负例拒绝检查）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试，覆盖 SM2、SM3、SM4 与 SM9 $H_1$ 及 SM9 往返校验，无需 OpenMP；仅 `bench_crossover` 需要 OpenMP）。`test_all` 内部共执行 `37` 项检查（`7` SM2 + `5` SM3 + `8` SM4 + `17` SM9，含 `2` 项高显存 SM9 预计算表检查，显存不足时显式输出 `PASS`/`SKIP`/`FAIL` 计数）。
+- **合规验证与跨库互操作**：CUDA 构建默认向 CTest 注册 3 项 C++ 测试（`cpu_smoke`、`compliance_all` 与 `integration_demo`），检测到 Python 3 时额外注册 `baseline_comparator_controls`（40 项基线比对器与配对 CSV 完整性负对照）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) 共 `20` 项协议互操作、编码与负例拒绝检查）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试，覆盖 SM2、SM3、SM4 与 SM9 $H_1$ 及 SM9 往返校验，无需 OpenMP；仅 `bench_crossover` 需要 OpenMP）。`test_all` 内部共执行 `37` 项检查（`7` SM2 + `5` SM3 + `8` SM4 + `17` SM9，含 `2` 项高显存 SM9 预计算表检查，显存不足时显式输出 `PASS`/`SKIP`/`FAIL` 计数）。
 - **主机端到端 Tier-3 实测（RTX 5060 Ti, `v12.4`，3 独立进程中位数）**：SM2 64B 原文批量签名 **`6.85M op/s`**（区间 `6.81M–6.92M`，`N=4,096`，中位批时延 `0.60 ms`，单条 `N=1` 为 `296.1 µs`）、验签 **`4.57M op/s`**，完整填充 1 KiB SM3 达 **`106.34 Gb/s`**（区间 `104.92–108.07 Gb/s`，`N=65,536`）；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**，峰值 **`4.12×`**（`N=16,384`）。
 - **12-GPU 历史矩阵与离线看板**：归档自 `v12.0` 的 12 款 NVIDIA GPU 实测矩阵（`sm_86`、`sm_89`、`sm_100`、`sm_120`，360 行 = `204` 行 Tier-1 + `156` 行 Tier-2）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv)。
 
@@ -29,19 +29,28 @@ cmake --build build -j$(nproc)
 # 2. 运行 CTest 自动化验证
 ctest --test-dir build --output-on-failure
 
-# 3. 性能基准与结构化 JSONL 日志输出（先完成校验再写入记录；写盘或路径错误返回非零）
-./build/bench_all --runs 10 --json bench_all.jsonl
-#    三独立进程 Tier-3 归档（90 行 = 3 × 30）与 3×7 独立进程冷启动归档（21 行）：
-for p in 1 2 3; do ./build/bench_e2e --runs 10 --json "e2e_p${p}.jsonl"; done
-cat e2e_p1.jsonl e2e_p2.jsonl e2e_p3.jsonl > bench_e2e.jsonl
-: > cold.jsonl
+# 3. 性能基准与结构化 JSONL 日志输出（每次在独立目录归档，避免重复运行时冷启动追加叠加；写盘或路径错误返回非零）
+OUT_DIR=$(mktemp -d ./opensmx-run.XXXXXXXX)
+./build/bench_all --runs 10 --json "$OUT_DIR/bench_all.jsonl"
+#    三独立进程 Tier-3 稳态归档（90 行 = 3 × 30）与 3×7 独立进程冷启动归档（21 行）：
 for p in 1 2 3; do
+  ./build/bench_e2e --runs 10 --json "$OUT_DIR/e2e_p${p}.jsonl"
+  cat "$OUT_DIR/e2e_p${p}.jsonl" >> "$OUT_DIR/bench_e2e.jsonl"
   for op in sm3 sm4_ctr sm4_ecb sm2_keygen sm9_ibs_keygen sm9_ibe_keygen sm9_ka_keygen; do
-    ./build/bench_e2e --cold "$op" --json "cold_p${p}_${op}.jsonl"
-    cat "cold_p${p}_${op}.jsonl" >> cold.jsonl
+    ./build/bench_e2e --cold "$op" --json "$OUT_DIR/cold.jsonl"
   done
 done
-python3 scripts/compare_baselines.py --jsonl bench_all.jsonl --gpu-short "RTX 5060 Ti"
+python3 - "$OUT_DIR" <<'PY'
+import collections, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name, rows_n, pids_n in [("bench_all", 32, 1), ("bench_e2e", 90, 3), ("cold", 21, 21)]:
+    rows = [json.loads(l) for l in (root / f"{name}.jsonl").read_text().splitlines() if l.strip()]
+    counts = collections.Counter((r["tier"], r["operation"]) for r in rows)
+    assert len(rows) == rows_n and len({r["pid"] for r in rows}) == pids_n
+    assert set(counts.values()) == {1 if rows_n == 32 else 3} and all(r["verified"] is True for r in rows)
+    print(name, rows_n, pids_n, "PASS")
+PY
+python3 scripts/compare_baselines.py --jsonl "$OUT_DIR/bench_all.jsonl" --gpu-short "RTX 5060 Ti"
 
 # 4. 纯 CPU 参考辅助构建（无 CUDA 依赖）
 cmake -B build_cpu -DGUOMI_ENABLE_CUDA=OFF

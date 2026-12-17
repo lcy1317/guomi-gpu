@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Regression test suite for scripts/compare_baselines.py and scripts/verify_paired_csv.py.
-Exercises all 30 device-matching, single-source, verification-gating, numeric-consistency,
-tier/unit/kernel-path equivalence, and paired-CSV integrity controls.
+Exercises all 40 device-matching, single-source, verification-gating, numeric-consistency,
+hardware-metadata, tier/unit/kernel-path equivalence, and paired-CSV integrity controls.
 """
 import csv
 import json
@@ -58,6 +58,7 @@ def main():
         "version": "v12.4",
         "gpu": "NVIDIA GeForce RTX 5060 Ti",
         "cc": "12.0",
+        "sm_count": 36,
         "tier": "T1",
         "family": "SM2",
         "operation": "SM2 Sign",
@@ -67,7 +68,10 @@ def main():
         "n_attempted": 589824,
         "payload_bytes": 0,
         "verified": True,
+        "runs": 10,
+        "checked_runs": 1,
         "mean_ms": 35.7885,
+        "p95_ms": 35.7885,
         "raw_ms": [35.7885] * 10,
         "throughput_ops": 9437184.0 / (35.7885 * 1e-3),
         "throughput_gbps": 0.0,
@@ -80,6 +84,7 @@ def main():
         n_checked=589824,
         n_attempted=589824,
         mean_ms=10.50,
+        p95_ms=10.50,
         raw_ms=[10.50] * 10,
         throughput_ops=589824.0 / (10.50 * 1e-3),
     )
@@ -88,6 +93,7 @@ def main():
         "version": "v12.4",
         "gpu": "NVIDIA GeForce RTX 5060 Ti",
         "cc": "12.0",
+        "sm_count": 36,
         "tier": "T1",
         "family": "SM3",
         "operation": "SM3 64B",
@@ -97,7 +103,10 @@ def main():
         "n_attempted": 7,
         "payload_bytes": 67108864,
         "verified": True,
+        "runs": 10,
+        "checked_runs": 1,
         "mean_ms": sm3_64_ms,
+        "p95_ms": sm3_64_ms,
         "raw_ms": [sm3_64_ms] * 10,
         "throughput_ops": 1048576.0 / (sm3_64_ms * 1e-3),
         "throughput_gbps": (67108864.0 * 8.0) / (sm3_64_ms * 1e6),
@@ -112,6 +121,7 @@ def main():
         n_attempted=5,
         payload_bytes=424673280,
         mean_ms=mb_ms,
+        p95_ms=mb_ms,
         raw_ms=[mb_ms] * 10,
         throughput_ops=6635520.0 / (mb_ms * 1e-3),
         throughput_gbps=(424673280.0 * 8.0) / (mb_ms * 1e6),
@@ -127,6 +137,7 @@ def main():
         n_attempted=6,
         payload_bytes=134217728,
         mean_ms=sm4_ms,
+        p95_ms=sm4_ms,
         raw_ms=[sm4_ms] * 10,
         throughput_ops=8388608.0 / (sm4_ms * 1e-3),
         throughput_gbps=(134217728.0 * 8.0) / (sm4_ms * 1e6),
@@ -143,6 +154,7 @@ def main():
         n_attempted=65536,
         payload_bytes=67108864,
         mean_ms=host_ms,
+        p95_ms=host_ms,
         raw_ms=[host_ms] * 10,
         throughput_ops=65536.0 / (host_ms * 1e-3),
         throughput_gbps=(67108864.0 * 8.0) / (host_ms * 1e6),
@@ -152,6 +164,7 @@ def main():
         "version": "v12.4",
         "gpu": "NVIDIA GeForce RTX 3080",
         "cc": "8.6",
+        "sm_count": 68,
         "tier": "T1",
         "family": "SM9 Core",
         "operation": "Pairing",
@@ -161,7 +174,10 @@ def main():
         "n_attempted": 256,
         "payload_bytes": 0,
         "verified": True,
+        "runs": 10,
+        "checked_runs": 1,
         "mean_ms": sm9_ms,
+        "p95_ms": sm9_ms,
         "raw_ms": [sm9_ms] * 10,
         "throughput_ops": 442368.0 / (sm9_ms * 1e-3),
         "throughput_gbps": 0.0,
@@ -280,13 +296,76 @@ def main():
         r = run_cmp(p_3080, ["--gpu-short", "RTX 3080"])
         assert r.returncode == 0 and r.stdout.count("[literature_same_model]") == 1
         p_5060_sm9 = tmp / "rtx5060_sm9.jsonl"
-        write_jsonl(p_5060_sm9, [dict(base_sm9_3080, gpu="NVIDIA GeForce RTX 5060 Ti", cc="12.0")])
+        write_jsonl(p_5060_sm9, [dict(base_sm9_3080, gpu="NVIDIA GeForce RTX 5060 Ti", cc="12.0", sm_count=36)])
         r = run_cmp(p_5060_sm9, ["--gpu-short", "RTX 5060 Ti"])
         assert r.returncode == 0 and count_ratios(r.stdout) == 0 and "cross-GPU literature" in r.stdout
 
         # 21. Auto-detect GPU when --gpu-short omitted
         r = run_cmp(p_nat, [])
         assert r.returncode == 0 and count_ratios(r.stdout) == 3
+
+        # 22. Missing timing fields (mean_ms and raw_ms stripped) with doubled rate -> rc=1, 0 ratios
+        p_notime = tmp / "missing_time_doubled.jsonl"
+        write_jsonl(p_notime, [{k: v for k, v in dict(base_sm2, throughput_ops=2.0 * base_sm2["throughput_ops"]).items()
+                                if k not in ("mean_ms", "raw_ms")}])
+        r = run_cmp(p_notime, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 23. Missing batch_size on op/s record with doubled rate -> rc=1, 0 ratios
+        p_nobatch = tmp / "missing_batch_doubled.jsonl"
+        write_jsonl(p_nobatch, [{k: v for k, v in dict(base_sm2, throughput_ops=2.0 * base_sm2["throughput_ops"]).items()
+                                 if k != "batch_size"}])
+        r = run_cmp(p_nobatch, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 24. Missing payload_bytes on Gbps record with doubled rate -> rc=1, 0 ratios
+        p_nopay = tmp / "missing_payload_doubled.jsonl"
+        write_jsonl(p_nopay, [{k: v for k, v in dict(base_sm3_64, throughput_gbps=2.0 * base_sm3_64["throughput_gbps"]).items()
+                               if k != "payload_bytes"}])
+        r = run_cmp(p_nopay, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 25. Over-reported n_checked exceeding batch_size -> rc=1, 0 ratios
+        p_over = tmp / "over_reported_counts.jsonl"
+        write_jsonl(p_over, [dict(base_sm2, n_checked=base_sm2["batch_size"] + 100, n_attempted=base_sm2["batch_size"] + 100)])
+        r = run_cmp(p_over, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 26. Zero checked_runs -> rc=1, 0 ratios
+        p_cr0 = tmp / "no_checked_run.jsonl"
+        write_jsonl(p_cr0, [dict(base_sm2, checked_runs=0)])
+        r = run_cmp(p_cr0, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 27. checked_runs exceeding runs -> rc=1, 0 ratios
+        p_crex = tmp / "excess_checked_run.jsonl"
+        write_jsonl(p_crex, [dict(base_sm2, checked_runs=base_sm2["runs"] + 10)])
+        r = run_cmp(p_crex, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 28. runs disagreeing with len(raw_ms) -> rc=1, 0 ratios
+        p_iruns = tmp / "inconsistent_runs.jsonl"
+        write_jsonl(p_iruns, [dict(base_sm2, runs=2)])
+        r = run_cmp(p_iruns, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 29. p95_ms disagreeing with raw_ms nearest-rank p95 -> rc=1, 0 ratios
+        p_ip95 = tmp / "inconsistent_p95.jsonl"
+        write_jsonl(p_ip95, [dict(base_sm2, p95_ms=0.0)])
+        r = run_cmp(p_ip95, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 30. Contradictory cc/sm_count for matched matrix GPU -> rc=1, 0 ratios
+        p_hw = tmp / "wrong_cc_sm_count.jsonl"
+        write_jsonl(p_hw, [dict(base_sm2, cc="8.6", sm_count=68)])
+        r = run_cmp(p_hw, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
+
+        # 31. Non-finite string throughput ("NaN") -> rc=1, 0 ratios
+        p_nanr = tmp / "rate_nonfinite.jsonl"
+        write_jsonl(p_nanr, [dict(base_sm2, throughput_ops="NaN")])
+        r = run_cmp(p_nanr, ["--gpu-short", "RTX 5060 Ti"])
+        assert r.returncode == 1 and count_ratios(r.stdout) == 0
 
         # --- Part B: verify_paired_csv.py controls (9 cases) ---
 
@@ -325,7 +404,7 @@ def main():
             r = run_paired(p_t)
             assert r.returncode != 0, f"paired_threads{bad_t} was NOT rejected!\n{r.stdout}"
 
-    print("PASS: All 30 compare_baselines.py & verify_paired_csv.py integrity controls passed!")
+    print("PASS: All 40 compare_baselines.py & verify_paired_csv.py integrity controls passed!")
 
 
 if __name__ == "__main__":

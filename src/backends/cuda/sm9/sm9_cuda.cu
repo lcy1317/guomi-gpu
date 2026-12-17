@@ -4296,20 +4296,21 @@ void run_sm9_full_benchmark(int runs) {
         BenchResult res_ibs_verify = run_cuda_benchmark("SM9-IBS Verify (cached P_ver)", N_PAIR, 0, run_ibs_verify_batch, 3, runs);
 
         // STRICT post-benchmark validation: ALL N_PM signatures MUST verify VALID + tampered signatures REJECTED!
+        // Separate timed Verify batch [0 .. N_PAIR-1] from extra Sign half [N_PAIR .. N_PM-1] so failure logs
+        // never mix an off-timing extra-half count into res_ibs_verify (batch_size = N_PAIR).
         {
             std::vector<uint8_t> h_ok(N_PAIR);
             GUOMI_CUDA_CHECK(cudaMemcpy(h_ok.data(), d_ok, N_PAIR, cudaMemcpyDeviceToHost));
-            int valid_cnt = 0;
-            for (uint8_t v : h_ok) valid_cnt += (v != 0);
+            int first_valid = 0;
+            for (uint8_t v : h_ok) first_valid += (v != 0);
             // Verify remaining signatures [N_PAIR .. N_PM-1] off-timing so 100% of N_PM signed outputs are verified!
-            int total_checked = N_PAIR;
+            int extra_valid = 0;
+            int extra_checked = 0;
             for (int base = N_PAIR; base < N_PM; base += N_PAIR) {
                 int cnt = std::min(N_PAIR, N_PM - base);
                 GUOMI_CUDA_CHECK(cudaMemcpy(d_S_tmp, h_S_all.data() + base, (size_t)cnt * sizeof(G1Affine), cudaMemcpyHostToDevice));
                 GUOMI_CUDA_CHECK(cudaMemcpy(d_Q,     h_Q_bak.data() + base, (size_t)cnt * sizeof(G2Affine), cudaMemcpyHostToDevice));
                 GUOMI_CUDA_CHECK(cudaMemcpy(d_h,     h_h_all.data() + base, (size_t)cnt * sizeof(U256),     cudaMemcpyHostToDevice));
-                // Fill messages for [base .. base+cnt-1] via full k_fill_msgs on host? Better: re-gen full N_PM on temp?
-                // Even cleaner: generate shifted msgs directly on device!
                 uint8_t* d_m_all = nullptr;
                 GUOMI_CUDA_CHECK(cudaMalloc(&d_m_all, (size_t)N_PM * 32));
                 k_fill_msgs<<<(N_PM + 255) / 256, 256>>>(d_m_all, N_PM);
@@ -4317,9 +4318,11 @@ void run_sm9_full_benchmark(int runs) {
                 cudaFree(d_m_all);
                 run_ibs_verify_batch();
                 GUOMI_CUDA_CHECK(cudaMemcpy(h_ok.data(), d_ok, cnt, cudaMemcpyDeviceToHost));
-                for (int k = 0; k < cnt; ++k) valid_cnt += (h_ok[k] != 0);
-                total_checked += cnt;
+                for (int k = 0; k < cnt; ++k) extra_valid += (h_ok[k] != 0);
+                extra_checked += cnt;
             }
+            int valid_cnt = first_valid + extra_valid;
+            int total_checked = N_PAIR + extra_checked;
             // Tamper check on first tile: flip 1 bit in d_h[0] and 1 bit in d_msgs[32] (item 1) -> must reject both!
             U256 h0_tamper = h_h_all[0]; h0_tamper.v[0] ^= 1u;
             GUOMI_CUDA_CHECK(cudaMemcpy(d_S_tmp, h_S_all.data(), (size_t)T_PAIR_C1 * sizeof(G1Affine), cudaMemcpyHostToDevice));
@@ -4341,12 +4344,19 @@ void run_sm9_full_benchmark(int runs) {
             uint8_t tamper_ok[3] = {1, 1, 0};
             GUOMI_CUDA_CHECK(cudaMemcpy(tamper_ok, d_ok, 3, cudaMemcpyDeviceToHost));
             bool tamper_rejected = (tamper_ok[0] == 0u && tamper_ok[1] == 0u && tamper_ok[2] == 1u);
-            printf("[SM9-IBS Batch Check] %d / %d real GB/T 38635.2 signatures verified VALID + tamper rejected=%s!\n",
-                   valid_cnt, total_checked, tamper_rejected ? "PASS" : "FAIL");
-            if (valid_cnt != total_checked || !tamper_rejected) {
-                log_sm9_fail(res_ibs_verify, "T2", "SM9 Schemes", gt_path_str.c_str(), (size_t)valid_cnt, (size_t)total_checked, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper");
-                fprintf(stderr, "FATAL: SM9-IBS Verify batch/tamper check FAILED (%d / %d, tamper=%d)!\n",
-                        valid_cnt, total_checked, tamper_rejected ? 1 : 0);
+            printf("[SM9-IBS Batch Check] timed_verify=%d/%d, extra_sign_half=%d/%d (total=%d/%d) + tamper rejected=%s!\n",
+                   first_valid, N_PAIR, extra_valid, extra_checked, valid_cnt, total_checked, tamper_rejected ? "PASS" : "FAIL");
+            if (first_valid != N_PAIR || !tamper_rejected || extra_valid != extra_checked) {
+                if (first_valid != N_PAIR || !tamper_rejected) {
+                    log_sm9_fail(res_ibs_verify, "T2", "SM9 Schemes", gt_path_str.c_str(),
+                                 (size_t)first_valid, (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms,
+                                 "gpu_verify_full+tamper");
+                }
+                log_sm9_fail(res_ibs_sign, "T2", "SM9 Schemes", gt_path_str.c_str(),
+                             (size_t)valid_cnt, (size_t)total_checked, gt_tbl_mb, gt_precomp_ms,
+                             "joint_sign_verify_full+tamper");
+                fprintf(stderr, "FATAL: SM9-IBS joint batch/tamper check FAILED (timed_verify=%d/%d, extra_sign_half=%d/%d, tamper=%d)!\n",
+                        first_valid, N_PAIR, extra_valid, extra_checked, tamper_rejected ? 1 : 0);
                 exit(1);
             }
         }
@@ -4592,12 +4602,13 @@ void run_sm9_full_benchmark(int runs) {
         {
             std::vector<uint8_t> h_K_dec((size_t)N_PAIR * 32);
             GUOMI_CUDA_CHECK(cudaMemcpy(h_K_dec.data(), d_K, (size_t)N_PAIR * 32, cudaMemcpyDeviceToHost));
-            int match_cnt = 0;
+            int first_match = 0;
             for (int i = 0; i < N_PAIR; ++i) {
-                if (memcmp(h_K_dec.data() + (size_t)i * 32, h_K_enc.data() + (size_t)i * 32, 32) == 0) ++match_cnt;
+                if (memcmp(h_K_dec.data() + (size_t)i * 32, h_K_enc.data() + (size_t)i * 32, 32) == 0) ++first_match;
             }
             // Verify remaining [N_PAIR .. N_PM-1] off-timing so 100% of N_PM Encap outputs are verified!
-            int total_chk = N_PAIR;
+            int extra_match = 0;
+            int extra_chk = 0;
             uint8_t* d_ids_all = nullptr;
             GUOMI_CUDA_CHECK(cudaMalloc(&d_ids_all, (size_t)N_PM * 32));
             k_fill_ids<<<(N_PM + 255) / 256, 256>>>(d_ids_all, N_PM);
@@ -4616,15 +4627,25 @@ void run_sm9_full_benchmark(int runs) {
                 }
                 GUOMI_CUDA_CHECK(cudaMemcpy(h_K_dec.data(), d_K, (size_t)cnt * 32, cudaMemcpyDeviceToHost));
                 for (int i = 0; i < cnt; ++i) {
-                    if (memcmp(h_K_dec.data() + (size_t)i * 32, h_K_enc.data() + (size_t)(base + i) * 32, 32) == 0) ++match_cnt;
+                    if (memcmp(h_K_dec.data() + (size_t)i * 32, h_K_enc.data() + (size_t)(base + i) * 32, 32) == 0) ++extra_match;
                 }
-                total_chk += cnt;
+                extra_chk += cnt;
             }
             cudaFree(d_ids_all);
-            printf("[SM9-IBE KEM Check] %d / %d real GB/T 38635.2 Encap==Decap 32B keys matched on GPU!\n", match_cnt, total_chk);
-            if (match_cnt != total_chk) {
-                log_sm9_fail(res_ibe_decap, "T2", "SM9 Schemes", "Coop3+KDF", (size_t)match_cnt, (size_t)total_chk, 0.0, 0.0, "bilateral_agreement");
-                fprintf(stderr, "FATAL: SM9-IBE KEM Encap/Decap mismatch (%d / %d)!\n", match_cnt, total_chk);
+            int match_cnt = first_match + extra_match;
+            int total_chk = N_PAIR + extra_chk;
+            printf("[SM9-IBE KEM Check] timed_decap=%d/%d, extra_encap_half=%d/%d (total=%d/%d) Encap==Decap 32B keys matched on GPU!\n",
+                   first_match, N_PAIR, extra_match, extra_chk, match_cnt, total_chk);
+            if (first_match != N_PAIR || extra_match != extra_chk) {
+                if (first_match != N_PAIR) {
+                    log_sm9_fail(res_ibe_decap, "T2", "SM9 Schemes", "Coop3+KDF",
+                                 (size_t)first_match, (size_t)N_PAIR, 0.0, 0.0, "bilateral_agreement");
+                }
+                log_sm9_fail(res_ibe_encap, "T2", "SM9 Schemes", gt_path_str.c_str(),
+                             (size_t)match_cnt, (size_t)total_chk, gt_tbl_mb, gt_precomp_ms,
+                             "joint_encap_decap_full");
+                fprintf(stderr, "FATAL: SM9-IBE KEM joint Encap/Decap mismatch (timed_decap=%d/%d, extra_encap_half=%d/%d)!\n",
+                        first_match, N_PAIR, extra_match, extra_chk);
                 exit(1);
             }
         }

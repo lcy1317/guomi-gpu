@@ -4,12 +4,12 @@
 
 C++17 and CUDA library for ISO/IEC- and GB/T-standardized ShangMi cryptographic primitives (**SM2 / SM3 / SM4 / SM9**), providing a CUDA GPU backend, always-compiled CPU reference helpers (`SM3`, `SM4` block/CTR init, `SM2` $Z_A$ and strict ITU-T X.690 DER codecs), and host-callable batch APIs (`OpenCL` / `KUDA` HAL stubs reserved and marked `[Planned]`).
 
-- **Version**: `v12.4` (previous releases archived at tags [`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3), [`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2), [`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1), and [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
+- **Version**: `v12.5` (maintenance release updating isolated archival commands, strict comparator field validation, and SM9 off-timing failure attribution; timed kernels and `v12.4` benchmark archives are unchanged; previous releases archived at tags [`v12.4`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.4), [`v12.3`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.3), [`v12.2`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.2), [`v12.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.1), and [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)) · **License**: [MIT License](LICENSE.txt) ([`LICENSE`](LICENSE))
 - **Verified Toolchains**:
   - `sm_120` (RTX 5060 Ti, 16 GB): **CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89` (RTX 4090, 24 GB): **CUDA 12.9.86** + CMake ≥ 3.18 *(Note: CUDA 12.9.86 `ptxas` crashes compiling `sm9_api_cuda.cu` for `sm_120`; accordingly, default CMake selects `80;86;89;90` on CUDA `< 13.0` and `80;86;89;90;100;120` on CUDA `>= 13.0` unless `-DCMAKE_CUDA_ARCHITECTURES` is passed explicitly.)*
   - CPU-only (`-DGUOMI_ENABLE_CUDA=OFF`): links cleanly without the CUDA Toolkit and runs `cpu_smoke` (plus `baseline_comparator_controls` when Python 3 is found) via CTest.
-- **Compliance & Cross-Library Verification**: A CUDA build registers three C++ CTest entries by default (`cpu_smoke`, `compliance_all`, `integration_demo`) plus `baseline_comparator_controls` (30 comparator and paired-CSV integrity controls) when Python 3 is found; enabling optional suites adds `gmssl_interop` (`20` protocol interoperability, encoding, and rejection checks against [GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d)) and `openssl_diff` (OpenSSL 3.x differential suite across SM2, SM3, SM4, and SM9 $H_1$ alongside SM9 round-trips; OpenMP is required only for `bench_crossover`). Inside `compliance_all` (`test_all`), `37` internal checks execute (`7` SM2 + `5` SM3 + `8` SM4 + `17` SM9, including `2` VRAM-gated SM9 fixed-base table checks that explicitly report `PASS`/`SKIP`/`FAIL` tallies).
+- **Compliance & Cross-Library Verification**: A CUDA build registers three C++ CTest entries by default (`cpu_smoke`, `compliance_all`, `integration_demo`) plus `baseline_comparator_controls` (40 comparator and paired-CSV integrity controls) when Python 3 is found; enabling optional suites adds `gmssl_interop` (`20` protocol interoperability, encoding, and rejection checks against [GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d)) and `openssl_diff` (OpenSSL 3.x differential suite across SM2, SM3, SM4, and SM9 $H_1$ alongside SM9 round-trips; OpenMP is required only for `bench_crossover`). Inside `compliance_all` (`test_all`), `37` internal checks execute (`7` SM2 + `5` SM3 + `8` SM4 + `17` SM9, including `2` VRAM-gated SM9 fixed-base table checks that explicitly report `PASS`/`SKIP`/`FAIL` tallies).
 - **Host-to-Host Tier-3 Summary (RTX 5060 Ti, `v12.4`, 3-process median)**: **`6.85M op/s`** SM2 64B message signing (range `6.81M–6.92M`, `N=4,096`, `0.60 ms` median batch, `296.1 µs` at `N=1`), **`4.57M op/s`** SM2 verification, **`106.34 Gb/s`** padded 1 KiB SM3 (range `104.92–108.07 Gb/s`, `N=65,536`), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 first median crossover at **`N=256–512`** peaking at **`4.12×`** (`N=16,384`) on an Intel Core Ultra 7 265K host.
 - **12-GPU Archived Matrix & Offline Dashboard**: 360 archived rows from `v12.0` (`204` Tier-1 primitive rows + `156` Tier-2 device-resident scheme rows across 12 NVIDIA GPUs, `sm_86`–`sm_120`) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv).
 
@@ -30,20 +30,29 @@ cmake --build build -j$(nproc)
 # 2. Run CTest verification suite
 ctest --test-dir build --output-on-failure
 
-# 3. Benchmarks with structured JSONL logging (verification runs BEFORE JSONL commit;
-#    non-zero exit on any verification mismatch or write/flush/close error)
-./build/bench_all --runs 10 --json bench_all.jsonl
+# 3. Benchmarks with structured JSONL logging (isolated per-run directory prevents stale
+#    cold-start appends across reruns; non-zero exit on any verification or I/O error)
+OUT_DIR=$(mktemp -d ./opensmx-run.XXXXXXXX)
+./build/bench_all --runs 10 --json "$OUT_DIR/bench_all.jsonl"
 #    3-process Tier-3 archive (90 rows = 3 x 30) and 3x7 fresh-process cold-start archive (21 rows):
-for p in 1 2 3; do ./build/bench_e2e --runs 10 --json "e2e_p${p}.jsonl"; done
-cat e2e_p1.jsonl e2e_p2.jsonl e2e_p3.jsonl > bench_e2e.jsonl
-: > cold.jsonl
 for p in 1 2 3; do
+  ./build/bench_e2e --runs 10 --json "$OUT_DIR/e2e_p${p}.jsonl"
+  cat "$OUT_DIR/e2e_p${p}.jsonl" >> "$OUT_DIR/bench_e2e.jsonl"
   for op in sm3 sm4_ctr sm4_ecb sm2_keygen sm9_ibs_keygen sm9_ibe_keygen sm9_ka_keygen; do
-    ./build/bench_e2e --cold "$op" --json "cold_p${p}_${op}.jsonl"
-    cat "cold_p${p}_${op}.jsonl" >> cold.jsonl
+    ./build/bench_e2e --cold "$op" --json "$OUT_DIR/cold.jsonl"
   done
 done
-python3 scripts/compare_baselines.py --jsonl bench_all.jsonl --gpu-short "RTX 5060 Ti"
+python3 - "$OUT_DIR" <<'PY'
+import collections, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name, rows_n, pids_n in [("bench_all", 32, 1), ("bench_e2e", 90, 3), ("cold", 21, 21)]:
+    rows = [json.loads(l) for l in (root / f"{name}.jsonl").read_text().splitlines() if l.strip()]
+    counts = collections.Counter((r["tier"], r["operation"]) for r in rows)
+    assert len(rows) == rows_n and len({r["pid"] for r in rows}) == pids_n
+    assert set(counts.values()) == {1 if rows_n == 32 else 3} and all(r["verified"] is True for r in rows)
+    print(name, rows_n, pids_n, "PASS")
+PY
+python3 scripts/compare_baselines.py --jsonl "$OUT_DIR/bench_all.jsonl" --gpu-short "RTX 5060 Ti"
 
 # 4. CPU-only reference build (zero CUDA dependency)
 cmake -B build_cpu -DGUOMI_ENABLE_CUDA=OFF
