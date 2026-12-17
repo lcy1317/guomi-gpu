@@ -798,7 +798,8 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
 
     // Preserve hardware metadata honesty: never pair an imported GPU name with a DIFFERENT local GPU's CC/SMs!
     if (!detected_gpu.empty()) {
-        auto local_dev = BackendSelector::query_device(BackendType::Cuda);
+        auto accel = BackendSelector::select_best();
+        auto local_dev = (accel == BackendType::Cpu) ? DeviceInfo{} : BackendSelector::query_device(accel);
         if (local_dev.available && local_dev.name == detected_gpu) {
             gpu_name = detected_gpu;
             compute_cap = std::to_string(local_dev.compute_major) + "." + std::to_string(local_dev.compute_minor);
@@ -815,7 +816,8 @@ Status CalibrationProfile::import_paired_sm3_csv(const std::string& csv_path, si
 }
 
 DynamicDispatcher::DynamicDispatcher() {
-    auto dev = BackendSelector::query_device(BackendType::Cuda);
+    auto accel = BackendSelector::select_best();
+    auto dev = (accel == BackendType::Cpu) ? DeviceInfo{} : BackendSelector::query_device(accel);
     if (dev.available) {
         profile_.gpu_name = dev.name;
         profile_.compute_cap = std::to_string(dev.compute_major) + "." + std::to_string(dev.compute_minor);
@@ -856,7 +858,9 @@ void DynamicDispatcher::set_profile(const CalibrationProfile& profile) {
 DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t total_payload_bytes,
                                            const DispatchConstraints& constraints) const {
     DispatchDecision dec{};
-    const auto local_dev = BackendSelector::query_device(BackendType::Cuda);
+    const auto accel = BackendSelector::select_best();
+    const BackendType gpu_backend = (accel == BackendType::Cpu) ? BackendType::Cuda : accel;
+    const auto local_dev = (accel == BackendType::Cpu) ? DeviceInfo{} : BackendSelector::query_device(accel);
     const bool cuda_avail = local_dev.available;
 
     // Resolve curve respecting execution-path provenance (`expected_cpu_backend`).
@@ -927,9 +931,9 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
                                       : "forced CPU backend (no matching CPU calibration curve)";
         return dec;
     }
-    if (constraints.force_backend == BackendType::Cuda) {
+    if (constraints.force_backend == BackendType::Cuda || constraints.force_backend == BackendType::Cann) {
         if (cuda_avail) {
-            dec.backend = BackendType::Cuda;
+            dec.backend = gpu_backend;
             dec.estimated_p50_us = gpu_path_matches ? (est_gpu_p50 + constraints.estimated_queue_wait_us) : 0.0;
             dec.estimated_p95_us = gpu_p95_known ? (est_gpu_p95 + constraints.estimated_queue_wait_us) : 0.0;
             dec.meets_budget = !budget_active || (gpu_p95_known && dec.estimated_p95_us <= constraints.max_p95_us);
@@ -976,7 +980,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
             bool gpu_fits = gpu_p95_known && (gpu_total_p95 <= constraints.max_p95_us);
             bool cpu_fits = cpu_p95_known && (est_cpu_p95 <= constraints.max_p95_us);
             if (gpu_faster && gpu_fits) {
-                dec.backend = BackendType::Cuda;
+                dec.backend = gpu_backend;
                 dec.meets_budget = true;
                 dec.estimated_p50_us = gpu_total_p50;
                 dec.estimated_p95_us = gpu_total_p95;
@@ -1000,7 +1004,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
                 return dec;
             }
             if (gpu_fits) {
-                dec.backend = BackendType::Cuda;
+                dec.backend = gpu_backend;
                 dec.meets_budget = true;
                 dec.estimated_p50_us = gpu_total_p50;
                 dec.estimated_p95_us = gpu_total_p95;
@@ -1009,7 +1013,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
             }
             // Neither backend satisfies the p95 budget (or CPU p95 unknown)
             if (gpu_p95_known && (!cpu_p95_known || gpu_total_p95 <= est_cpu_p95)) {
-                dec.backend = BackendType::Cuda;
+                dec.backend = gpu_backend;
                 dec.estimated_p50_us = gpu_total_p50;
                 dec.estimated_p95_us = gpu_total_p95;
             } else {
@@ -1023,7 +1027,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
         }
 
         if (gpu_faster) {
-            dec.backend = BackendType::Cuda;
+            dec.backend = gpu_backend;
             dec.meets_budget = true;
             dec.estimated_p50_us = gpu_total_p50;
             dec.estimated_p95_us = gpu_total_p95;
@@ -1044,16 +1048,16 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
         double gpu_total_p95 = est_gpu_p95 + constraints.estimated_queue_wait_us;
         if (budget_active) {
             if (gpu_p95_known && gpu_total_p95 <= constraints.max_p95_us) {
-                dec.backend = BackendType::Cuda;
+                dec.backend = gpu_backend;
                 dec.meets_budget = true;
                 dec.estimated_p50_us = gpu_total_p50;
                 dec.estimated_p95_us = gpu_total_p95;
                 dec.reason = "CPU backend curve mismatched; routed to calibrated GPU within p95 budget";
                 return dec;
             }
-            dec.backend = (batch_size >= threshold) ? BackendType::Cuda : BackendType::Cpu;
-            dec.estimated_p50_us = (dec.backend == BackendType::Cuda && gpu_path_matches) ? gpu_total_p50 : 0.0;
-            dec.estimated_p95_us = (dec.backend == BackendType::Cuda && gpu_p95_known) ? gpu_total_p95 : 0.0;
+            dec.backend = (batch_size >= threshold) ? gpu_backend : BackendType::Cpu;
+            dec.estimated_p50_us = (dec.backend == gpu_backend && gpu_path_matches) ? gpu_total_p50 : 0.0;
+            dec.estimated_p95_us = (dec.backend == gpu_backend && gpu_p95_known) ? gpu_total_p95 : 0.0;
             dec.meets_budget = false;
             dec.reason = "calibrated cpu_backend mismatch (run opensmx_calibrate for builtin_cpu_1t or use dispatch_custom)";
             return dec;
@@ -1065,7 +1069,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
     if (op == OpKind::Sm3Hash && total_payload_bytes >= 512u * 1024u && batch_size >= 64u) {
         use_gpu = true;
     }
-    dec.backend = use_gpu ? BackendType::Cuda : BackendType::Cpu;
+    dec.backend = use_gpu ? gpu_backend : BackendType::Cpu;
     // Never claim a p95 budget is satisfied without matching calibrated P95 measurements!
     dec.meets_budget = !budget_active;
     if (budget_active) {

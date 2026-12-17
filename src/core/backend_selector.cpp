@@ -6,11 +6,19 @@
 #ifdef GUOMI_ENABLE_CUDA
 #include <cuda_runtime.h>
 #endif
+#ifdef GUOMI_ENABLE_CANN
+#include "backends/cann/cann_runtime.h"
+#endif
 
 namespace guomi {
 
 extern bool opencl_backend_available();
 extern bool kuda_backend_available();
+#ifndef GUOMI_ENABLE_CANN
+static inline bool cann_backend_available() { return false; }
+#else
+extern bool cann_backend_available();
+#endif
 
 const char* BackendSelector::backend_name(BackendType type) {
     switch (type) {
@@ -19,6 +27,7 @@ const char* BackendSelector::backend_name(BackendType type) {
         case BackendType::OpenCL: return "opencl";
         case BackendType::Kuda:   return "kuda";
         case BackendType::Cpu:    return "cpu";
+        case BackendType::Cann:   return "cann";
         default:                  return "unknown";
     }
 }
@@ -31,6 +40,7 @@ BackendType BackendSelector::parse_env_or_default(BackendType requested) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return (char)std::tolower(c); });
     if (s == "cuda")   return BackendType::Cuda;
+    if (s == "cann" || s == "ascend") return BackendType::Cann;
     if (s == "opencl") return BackendType::OpenCL;
     if (s == "kuda")   return BackendType::Kuda;
     if (s == "cpu")    return BackendType::Cpu;
@@ -49,6 +59,8 @@ bool BackendSelector::is_available(BackendType type) {
             return false;
 #endif
         }
+        case BackendType::Cann:
+            return cann_backend_available();
         case BackendType::OpenCL:
             return opencl_backend_available();
         case BackendType::Kuda:
@@ -67,6 +79,7 @@ BackendType BackendSelector::select_best(BackendType requested, size_t batch_siz
         return is_available(pref) ? pref : BackendType::Cpu;
     }
     if (is_available(BackendType::Cuda))   return BackendType::Cuda;
+    if (is_available(BackendType::Cann))   return BackendType::Cann;
     if (is_available(BackendType::Kuda))   return BackendType::Kuda;
     if (is_available(BackendType::OpenCL)) return BackendType::OpenCL;
     return BackendType::Cpu;
@@ -103,6 +116,13 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
             }
         }
 #endif
+    } else if (type == BackendType::Cann) {
+#ifdef GUOMI_ENABLE_CANN
+        return cann::query_device();
+#else
+        info.name = "Ascend CANN Backend [Disabled]";
+        info.available = false;
+#endif
     } else if (type == BackendType::OpenCL) {
         info.name = "OpenCL Backend [Planned]";
         info.available = opencl_backend_available();
@@ -119,6 +139,7 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
 std::vector<DeviceInfo> BackendSelector::enumerate_all() {
     return {
         query_device(BackendType::Cuda),
+        query_device(BackendType::Cann),
         query_device(BackendType::Kuda),
         query_device(BackendType::OpenCL),
         query_device(BackendType::Cpu)

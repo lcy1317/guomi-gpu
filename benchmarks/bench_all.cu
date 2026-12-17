@@ -78,15 +78,17 @@ int main(int argc, char** argv) {
         selected.push_back(a);
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto best = guomi::BackendSelector::select_best();
+    auto dev = (best == guomi::BackendType::Cpu) ? guomi::DeviceInfo{} : guomi::BackendSelector::query_device(best);
     if (!dev.available) {
-        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        fprintf(stderr, "ERROR: No GPU/NPU accelerator available!\n");
         return 1;
     }
     printf("===========================================================================\n");
     printf("guomi-gpu Unified Benchmark Suite (SM2 | SM3 | SM4 | SM9)\n");
-    printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MiB, PersistL2=%.1f MiB)\n",
-           dev.name.c_str(), dev.compute_major, dev.compute_minor, dev.sm_count,
+    printf("Device: %s [%s] (Arch %d.%d, %d Cores, L2=%.1f MiB, PersistL2=%.1f MiB)\n",
+           dev.name.c_str(), guomi::BackendSelector::backend_name(best),
+           dev.compute_major, dev.compute_minor, dev.sm_count,
            dev.l2_cache_bytes / 1048576.0, dev.persisting_l2_max_bytes / 1048576.0);
     printf("===========================================================================\n");
 

@@ -220,9 +220,10 @@ int main(int argc, char** argv) {
     if (blocks < 1) blocks = 1;
     if (threads_multi < 2) threads_multi = 2;
 
-    auto dev = BackendSelector::query_device(BackendType::Cuda);
+    auto dev = BackendSelector::query_device(
+        BackendSelector::is_available(BackendType::Cuda) ? BackendType::Cuda : BackendType::Cann);
     if (!dev.available) {
-        std::fprintf(stderr, "ERROR: No CUDA GPU available for bench_workspace.\n");
+        std::fprintf(stderr, "ERROR: No CUDA/CANN accelerator available for bench_workspace.\n");
         return 1;
     }
 

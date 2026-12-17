@@ -433,17 +433,19 @@ int main(int argc, char** argv) {
         return run_true_cold_single(cold_op);
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto best = guomi::BackendSelector::select_best();
+    auto dev = (best == guomi::BackendType::Cpu) ? guomi::DeviceInfo{} : guomi::BackendSelector::query_device(best);
     if (!dev.available) {
-        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        fprintf(stderr, "ERROR: No GPU/NPU accelerator available!\n");
         return 1;
     }
     auto hw = guomi::query_gpu_hw_info(guomi::active_cuda_device());
     printf("========================================================================================================================\n");
     printf("guomi-gpu %s Tier-3 End-to-End Host-to-Host Benchmark (Monotonic steady_clock | %d Steady Runs | Mean/Med/p95/CV%%)\n",
            guomi::GUOMI_VERSION_STR, default_runs);
-    printf("GPU: %s (CC %d.%d, %d SMs, L2=%.1f MiB)\n",
-           hw.name, hw.cc_major, hw.cc_minor, hw.num_sms, hw.l2_bytes / 1048576.0);
+    printf("Device: %s [%s] (Arch %d.%d, %d Cores, L2=%.1f MiB)\n",
+           hw.name, guomi::BackendSelector::backend_name(best),
+           hw.cc_major, hw.cc_minor, hw.num_sms, hw.l2_bytes / 1048576.0);
     printf("Scope: Timing covers ONLY the public API call (+ DER codec on DER rows); verification/tamper checks run OUTSIDE timing.\n");
     printf("       JSONL records are committed ONLY AFTER verification completes (verified=false on any mismatch).\n");
     printf("       For fresh-process cold start (0 prior CUDA calls): ./bench_e2e --cold <op>\n");

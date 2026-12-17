@@ -12,7 +12,8 @@ enum class BackendType : int {
     Cuda   = 1,
     OpenCL = 2,  // [Planned]
     Kuda   = 3,  // [Planned]
-    Cpu    = 4   // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
+    Cpu    = 4,  // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
+    Cann   = 5   // Huawei Ascend CANN (Ascend C / ACL Runtime)
 };
 
 enum class AlgorithmType : int {

@@ -151,6 +151,9 @@ int32_t opensmx_has_component(const char* component_name) {
 #ifdef GUOMI_ENABLE_CUDA
     if (std::strcmp(component_name, "cuda") == 0) return 1;
 #endif
+#ifdef GUOMI_ENABLE_CANN
+    if (std::strcmp(component_name, "cann") == 0) return 1;
+#endif
 #ifdef GUOMI_ENABLE_SM2
     if (std::strcmp(component_name, "sm2") == 0) return 1;
 #endif
@@ -170,7 +173,8 @@ opensmx_status_t opensmx_query_cuda_device(opensmx_device_info_t* out_info) {
     if (!out_info) return OPENSMX_ERR_INVALID_ARG;
     OPENSMX_C_GUARD_BEGIN
     std::memset(out_info, 0, sizeof(*out_info));
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto best = guomi::BackendSelector::select_best();
+    auto dev = (best == guomi::BackendType::Cpu) ? guomi::DeviceInfo{} : guomi::BackendSelector::query_device(best);
     std::snprintf(out_info->name, sizeof(out_info->name), "%s", dev.name.c_str());
     out_info->compute_major = dev.compute_major;
     out_info->compute_minor = dev.compute_minor;

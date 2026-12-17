@@ -41,6 +41,35 @@ Status GpuWorkspace::Impl::ensure_dev_arena(size_t total_bytes) {
     stats.alloc_count++;
     update_device_watermark();
     return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (need == 0) return Status::Ok;
+    if (dev_ptr && dev_cap >= need) {
+        stats.reuse_hits++;
+        return Status::Ok;
+    }
+    if (dev_ptr) {
+        (void)aclrtSynchronizeStream(stream);
+        (void)aclrtFree(dev_ptr);
+        dev_ptr = nullptr;
+        dev_cap = 0;
+        dev_used = 0;
+    }
+    size_t alloc_sz = std::max(need, size_t(4096));
+    void* raw = nullptr;
+    aclError err = aclrtMalloc(&raw, alloc_sz, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (err != ACL_SUCCESS) {
+        update_device_watermark();
+        last_st = cann::err_to_status(err);
+        return last_st;
+    }
+    dev_ptr = reinterpret_cast<uint8_t*>(raw);
+    dev_cap = alloc_sz;
+    dev_used = 0;
+    stats.alloc_count++;
+    update_device_watermark();
+    return Status::Ok;
 #else
     (void)total_bytes;
     last_st = Status::NotAvailable;
@@ -73,6 +102,36 @@ Status GpuWorkspace::Impl::ensure_secret_arena(size_t total_bytes) {
         last_st = cuda_err_to_status(err);
         return last_st;
     }
+    secret_cap = alloc_sz;
+    secret_used = 0;
+    stats.alloc_count++;
+    update_device_watermark();
+    return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (need == 0) return Status::Ok;
+    if (secret_ptr && secret_cap >= need) {
+        stats.reuse_hits++;
+        return Status::Ok;
+    }
+    if (secret_ptr) {
+        (void)aclrtMemsetAsync(secret_ptr, secret_cap, 0, secret_cap, stream);
+        (void)aclrtSynchronizeStream(stream);
+        (void)aclrtFree(secret_ptr);
+        secret_ptr = nullptr;
+        secret_cap = 0;
+        secret_used = 0;
+    }
+    size_t alloc_sz = std::max(need, size_t(4096));
+    void* raw = nullptr;
+    aclError err = aclrtMalloc(&raw, alloc_sz, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (err != ACL_SUCCESS) {
+        update_device_watermark();
+        last_st = cann::err_to_status(err);
+        return last_st;
+    }
+    secret_ptr = reinterpret_cast<uint8_t*>(raw);
     secret_cap = alloc_sz;
     secret_used = 0;
     stats.alloc_count++;
@@ -115,6 +174,36 @@ Status GpuWorkspace::Impl::ensure_host_arena(size_t total_bytes) {
     stats.alloc_count++;
     update_host_watermark();
     return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (need == 0) return Status::Ok;
+    if (host_ptr && host_cap >= need) {
+        stats.reuse_hits++;
+        return Status::Ok;
+    }
+    if (host_ptr) {
+        (void)aclrtSynchronizeStream(stream);
+        host_secure_zero_bytes(host_ptr, host_cap);
+        (void)aclrtFreeHost(host_ptr);
+        host_ptr = nullptr;
+        host_cap = 0;
+        host_used = 0;
+    }
+    size_t alloc_sz = std::max(need, size_t(4096));
+    void* raw = nullptr;
+    aclError err = aclrtMallocHost(&raw, alloc_sz);
+    if (err != ACL_SUCCESS) {
+        update_host_watermark();
+        last_st = cann::err_to_status(err);
+        return last_st;
+    }
+    host_ptr = reinterpret_cast<uint8_t*>(raw);
+    host_cap = alloc_sz;
+    host_used = 0;
+    stats.alloc_count++;
+    update_host_watermark();
+    return Status::Ok;
 #else
     (void)total_bytes;
     last_st = Status::NotAvailable;
@@ -141,6 +230,29 @@ Status GpuWorkspace::Impl::ensure_sm9_ibs_slab(size_t total_bytes) {
         last_st = cuda_err_to_status(err);
         return last_st;
     }
+    sm9_ibs_cap = need;
+    stats.alloc_count++;
+    update_device_watermark();
+    return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (sm9_ibs_dev && sm9_ibs_cap >= need) return Status::Ok;
+    if (sm9_ibs_dev) {
+        (void)aclrtSynchronizeStream(stream);
+        (void)aclrtFree(sm9_ibs_dev);
+        sm9_ibs_dev = nullptr;
+        sm9_ibs_cap = 0;
+        sm9_ibs_valid = false;
+    }
+    void* raw = nullptr;
+    aclError err = aclrtMalloc(&raw, need, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (err != ACL_SUCCESS) {
+        update_device_watermark();
+        last_st = cann::err_to_status(err);
+        return last_st;
+    }
+    sm9_ibs_dev = reinterpret_cast<uint8_t*>(raw);
     sm9_ibs_cap = need;
     stats.alloc_count++;
     update_device_watermark();
@@ -175,6 +287,29 @@ Status GpuWorkspace::Impl::ensure_sm9_ibe_slab(size_t total_bytes) {
     stats.alloc_count++;
     update_device_watermark();
     return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (sm9_ibe_dev && sm9_ibe_cap >= need) return Status::Ok;
+    if (sm9_ibe_dev) {
+        (void)aclrtSynchronizeStream(stream);
+        (void)aclrtFree(sm9_ibe_dev);
+        sm9_ibe_dev = nullptr;
+        sm9_ibe_cap = 0;
+        sm9_ibe_valid = false;
+    }
+    void* raw = nullptr;
+    aclError err = aclrtMalloc(&raw, need, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (err != ACL_SUCCESS) {
+        update_device_watermark();
+        last_st = cann::err_to_status(err);
+        return last_st;
+    }
+    sm9_ibe_dev = reinterpret_cast<uint8_t*>(raw);
+    sm9_ibe_cap = need;
+    stats.alloc_count++;
+    update_device_watermark();
+    return Status::Ok;
 #else
     (void)total_bytes;
     last_st = Status::NotAvailable;
@@ -186,6 +321,10 @@ void GpuWorkspace::Impl::scrub_secret_async() noexcept {
 #ifdef GUOMI_ENABLE_CUDA
     if (valid && secret_ptr && secret_used > 0) {
         (void)cudaMemsetAsync(secret_ptr, 0, secret_used, stream);
+    }
+#elif defined(GUOMI_ENABLE_CANN)
+    if (valid && secret_ptr && secret_used > 0) {
+        (void)aclrtMemsetAsync(secret_ptr, secret_cap, 0, secret_used, stream);
     }
 #endif
     secret_used = 0;
@@ -216,6 +355,22 @@ void GpuWorkspace::Impl::release_all() noexcept {
         if (host_ptr) {
             host_secure_zero_bytes(host_ptr, host_cap);
             (void)cudaFreeHost(host_ptr);
+            host_ptr = nullptr;
+        }
+    }
+#elif defined(GUOMI_ENABLE_CANN)
+    if (valid) {
+        if (secret_ptr && secret_cap > 0) {
+            (void)aclrtMemsetAsync(secret_ptr, secret_cap, 0, secret_cap, stream);
+        }
+        (void)aclrtSynchronizeStream(stream);
+        if (dev_ptr)     { (void)aclrtFree(dev_ptr);     dev_ptr = nullptr; }
+        if (secret_ptr)  { (void)aclrtFree(secret_ptr);  secret_ptr = nullptr; }
+        if (sm9_ibs_dev) { (void)aclrtFree(sm9_ibs_dev); sm9_ibs_dev = nullptr; }
+        if (sm9_ibe_dev) { (void)aclrtFree(sm9_ibe_dev); sm9_ibe_dev = nullptr; }
+        if (host_ptr) {
+            host_secure_zero_bytes(host_ptr, host_cap);
+            (void)aclrtFreeHost(host_ptr);
             host_ptr = nullptr;
         }
     }
@@ -258,6 +413,28 @@ GpuWorkspace::GpuWorkspace(void* external_cuda_stream) {
         impl_->valid = true;
         impl_->last_st = Status::Ok;
     }
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!cann::ensure_init()) {
+        impl_->valid = false;
+        impl_->last_st = Status::NotAvailable;
+        return;
+    }
+    if (external_cuda_stream != nullptr) {
+        impl_->stream = reinterpret_cast<aclrtStream>(external_cuda_stream);
+        impl_->owns_stream = false;
+        impl_->valid = true;
+        impl_->last_st = Status::Ok;
+    } else {
+        aclError serr = aclrtCreateStream(&impl_->stream);
+        if (serr != ACL_SUCCESS) {
+            impl_->valid = false;
+            impl_->last_st = cann::err_to_status(serr);
+            return;
+        }
+        impl_->owns_stream = true;
+        impl_->valid = true;
+        impl_->last_st = Status::Ok;
+    }
 #else
     (void)external_cuda_stream;
     impl_->valid = false;
@@ -271,6 +448,11 @@ GpuWorkspace::~GpuWorkspace() {
 #ifdef GUOMI_ENABLE_CUDA
     if (impl_->valid && impl_->owns_stream && impl_->stream != nullptr) {
         (void)cudaStreamDestroy(impl_->stream);
+        impl_->stream = nullptr;
+    }
+#elif defined(GUOMI_ENABLE_CANN)
+    if (impl_->valid && impl_->owns_stream && impl_->stream != nullptr) {
+        (void)aclrtDestroyStream(impl_->stream);
         impl_->stream = nullptr;
     }
 #endif
@@ -318,6 +500,15 @@ Status GpuWorkspace::synchronize() {
     }
     impl_->last_st = Status::Ok;
     return Status::Ok;
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!impl_ || !impl_->valid) return Status::NotAvailable;
+    aclError err = aclrtSynchronizeStream(impl_->stream);
+    if (err != ACL_SUCCESS) {
+        impl_->last_st = cann::err_to_status(err);
+        return impl_->last_st;
+    }
+    impl_->last_st = Status::Ok;
+    return Status::Ok;
 #else
     return Status::NotAvailable;
 #endif
@@ -331,6 +522,12 @@ Status GpuWorkspace::query_ready() const {
     if (err == cudaErrorNotReady) return Status::Busy;
     (void)cudaGetLastError();
     return cuda_err_to_status(err);
+#elif defined(GUOMI_ENABLE_CANN)
+    if (!impl_ || !impl_->valid) return Status::NotAvailable;
+    aclrtStreamStatus st = ACL_STREAM_STATUS_COMPLETE;
+    aclError err = aclrtStreamQuery(impl_->stream, &st);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    return (st == ACL_STREAM_STATUS_COMPLETE) ? Status::Ok : Status::Busy;
 #else
     return Status::NotAvailable;
 #endif

@@ -203,7 +203,7 @@ Status sm4_ecb_crypt_cpu(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     return Status::Ok;
 }
 
-#ifndef GUOMI_ENABLE_CUDA
+#if !defined(GUOMI_ENABLE_CUDA) && !defined(GUOMI_ENABLE_CANN)
 bool sm4_ctr_crypt_cuda(Sm4CtrState&, const uint8_t*, uint8_t*, size_t len_bytes, bool) {
     return len_bytes == 0;
 }

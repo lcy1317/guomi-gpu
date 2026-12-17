@@ -25,7 +25,8 @@ void sm3_med_p95(std::vector<double> v, double& med, double& p95) {
 
 Status DynamicDispatcher::calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes, int reps,
                                         OpCalibration* out) {
-    const auto device = BackendSelector::query_device(BackendType::Cuda);
+    const auto accel = BackendSelector::select_best();
+    const auto device = (accel == BackendType::Cpu) ? DeviceInfo{} : BackendSelector::query_device(accel);
     if (!device.available) return Status::NotAvailable;
     if (!profile_.ops.empty() && profile_.gpu_name != device.name) return Status::InvalidArg;
     if (msg_bytes == 0) msg_bytes = 1024;
@@ -134,7 +135,7 @@ Status DynamicDispatcher::sm3_hash_batch(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm3Hash, n_msgs, total_bytes, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (dec.backend == BackendType::Cuda || dec.backend == BackendType::Cann) {
         if (ws) {
             return sm3::hash_messages_batch(*ws, msgs, offsets, lengths, digests32_out, n_msgs);
         }

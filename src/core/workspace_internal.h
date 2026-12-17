@@ -6,6 +6,8 @@
 
 #ifdef GUOMI_ENABLE_CUDA
 #include <cuda_runtime.h>
+#elif defined(GUOMI_ENABLE_CANN)
+#include "backends/cann/cann_runtime.h"
 #endif
 
 namespace guomi {
@@ -13,6 +15,8 @@ namespace guomi {
 struct GpuWorkspace::Impl {
 #ifdef GUOMI_ENABLE_CUDA
     cudaStream_t stream = nullptr;
+#elif defined(GUOMI_ENABLE_CANN)
+    aclrtStream stream = nullptr;
 #else
     void* stream = nullptr;
 #endif
