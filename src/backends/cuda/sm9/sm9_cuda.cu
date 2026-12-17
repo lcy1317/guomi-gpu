@@ -3791,19 +3791,129 @@ void run_sm9_full_benchmark(int runs) {
     };
     auto align256 = [](size_t b) -> size_t { return (b + 255ULL) & ~255ULL; };
     auto print_row = [](const BenchResult& r, const char* tier, const char* family,
-                        const char* kpath, size_t n_checked, double tbl_mb, double precomp_ms,
-                        const char* vmethod, bool tamper_chk = false) {
+                        const char* kpath, size_t n_checked, size_t n_attempted, size_t n_rt_checked,
+                        double tbl_mb, double precomp_ms,
+                        const char* vmethod, bool tamper_chk = false, bool verified = true) {
         printf("  %-30s | %-11s | N=%8zu | mean=%7.2f ms (med=%7.2f p95=%7.2f) | %11.1f op/s | CV=%5.3f%%\n",
                r.name.c_str(), kpath, r.batch_size, r.mean_ms, r.median_ms, r.p95_ms, r.throughput_ops, r.cv_pct);
         fflush(stdout);
         BenchLogRecord rec{};
         rec.tier = tier; rec.family = family; rec.operation = r.name; rec.kernel_path = kpath;
         rec.verify_method = vmethod;
-        rec.batch_size = r.batch_size; rec.n_unique = r.batch_size; rec.n_checked = n_checked;
+        rec.batch_size = r.batch_size; rec.n_unique = r.batch_size;
+        rec.n_checked = n_checked; rec.n_attempted = n_attempted; rec.n_roundtrip_checked = n_rt_checked;
+        rec.checked_runs = 1;
         rec.table_mb = tbl_mb; rec.precomp_ms = precomp_ms;
-        rec.tamper_checked = tamper_chk; rec.verified = true; rec.res = r;
+        rec.tamper_checked = tamper_chk; rec.verified = verified; rec.res = r;
         (void)append_bench_jsonl(rec);
     };
+    auto log_sm9_fail = [&](const BenchResult& r, const char* tier, const char* family,
+                            const char* kpath, size_t n_checked, size_t n_attempted,
+                            double tbl_mb, double precomp_ms, const char* vmethod) {
+        BenchLogRecord rec{};
+        rec.tier = tier; rec.family = family; rec.operation = r.name; rec.kernel_path = kpath;
+        rec.verify_method = vmethod;
+        rec.batch_size = r.batch_size; rec.n_unique = r.batch_size;
+        rec.n_checked = n_checked; rec.n_attempted = n_attempted; rec.checked_runs = 1;
+        rec.table_mb = tbl_mb; rec.precomp_ms = precomp_ms;
+        rec.verified = false; rec.res = r;
+        (void)append_bench_jsonl(rec);
+    };
+    auto verify_g1_head_tail = [&](const G1Affine* d_out_buf, const G1Affine* d_in_pts,
+                                   const G1Affine* h_const_pt, const U256* d_sc_in,
+                                   int N, int half_ns, size_t& matched_out) -> bool {
+        G1Affine *d_ref_in = nullptr, *d_ref_out = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_out, (size_t)half_ns * sizeof(G1Affine)));
+        if (!d_in_pts) {
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_in, (size_t)half_ns * sizeof(G1Affine)));
+            std::vector<G1Affine> h_c(half_ns, *h_const_pt);
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_ref_in, h_c.data(), (size_t)half_ns * sizeof(G1Affine), cudaMemcpyHostToDevice));
+        }
+        std::vector<G1Affine> h_got_h(half_ns), h_exp_h(half_ns), h_got_t(half_ns), h_exp_t(half_ns);
+        k_ref_g1_pm<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_pts ? d_in_pts : d_ref_in, d_sc_in, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_out_buf, (size_t)half_ns * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref_out, (size_t)half_ns * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        int tail_off = N - half_ns;
+        k_ref_g1_pm<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_pts ? (d_in_pts + tail_off) : d_ref_in, d_sc_in + tail_off, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_out_buf + tail_off, (size_t)half_ns * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref_out,            (size_t)half_ns * sizeof(G1Affine), cudaMemcpyDeviceToHost));
+        if (d_ref_in) cudaFree(d_ref_in);
+        cudaFree(d_ref_out);
+        matched_out = 0;
+        for (int i = 0; i < half_ns; ++i) {
+            if (memcmp(&h_got_h[i], &h_exp_h[i], sizeof(G1Affine)) == 0) ++matched_out;
+            if (memcmp(&h_got_t[i], &h_exp_t[i], sizeof(G1Affine)) == 0) ++matched_out;
+        }
+        bool dist = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(G1Affine)) != 0) &&
+                    (memcmp(&h_got_h[0], &h_got_t[0], sizeof(G1Affine)) != 0);
+        return (matched_out == (size_t)(2 * half_ns)) && dist;
+    };
+    auto verify_g2_head_tail = [&](const G2Affine* d_out_buf, const G2Affine* d_in_pts,
+                                   const G2Affine* h_const_pt, const U256* d_sc_in,
+                                   int N, int half_ns, size_t& matched_out) -> bool {
+        G2Affine *d_ref_in = nullptr, *d_ref_out = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_out, (size_t)half_ns * sizeof(G2Affine)));
+        if (!d_in_pts) {
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_in, (size_t)half_ns * sizeof(G2Affine)));
+            std::vector<G2Affine> h_c(half_ns, *h_const_pt);
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_ref_in, h_c.data(), (size_t)half_ns * sizeof(G2Affine), cudaMemcpyHostToDevice));
+        }
+        std::vector<G2Affine> h_got_h(half_ns), h_exp_h(half_ns), h_got_t(half_ns), h_exp_t(half_ns);
+        k_ref_g2_pm<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_pts ? d_in_pts : d_ref_in, d_sc_in, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_out_buf, (size_t)half_ns * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref_out, (size_t)half_ns * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+        int tail_off = N - half_ns;
+        k_ref_g2_pm<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_pts ? (d_in_pts + tail_off) : d_ref_in, d_sc_in + tail_off, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_out_buf + tail_off, (size_t)half_ns * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref_out,            (size_t)half_ns * sizeof(G2Affine), cudaMemcpyDeviceToHost));
+        if (d_ref_in) cudaFree(d_ref_in);
+        cudaFree(d_ref_out);
+        matched_out = 0;
+        for (int i = 0; i < half_ns; ++i) {
+            if (memcmp(&h_got_h[i], &h_exp_h[i], sizeof(G2Affine)) == 0) ++matched_out;
+            if (memcmp(&h_got_t[i], &h_exp_t[i], sizeof(G2Affine)) == 0) ++matched_out;
+        }
+        bool dist = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(G2Affine)) != 0) &&
+                    (memcmp(&h_got_h[0], &h_got_t[0], sizeof(G2Affine)) != 0);
+        return (matched_out == (size_t)(2 * half_ns)) && dist;
+    };
+    auto verify_gt_head_tail = [&](const Fp12* d_out_buf, const Fp12* d_in_gs,
+                                   const Fp12* h_const_g, const U256* d_sc_in,
+                                   int N, int half_ns, size_t& matched_out) -> bool {
+        Fp12 *d_ref_in = nullptr, *d_ref_out = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_out, (size_t)half_ns * sizeof(Fp12)));
+        if (!d_in_gs) {
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_in, (size_t)half_ns * sizeof(Fp12)));
+            std::vector<Fp12> h_c(half_ns, *h_const_g);
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_ref_in, h_c.data(), (size_t)half_ns * sizeof(Fp12), cudaMemcpyHostToDevice));
+        }
+        std::vector<Fp12> h_got_h(half_ns), h_exp_h(half_ns), h_got_t(half_ns), h_exp_t(half_ns);
+        k_ref_gt_exp<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_gs ? d_in_gs : d_ref_in, d_sc_in, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_out_buf, (size_t)half_ns * sizeof(Fp12), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref_out, (size_t)half_ns * sizeof(Fp12), cudaMemcpyDeviceToHost));
+        int tail_off = N - half_ns;
+        k_ref_gt_exp<<<(half_ns + 63) / 64, 64>>>(d_ref_out, d_in_gs ? (d_in_gs + tail_off) : d_ref_in, d_sc_in + tail_off, half_ns);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_out_buf + tail_off, (size_t)half_ns * sizeof(Fp12), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref_out,            (size_t)half_ns * sizeof(Fp12), cudaMemcpyDeviceToHost));
+        if (d_ref_in) cudaFree(d_ref_in);
+        cudaFree(d_ref_out);
+        matched_out = 0;
+        for (int i = 0; i < half_ns; ++i) {
+            if (memcmp(&h_got_h[i], &h_exp_h[i], sizeof(Fp12)) == 0) ++matched_out;
+            if (memcmp(&h_got_t[i], &h_exp_t[i], sizeof(Fp12)) == 0) ++matched_out;
+        }
+        bool dist = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(Fp12)) != 0) &&
+                    (memcmp(&h_got_h[0], &h_got_t[0], sizeof(Fp12)) != 0);
+        return (matched_out == (size_t)(2 * half_ns)) && dist;
+    };
+    size_t chk_g1_fix = 0, chk_ibs_kg = 0, chk_g2_fix = 0, chk_ibe_kg = 0, chk_ka_kg = 0;
+    size_t chk_gt_fix = 0, chk_pairing = 0, chk_g1_pm = 0, chk_g2_pm = 0, chk_gt_exp = 0;
     double g1_precomp_ms = 0.0, g2_precomp_ms = 0.0, gt_precomp_ms = 0.0;
     double g1_tbl_mb = 0.0, g2_tbl_mb = 0.0, gt_tbl_mb = 0.0;
     std::string g1_path_str, g2_path_str, gt_path_str, gt_full_path_str;
@@ -3846,11 +3956,23 @@ void run_sm9_full_benchmark(int runs) {
     BenchResult res_g1_fixed = run_cuda_benchmark("G1 fixed PM", N_G1F, 0, [&]() {
         run_g1_fixed_pipeline(d_Pout_g1, d_ks, T.d_p1_tbl, d_sc_g1f, N_G1F, use_w22);
     }, 3, runs);
+    // Direct post-timing verification of G1 fixed PM timed buffer BEFORE SM9-IBS KeyGen overwrites d_Pout_g1!
+    if (!verify_g1_head_tail(d_Pout_g1, nullptr, &T.h_P1, d_ks, N_G1F, 64, chk_g1_fix)) {
+        log_sm9_fail(res_g1_fixed, "T1", "SM9 Core", g1_path_str.c_str(), chk_g1_fix, 128, g1_tbl_mb, g1_precomp_ms, "gpu_ref_sampled");
+        fprintf(stderr, "FATAL: G1 fixed PM post-bench direct verification FAILED (%zu / 128)!\n", chk_g1_fix);
+        exit(1);
+    }
     BenchResult res_ibs_keygen = run_cuda_benchmark("SM9-IBS KeyGen", N_G1F, 0, [&]() {
         k_sm9_keygen_scalars<64, true><<<((N_G1F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x01u, ks_norm, N_G1F);
         run_g1_fixed_pipeline(d_Pout_g1, d_t2, T.d_p1_tbl, d_sc_g1f, N_G1F, use_w22);
     }, 3, runs);
     reset_l2_persisting_window(0);
+    // Direct post-timing verification of SM9-IBS KeyGen head+tail timed outputs BEFORE buffer reuse!
+    if (!verify_g1_head_tail(d_Pout_g1, nullptr, &T.h_P1, d_t2, N_G1F, 64, chk_ibs_kg)) {
+        log_sm9_fail(res_ibs_keygen, "T2", "SM9 Schemes", g1_path_str.c_str(), chk_ibs_kg, 128, g1_tbl_mb, g1_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        fprintf(stderr, "FATAL: SM9-IBS KeyGen post-bench direct verification FAILED (%zu / 128)!\n", chk_ibs_kg);
+        exit(1);
+    }
     // Save N_PM REAL user signing private keys dsA_i = [ks/(H1(ID_i,0x01)+ks)]P1 into host RAM
     std::vector<G1Affine> h_dsA_bak(N_PM);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_dsA_bak.data(), d_Pout_g1, (size_t)N_PM * sizeof(G1Affine), cudaMemcpyDeviceToHost));
@@ -3903,6 +4025,7 @@ void run_sm9_full_benchmark(int runs) {
         }
         printf("[SM9-KA Full H1+QB Check] %d / %d full-from-ID R_A=[r_A]([H1]P1+Ppube) points verified!\n", match_full, N_PM);
         if (match_full != N_PM) {
+            log_sm9_fail(res_ka_msgexch_full, "T2", "SM9 Schemes", g1_path_str.c_str(), (size_t)match_full, (size_t)N_PM, g1_tbl_mb, g1_precomp_ms, "bilateral_agreement");
             fprintf(stderr, "FATAL: SM9-KA MsgExch (Full H1+QB) check FAILED (%d / %d)!\n", match_full, N_PM);
             exit(1);
         }
@@ -3934,10 +4057,21 @@ void run_sm9_full_benchmark(int runs) {
     BenchResult res_g2_fixed = run_cuda_benchmark("G2 fixed PM", N_G2F, 0, [&]() {
         run_g2_w22_pipeline(d_Qout_g2, d_ks, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
+    // Direct post-timing verification of G2 fixed PM timed buffer BEFORE SM9-IBE KeyGen overwrites d_Qout_g2!
+    if (!verify_g2_head_tail(d_Qout_g2, nullptr, &T.h_P2, d_ks, N_G2F, 64, chk_g2_fix)) {
+        log_sm9_fail(res_g2_fixed, "T1", "SM9 Core", g2_path_str.c_str(), chk_g2_fix, 128, g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled");
+        fprintf(stderr, "FATAL: G2 fixed PM post-bench direct verification FAILED (%zu / 128)!\n", chk_g2_fix);
+        exit(1);
+    }
     BenchResult res_ibe_keygen = run_cuda_benchmark("SM9-IBE KeyGen", N_G2F, 0, [&]() {
         k_sm9_keygen_scalars<64, true><<<((N_G2F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x03u, ks_norm, N_G2F);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
+    if (!verify_g2_head_tail(d_Qout_g2, nullptr, &T.h_P2, d_t2, N_G2F, 64, chk_ibe_kg)) {
+        log_sm9_fail(res_ibe_keygen, "T2", "SM9 Schemes", g2_path_str.c_str(), chk_ibe_kg, 128, g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        fprintf(stderr, "FATAL: SM9-IBE KeyGen post-bench direct verification FAILED (%zu / 128)!\n", chk_ibe_kg);
+        exit(1);
+    }
     // Stash ALL N_PM REAL user decryption private keys deB_i = [ke/(H1(ID_i,0x03)+ke)]P2 in host RAM
     std::vector<G2Affine> h_deB(N_PM);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_deB.data(), d_Qout_g2, (size_t)N_PM * sizeof(G2Affine), cudaMemcpyDeviceToHost));
@@ -3945,6 +4079,11 @@ void run_sm9_full_benchmark(int runs) {
         k_sm9_keygen_scalars<64, true><<<((N_G2F + 63) / 64 + 63) / 64, 64>>>(d_t2, d_ids, 32, 32, 0x02u, ks_norm, N_G2F);
         run_g2_w22_pipeline(d_Qout_g2, d_t2, T.d_p2_tbl, d_sc_g2f, N_G2F, T.use_g2_26j);
     }, 3, runs);
+    if (!verify_g2_head_tail(d_Qout_g2, nullptr, &T.h_P2, d_t2, N_G2F, 64, chk_ka_kg)) {
+        log_sm9_fail(res_ka_keygen, "T2", "SM9 Schemes", g2_path_str.c_str(), chk_ka_kg, 128, g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        fprintf(stderr, "FATAL: SM9-KA KeyGen post-bench direct verification FAILED (%zu / 128)!\n", chk_ka_kg);
+        exit(1);
+    }
     std::vector<G2Affine> h_deA_ka(N_PAIR), h_deB_ka(N_PAIR);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_deA_ka.data(), d_Qout_g2, (size_t)N_PAIR * sizeof(G2Affine), cudaMemcpyDeviceToHost));
     {
@@ -4007,31 +4146,11 @@ void run_sm9_full_benchmark(int runs) {
         }, 3, runs);
 
         // Post-bench distinctness + head/tail 256-item verification against k_ref_gt_exp!
-        {
-            const int NS = 128;
-            Fp12 *d_ref_in, *d_ref_out;
-            GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_in,  NS * sizeof(Fp12)));
-            GUOMI_CUDA_CHECK(cudaMalloc(&d_ref_out, NS * sizeof(Fp12)));
-            std::vector<Fp12> h_g_const(NS, T.h_g);
-            GUOMI_CUDA_CHECK(cudaMemcpy(d_ref_in, h_g_const.data(), NS * sizeof(Fp12), cudaMemcpyHostToDevice));
-            std::vector<Fp12> h_got_h(NS), h_exp_h(NS), h_got_t(NS), h_exp_t(NS);
-            k_ref_gt_exp<<<(NS + 63) / 64, 64>>>(d_ref_out, d_ref_in, d_ks, NS);
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_gout_gtf, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref_out,  NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
-            int tail_off = n_gtf_run - NS;
-            k_ref_gt_exp<<<(NS + 63) / 64, 64>>>(d_ref_out, d_ref_in, d_ks + tail_off, NS);
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_gout_gtf + tail_off, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref_out,             NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
-            bool ok_hd = (memcmp(h_got_h.data(), h_exp_h.data(), NS * sizeof(Fp12)) == 0);
-            bool ok_tl = (memcmp(h_got_t.data(), h_exp_t.data(), NS * sizeof(Fp12)) == 0);
-            bool dist  = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(Fp12)) != 0) &&
-                         (memcmp(&h_got_h[0], &h_got_t[0], sizeof(Fp12)) != 0);
-            cudaFree(d_ref_in); cudaFree(d_ref_out);
-            if (!ok_hd || !ok_tl || !dist) {
-                fprintf(stderr, "FATAL: GT fixed Exp post-bench check FAILED (head=%d tail=%d dist=%d, N=%d)!\n",
-                        ok_hd, ok_tl, dist, n_gtf_run);
-                exit(1);
-            }
+        if (!verify_gt_head_tail(d_gout_gtf, nullptr, &T.h_g, d_ks, n_gtf_run, 128, chk_gt_fix)) {
+            log_sm9_fail(res_gt_fixed, "T1", "SM9 Core", gt_path_str.c_str(), chk_gt_fix, 256, gt_tbl_mb, gt_precomp_ms, "gpu_ref_sampled");
+            fprintf(stderr, "FATAL: GT fixed Exp post-bench check FAILED (%zu / 256, N=%d)!\n",
+                    chk_gt_fix, n_gtf_run);
+            exit(1);
         }
         cudaFree(d_pool_gtf);
     }
@@ -4225,6 +4344,7 @@ void run_sm9_full_benchmark(int runs) {
             printf("[SM9-IBS Batch Check] %d / %d real GB/T 38635.2 signatures verified VALID + tamper rejected=%s!\n",
                    valid_cnt, total_checked, tamper_rejected ? "PASS" : "FAIL");
             if (valid_cnt != total_checked || !tamper_rejected) {
+                log_sm9_fail(res_ibs_verify, "T2", "SM9 Schemes", gt_path_str.c_str(), (size_t)valid_cnt, (size_t)total_checked, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper");
                 fprintf(stderr, "FATAL: SM9-IBS Verify batch/tamper check FAILED (%d / %d, tamper=%d)!\n",
                         valid_cnt, total_checked, tamper_rejected ? 1 : 0);
                 exit(1);
@@ -4333,6 +4453,7 @@ void run_sm9_full_benchmark(int runs) {
             printf("[SM9-KA Bilateral Check] %d / %d real GB/T 38635.2 Initiator==Responder 32B session keys matched on GPU!\n",
                    match_cnt, N_PAIR);
             if (match_cnt != N_PAIR || !nonzero_distinct) {
+                log_sm9_fail(res_ka_skeygen, "T2", "SM9 Schemes", gt_path_str.c_str(), (size_t)match_cnt, (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
                 fprintf(stderr, "FATAL: SM9-KA bilateral session key check FAILED (%d / %d, distinct=%d)!\n",
                         match_cnt, N_PAIR, nonzero_distinct ? 1 : 0);
                 exit(1);
@@ -4386,21 +4507,32 @@ void run_sm9_full_benchmark(int runs) {
         BenchResult res_pairing = run_cuda_benchmark("Pairing", N_PAIR, 0, [&]() {
             run_pairing_v4_pipeline(d_gout, d_P, d_Q, d_sc_pair, N_PAIR, T_PAIR);
         }, 3, runs);
-        // Verify non-degenerate distinct pairing outputs + 256-point exact k_ref_pairing check!
+        // Verify non-degenerate distinct pairing outputs + 256-point (128 head + 128 tail) exact k_ref_pairing check!
         {
-            const int NS = 256;
+            const int H = 128;
             Fp12* d_pr_chk = nullptr;
-            GUOMI_CUDA_CHECK(cudaMalloc(&d_pr_chk, NS * sizeof(Fp12)));
-            k_ref_pairing<<<(NS + 63) / 64, 64>>>(d_pr_chk, d_P, d_Q, NS);
-            std::vector<Fp12> h_got(NS), h_exp(NS);
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_got.data(), d_gout,   NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(h_exp.data(), d_pr_chk, NS * sizeof(Fp12), cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_pr_chk, H * sizeof(Fp12)));
+            std::vector<Fp12> h_got_h(H), h_exp_h(H), h_got_t(H), h_exp_t(H);
+            k_ref_pairing<<<(H + 63) / 64, 64>>>(d_pr_chk, d_P, d_Q, H);
+            GUOMI_CUDA_CHECK(cudaGetLastError());
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_gout,   H * sizeof(Fp12), cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_pr_chk, H * sizeof(Fp12), cudaMemcpyDeviceToHost));
+            int tail_off = N_PAIR - H;
+            k_ref_pairing<<<(H + 63) / 64, 64>>>(d_pr_chk, d_P + tail_off, d_Q + tail_off, H);
+            GUOMI_CUDA_CHECK(cudaGetLastError());
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_gout + tail_off, H * sizeof(Fp12), cudaMemcpyDeviceToHost));
+            GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_pr_chk,          H * sizeof(Fp12), cudaMemcpyDeviceToHost));
             cudaFree(d_pr_chk);
-            bool eq   = (memcmp(h_got.data(), h_exp.data(), NS * sizeof(Fp12)) == 0);
-            bool dist = (memcmp(&h_got[0], &h_got[1], sizeof(Fp12)) != 0) &&
-                        (memcmp(&h_got[1], &h_got[2], sizeof(Fp12)) != 0);
-            if (!eq || !dist) {
-                fprintf(stderr, "FATAL: Pairing post-bench check FAILED (eq=%d dist=%d)!\n", eq, dist);
+            chk_pairing = 0;
+            for (int i = 0; i < H; ++i) {
+                if (memcmp(&h_got_h[i], &h_exp_h[i], sizeof(Fp12)) == 0) ++chk_pairing;
+                if (memcmp(&h_got_t[i], &h_exp_t[i], sizeof(Fp12)) == 0) ++chk_pairing;
+            }
+            bool dist = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(Fp12)) != 0) &&
+                        (memcmp(&h_got_h[0], &h_got_t[0], sizeof(Fp12)) != 0);
+            if (chk_pairing != (size_t)(2 * H) || !dist) {
+                log_sm9_fail(res_pairing, "T1", "SM9 Core", "Coop3", chk_pairing, (size_t)(2 * H), 0.0, 0.0, "gpu_ref_sampled");
+                fprintf(stderr, "FATAL: Pairing post-bench check FAILED (%zu / 256, dist=%d)!\n", chk_pairing, dist);
                 exit(1);
             }
         }
@@ -4414,15 +4546,35 @@ void run_sm9_full_benchmark(int runs) {
             run_g1_pm_v5_pipeline(d_Pout, d_P, d_ks, d_sc_g1pm, N_PM);
         }, 3, runs);
         reset_l2_persisting_window(0);
+        // Direct post-timing verification of G1 PM (GLV) timed buffer BEFORE G2 PM overwrites d_pool!
+        if (!verify_g1_head_tail(d_Pout, d_P, nullptr, d_ks, N_PM, 64, chk_g1_pm)) {
+            log_sm9_fail(res_g1_pm, "T1", "SM9 Core", "GLV-L2w5", chk_g1_pm, 128, 0.0, 0.0, "gpu_ref_sampled");
+            fprintf(stderr, "FATAL: G1 PM (GLV) post-bench direct verification FAILED (%zu / 128)!\n", chk_g1_pm);
+            exit(1);
+        }
+
         BenchResult res_g2_pm = run_cuda_benchmark("G2 PM (GLS)", N_PM, 0, [&]() {
             run_g2_pm_v4_pipeline(d_Qout, d_Q, d_ks, d_sc_g2pm, N_PM, T_G2PM);
         }, 3, runs);
+        // Direct post-timing verification of G2 PM (GLS) timed buffer BEFORE GT Exp overwrites d_pool!
+        if (!verify_g2_head_tail(d_Qout, d_Q, nullptr, d_ks, N_PM, 64, chk_g2_pm)) {
+            log_sm9_fail(res_g2_pm, "T1", "SM9 Core", "GLS-G2JacW", chk_g2_pm, 128, 0.0, 0.0, "gpu_ref_sampled");
+            fprintf(stderr, "FATAL: G2 PM (GLS) post-bench direct verification FAILED (%zu / 128)!\n", chk_g2_pm);
+            exit(1);
+        }
+
         // Pin persistent 17.93 MiB coop3 GT w=5 table in persisting L2 (streams gs/out past without evicting d_tbl17!)
         pin_l2_normal_miss(d_sc_pair + 256, align256((size_t)sms * 8 * 170 * sizeof(Fp12)));
         BenchResult res_gt_exp = run_cuda_benchmark("GT Exp (GLS)", N_PAIR, 0, [&]() {
             run_gt_exp_l2_pipeline(d_gout, d_g, d_ks, d_sc_pair, N_PAIR, T_GT);
         }, 3, runs);
         reset_l2_persisting_window(0);
+        // Direct post-timing verification of GT Exp (GLS) timed buffer BEFORE SM9-IBE Decap overwrites d_pool!
+        if (!verify_gt_head_tail(d_gout, d_g, nullptr, d_ks, N_PAIR, 64, chk_gt_exp)) {
+            log_sm9_fail(res_gt_exp, "T1", "SM9 Core", "GLS-Booth5", chk_gt_exp, 128, 0.0, 0.0, "gpu_ref_sampled");
+            fprintf(stderr, "FATAL: GT Exp (GLS) post-bench direct verification FAILED (%zu / 128)!\n", chk_gt_exp);
+            exit(1);
+        }
 
         // SM9-IBE Decap (timed N_PAIR) + verify ALL N_PM Encap==Decap keys!
         GUOMI_CUDA_CHECK(cudaMemcpy(d_P, h_C_enc.data(), (size_t)N_PAIR * sizeof(G1Affine), cudaMemcpyHostToDevice));
@@ -4471,6 +4623,7 @@ void run_sm9_full_benchmark(int runs) {
             cudaFree(d_ids_all);
             printf("[SM9-IBE KEM Check] %d / %d real GB/T 38635.2 Encap==Decap 32B keys matched on GPU!\n", match_cnt, total_chk);
             if (match_cnt != total_chk) {
+                log_sm9_fail(res_ibe_decap, "T2", "SM9 Schemes", "Coop3+KDF", (size_t)match_cnt, (size_t)total_chk, 0.0, 0.0, "bilateral_agreement");
                 fprintf(stderr, "FATAL: SM9-IBE KEM Encap/Decap mismatch (%d / %d)!\n", match_cnt, total_chk);
                 exit(1);
             }
@@ -4500,6 +4653,7 @@ void run_sm9_full_benchmark(int runs) {
             printf("[SM9-KA MsgExch Check] %d / %d real GB/T 38635.2 R_A=[r_A]Q_B points verified on GPU (distinct=%d)!\n",
                    match_cnt, N_PM, distinct ? 1 : 0);
             if (match_cnt != N_PM || !distinct) {
+                log_sm9_fail(res_ka_msgexch, "T2", "SM9 Schemes", "GLV-L2w5", (size_t)match_cnt, (size_t)N_PM, 0.0, 0.0, "bilateral_agreement");
                 fprintf(stderr, "FATAL: SM9-KA MsgExch R_A validation FAILED (%d / %d, distinct=%d)!\n",
                         match_cnt, N_PM, distinct ? 1 : 0);
                 exit(1);
@@ -4572,6 +4726,7 @@ void run_sm9_full_benchmark(int runs) {
             for (uint8_t v : h_ok) ok_cnt += (v != 0);
             printf("[SM9-IBS Full H1+P Check] %d / %d full-from-ID signatures verified VALID!\n", ok_cnt, N_PAIR);
             if (ok_cnt != N_PAIR) {
+                log_sm9_fail(res_ibs_verify_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)ok_cnt, (size_t)N_PAIR, 0.0, 0.0, "gpu_verify_full");
                 fprintf(stderr, "FATAL: SM9-IBS Verify (Full H1+P) check FAILED (%d / %d)!\n", ok_cnt, N_PAIR);
                 exit(1);
             }
@@ -4642,6 +4797,7 @@ void run_sm9_full_benchmark(int runs) {
             }
             printf("[SM9-IBE Full H1+QB Check] %d / %d C & %d / %d K full-from-ID outputs verified!\n", mc, N_PM, mk, N_PM);
             if (mc != N_PM || mk != N_PM) {
+                log_sm9_fail(res_ibe_encap_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)std::min(mc, mk), (size_t)N_PM, 0.0, 0.0, "bilateral_agreement");
                 fprintf(stderr, "FATAL: SM9-IBE Encap (Full H1+QB) check FAILED (C=%d K=%d / %d)!\n", mc, mk, N_PM);
                 exit(1);
             }
@@ -4657,29 +4813,29 @@ void run_sm9_full_benchmark(int runs) {
         printf("\n=== SM9 Tier-1 Core Operations on %s (%s | G1=%s %.1f MiB, G2=%s %.1f MiB, GT=%s %.1f MiB) ===\n",
                hw.name, GUOMI_VERSION_STR, g1_path_str.c_str(), g1_tbl_mb,
                g2_path_str.c_str(), g2_tbl_mb, gt_path_str.c_str(), gt_tbl_mb);
-        print_row(res_pairing,  "T1", "SM9 Core", "Coop3",              128,   0.0,       0.0,           "gpu_ref_sampled");
-        print_row(res_g1_pm,    "T1", "SM9 Core", "GLV-L2w5",           (size_t)N_PM, 0.0, 0.0,          "scheme_roundtrip");
-        print_row(res_g1_fixed, "T1", "SM9 Core", g1_path_str.c_str(),  (size_t)N_G1F, g1_tbl_mb, g1_precomp_ms, "scheme_roundtrip");
-        print_row(res_g2_pm,    "T1", "SM9 Core", "GLS-G2JacW",         (size_t)N_PM, 0.0, 0.0,          "scheme_roundtrip");
-        print_row(res_g2_fixed, "T1", "SM9 Core", g2_path_str.c_str(),  (size_t)N_G2F, g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
-        print_row(res_gt_exp,   "T1", "SM9 Core", "GLS-Booth5",         (size_t)N_PAIR, 0.0, 0.0,        "scheme_roundtrip");
-        print_row(res_gt_fixed, "T1", "SM9 Core", gt_path_str.c_str(),  256,   gt_tbl_mb, gt_precomp_ms, "gpu_ref_sampled");
+        print_row(res_pairing,  "T1", "SM9 Core", "Coop3",              chk_pairing, 256, 0, 0.0,       0.0,           "gpu_ref_sampled");
+        print_row(res_g1_pm,    "T1", "SM9 Core", "GLV-L2w5",           chk_g1_pm,   128, 0, 0.0,       0.0,           "gpu_ref_sampled");
+        print_row(res_g1_fixed, "T1", "SM9 Core", g1_path_str.c_str(),  chk_g1_fix,  128, 0, g1_tbl_mb, g1_precomp_ms, "gpu_ref_sampled");
+        print_row(res_g2_pm,    "T1", "SM9 Core", "GLS-G2JacW",         chk_g2_pm,   128, 0, 0.0,       0.0,           "gpu_ref_sampled");
+        print_row(res_g2_fixed, "T1", "SM9 Core", g2_path_str.c_str(),  chk_g2_fix,  128, 0, g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled");
+        print_row(res_gt_exp,   "T1", "SM9 Core", "GLS-Booth5",         chk_gt_exp,  128, 0, 0.0,       0.0,           "gpu_ref_sampled");
+        print_row(res_gt_fixed, "T1", "SM9 Core", gt_path_str.c_str(),  chk_gt_fix,  256, 0, gt_tbl_mb, gt_precomp_ms, "gpu_ref_sampled");
 
         printf("\n=== SM9 Tier-2 Device-Resident Schemes (GB/T 38635.2-2020) on %s (%s) ===\n", hw.name, GUOMI_VERSION_STR);
         printf("  [Note] Cached public-point rows (cached P_ver/Q_B) use pre-resolved points;\n");
         printf("         Full H1+P/Q_B rows compute H1(ID) + [H1]P + P_pub inside the timed window.\n");
-        print_row(res_ibs_keygen,      "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "scheme_roundtrip");
-        print_row(res_ibs_sign,        "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
-        print_row(res_ibs_verify,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
-        print_row(res_ibs_verify_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PAIR, 0.0,       0.0,           "gpu_verify_full");
-        print_row(res_ibe_keygen,      "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PM,   g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
-        print_row(res_ibe_encap,       "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
-        print_row(res_ibe_encap_full,  "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
-        print_row(res_ibe_decap,       "T2", "SM9 Schemes", "Coop3+KDF",              (size_t)N_PAIR, 0.0,       0.0,           "bilateral_agreement");
-        print_row(res_ka_keygen,       "T2", "SM9 Schemes", g2_path_str.c_str(),      (size_t)N_PAIR, g2_tbl_mb, g2_precomp_ms, "scheme_roundtrip");
-        print_row(res_ka_msgexch,      "T2", "SM9 Schemes", "GLV-L2w5",               (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
-        print_row(res_ka_msgexch_full, "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "bilateral_agreement");
-        print_row(res_ka_skeygen,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
+        print_row(res_ibs_keygen,      "T2", "SM9 Schemes", g1_path_str.c_str(),      chk_ibs_kg,     128,            (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        print_row(res_ibs_sign,        "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PM,   (size_t)N_PM,   0,              gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
+        print_row(res_ibs_verify,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, (size_t)N_PAIR, 0,              gt_tbl_mb, gt_precomp_ms, "gpu_verify_full+tamper", true);
+        print_row(res_ibs_verify_full, "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PAIR, (size_t)N_PAIR, 0,              0.0,       0.0,           "gpu_verify_full");
+        print_row(res_ibe_keygen,      "T2", "SM9 Schemes", g2_path_str.c_str(),      chk_ibe_kg,     128,            (size_t)N_PM,   g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        print_row(res_ibe_encap,       "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PM,   (size_t)N_PM,   (size_t)N_PM,   gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
+        print_row(res_ibe_encap_full,  "T2", "SM9 Schemes", gt_full_path_str.c_str(), (size_t)N_PM,   (size_t)N_PM,   (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ibe_decap,       "T2", "SM9 Schemes", "Coop3+KDF",              (size_t)N_PAIR, (size_t)N_PAIR, (size_t)N_PAIR, 0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ka_keygen,       "T2", "SM9 Schemes", g2_path_str.c_str(),      chk_ka_kg,      128,            (size_t)N_PAIR, g2_tbl_mb, g2_precomp_ms, "gpu_ref_sampled+scheme_roundtrip");
+        print_row(res_ka_msgexch,      "T2", "SM9 Schemes", "GLV-L2w5",               (size_t)N_PM,   (size_t)N_PM,   (size_t)N_PM,   0.0,       0.0,           "bilateral_agreement");
+        print_row(res_ka_msgexch_full, "T2", "SM9 Schemes", g1_path_str.c_str(),      (size_t)N_PM,   (size_t)N_PM,   (size_t)N_PM,   g1_tbl_mb, g1_precomp_ms, "bilateral_agreement");
+        print_row(res_ka_skeygen,      "T2", "SM9 Schemes", gt_path_str.c_str(),      (size_t)N_PAIR, (size_t)N_PAIR, (size_t)N_PAIR, gt_tbl_mb, gt_precomp_ms, "bilateral_agreement");
     }
 
     if (d_ks) cudaFree(d_ks); if (d_h) cudaFree(d_h); if (d_l) cudaFree(d_l); if (d_K) cudaFree(d_K);

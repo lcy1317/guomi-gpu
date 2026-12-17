@@ -1529,6 +1529,36 @@ __device__ void sm2_unknown_mul_jac(Jac& acc, const Affine& P, const U256& k) {
     }
 }
 
+// Independent single-thread GPU reference kernel for direct post-timing PMul verification.
+// If Ps == nullptr, multiplies the standard SM2 base point G; otherwise multiplies Ps[i].
+// Both inputs (Ps) and outputs (out) are standard (non-Montgomery) Affine coordinates.
+__global__ void k_sm2_ref_pmul(Affine* out, const Affine* Ps, const U256* ks, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    Affine P_std;
+    if (Ps != nullptr) {
+        P_std = Ps[i];
+    } else {
+        u256_load(P_std.x, DC_SM2_GX);
+        u256_load(P_std.y, DC_SM2_GY);
+    }
+    Affine P_m;
+    fp_to_mont(P_m.x, P_std.x);
+    fp_to_mont(P_m.y, P_std.y);
+    Jac j;
+    sm2_unknown_mul_jac(j, P_m, ks[i]);
+    U256 zi, z2, z3, ax, ay;
+    fp_inv(zi, j.Z);
+    fp_sqr(z2, zi);
+    fp_mul(z3, z2, zi);
+    fp_mul(ax, j.X, z2);
+    fp_mul(ay, j.Y, z3);
+    Affine res;
+    fp_from_mont(res.x, ax);
+    fp_from_mont(res.y, ay);
+    out[i] = res;
+}
+
 // ============================================================================
 // High-Throughput SM2 v5.0 Production Kernels:
 //   - Zero-Stack 2-Kernel L2-Tiled Fixed PMul & Sign + Solinas divsteps-30!
@@ -2522,15 +2552,42 @@ void run_sm2_benchmark(int runs) {
                r.name.c_str(), r.batch_size, n_uniq, n_chk, r.mean_ms, r.median_ms, r.p95_ms, r.throughput_ops, r.cv_pct);
         fflush(stdout);
     };
-    auto log_sm2_row = [&](const BenchResult& r, const char* kpath, size_t n_uniq, size_t n_chk,
+    auto log_sm2_row = [&](const BenchResult& r, const char* kpath, size_t n_uniq, size_t n_chk, size_t n_att,
                            double t_mb, double p_ms, const char* vmethod, bool tamper_chk, bool ok) {
         BenchLogRecord rec{};
         rec.tier = "T1"; rec.family = "SM2"; rec.operation = r.name; rec.kernel_path = kpath;
         rec.verify_method = vmethod;
-        rec.batch_size = r.batch_size; rec.n_unique = n_uniq; rec.n_checked = n_chk;
+        rec.batch_size = r.batch_size; rec.n_unique = n_uniq; rec.n_checked = n_chk; rec.n_attempted = n_att;
+        rec.checked_runs = 1;
         rec.table_mb = t_mb; rec.precomp_ms = p_ms;
         rec.tamper_checked = tamper_chk; rec.verified = ok; rec.res = r;
         (void)append_bench_jsonl(rec);
+    };
+
+    auto verify_sm2_pmul_direct = [&](const Affine* d_out_buf, const Affine* d_in_pts,
+                                      const U256* d_sc_in, int N, size_t& matched_out) -> bool {
+        const int H = 16; // 16 head + 16 tail = 32 directly verified timed outputs
+        Affine* d_ref = nullptr;
+        GUOMI_CUDA_CHECK(cudaMalloc(&d_ref, (size_t)H * sizeof(Affine)));
+        std::vector<Affine> h_got_h(H), h_exp_h(H), h_got_t(H), h_exp_t(H);
+        k_sm2_ref_pmul<<<1, H>>>(d_ref, d_in_pts, d_sc_in, H);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_h.data(), d_out_buf, (size_t)H * sizeof(Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_h.data(), d_ref,     (size_t)H * sizeof(Affine), cudaMemcpyDeviceToHost));
+        int tail_off = N - H;
+        k_sm2_ref_pmul<<<1, H>>>(d_ref, d_in_pts ? (d_in_pts + tail_off) : nullptr, d_sc_in + tail_off, H);
+        GUOMI_CUDA_CHECK(cudaGetLastError());
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_got_t.data(), d_out_buf + tail_off, (size_t)H * sizeof(Affine), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_exp_t.data(), d_ref,                (size_t)H * sizeof(Affine), cudaMemcpyDeviceToHost));
+        cudaFree(d_ref);
+        matched_out = 0;
+        for (int i = 0; i < H; ++i) {
+            if (memcmp(&h_got_h[i], &h_exp_h[i], sizeof(Affine)) == 0) ++matched_out;
+            if (memcmp(&h_got_t[i], &h_exp_t[i], sizeof(Affine)) == 0) ++matched_out;
+        }
+        bool distinct = (memcmp(&h_got_h[0], &h_got_h[1], sizeof(Affine)) != 0)
+                     && (memcmp(&h_got_h[0], &h_got_t[0], sizeof(Affine)) != 0);
+        return (matched_out == (size_t)(2 * H)) && distinct;
     };
 
     printf("\n=== SM2 Tier-1 Device-Resident Benchmarks on %s (%s: Table=%.2f MiB, w=%d, Precomp=%.2f ms, DistinctKeys=%d, KeyReuse=%dx) ===\n",
@@ -2545,11 +2602,18 @@ void run_sm2_benchmark(int runs) {
     auto res_fixed = run_cuda_benchmark("SM2 Fixed PMul", N_FAST, 0, [&]() {
         run_fixed_v7(N_FAST);
     }, 5, runs);
-    print_sm2_row(res_fixed, (size_t)N_FAST, 16);
     reset_l2_persisting_window(0);
-    // Stash first 16 Fixed PMul outputs ([k_i]G) for post-bench Unknown PMul cross-check!
-    std::vector<Affine> h_fix_chk(16);
-    GUOMI_CUDA_CHECK(cudaMemcpy(h_fix_chk.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
+    // Direct post-timing verification of timed SM2 Fixed PMul outputs (16 head + 16 tail) BEFORE buffer reuse!
+    size_t match_fix = 0;
+    {
+        bool ok_fix = verify_sm2_pmul_direct(d_out, nullptr, d_k, N_FAST, match_fix);
+        print_sm2_row(res_fixed, (size_t)N_FAST, match_fix);
+        log_sm2_row(res_fixed, "w=24", (size_t)N_FAST, match_fix, 32, tbl_mb, tbl_build_ms, "gpu_ref_sampled", false, ok_fix);
+        if (!ok_fix) {
+            fprintf(stderr, "FATAL: SM2 Fixed PMul post-bench direct verification FAILED (%zu / 32)!\n", match_fix);
+            exit(1);
+        }
+    }
 
     pin_l2_normal_miss(d_t16, (size_t)16 * TILE_U * sizeof(Affine));
     auto res_verify = run_cuda_benchmark("SM2 Verify", N_VER, 0, [&]() {
@@ -2558,6 +2622,7 @@ void run_sm2_benchmark(int runs) {
     print_sm2_row(res_verify, (size_t)N_VER, (size_t)N_VER);
 
     // STRICT post-benchmark check BEFORE logging JSONL: ALL N_VER distinct multi-key signatures verified VALID on GPU!
+    // Note: SM2 Sign produces N_FAST signatures and Verify checks the first N_VER (subset) -> labeled gpu_verify_subset+tamper!
     {
         std::vector<uint8_t> h_ok(N_VER);
         GUOMI_CUDA_CHECK(cudaMemcpy(h_ok.data(), d_ok, N_VER, cudaMemcpyDeviceToHost));
@@ -2572,8 +2637,8 @@ void run_sm2_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(&bad_ok, d_ok, 1, cudaMemcpyDeviceToHost));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_r, &r0_orig, sizeof(U256), cudaMemcpyHostToDevice));
         bool sv_ok = (valid_cnt == N_VER && bad_ok == 0u);
-        log_sm2_row(res_sign,   "w=24+precomp-inv1d", (size_t)N_UNK, (size_t)valid_cnt, tbl_mb, tbl_build_ms, "gpu_verify_full+tamper", true, sv_ok);
-        log_sm2_row(res_verify, "w=24+w5-0inv",       (size_t)N_VER, (size_t)valid_cnt, tbl_mb, tbl_build_ms, "gpu_verify_full+tamper", true, sv_ok);
+        log_sm2_row(res_sign,   "w=24+precomp-inv1d", (size_t)N_UNK, (size_t)valid_cnt, (size_t)N_VER, tbl_mb, tbl_build_ms, "gpu_verify_subset+tamper", true, sv_ok);
+        log_sm2_row(res_verify, "w=24+w5-0inv",       (size_t)N_VER, (size_t)valid_cnt, (size_t)N_VER, tbl_mb, tbl_build_ms, "gpu_verify_full+tamper",   true, sv_ok);
         printf("[SM2 Batch Check] %d / %d distinct multi-key signatures verified VALID + tamper rejected=%d on GPU!\n",
                valid_cnt, N_VER, (bad_ok == 0u) ? 1 : 0);
         if (!sv_ok) {
@@ -2586,34 +2651,20 @@ void run_sm2_benchmark(int runs) {
     auto res_unk = run_cuda_benchmark("SM2 Unknown PMul", N_UNK, 0, [&]() {
         run_unk_v7(N_UNK);
     }, 5, runs);
-    print_sm2_row(res_unk, (size_t)N_UNK, 16);
+    reset_l2_persisting_window(0);
 
-    // Post-bench Unknown PMul check BEFORE logging JSONL: verify Fixed PMul == Unknown PMul on base point G for 16 scalars!
+    // Direct post-timing verification of ACTUAL timed SM2 Unknown PMul outputs d_out[i] == [d_k[i]]d_PA[i] (16 head + 16 tail)!
     {
-        std::vector<Affine> h_unk_chk(16);
-        GUOMI_CUDA_CHECK(cudaMemcpy(h_unk_chk.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
-        bool ok_pm = (memcmp(&h_fix_chk[0], &h_fix_chk[1], sizeof(Affine)) != 0)
-                  && (memcmp(&h_unk_chk[0], &h_unk_chk[1], sizeof(Affine)) != 0);
-        Affine h_G;
-        const uint32_t gx[8] = {0x334C74C7u,0x715A4589u,0xF2660BE1u,0x8FE30BBFu,0x6A39C994u,0x5F990446u,0x1F198119u,0x32C4AE2Cu};
-        const uint32_t gy[8] = {0x2139F0A0u,0x02DF32E5u,0xC62A4740u,0xD0A9877Cu,0x6B692153u,0x59BDCEE3u,0xF4F6779Cu,0xBC3736A2u};
-        memcpy(h_G.x.v, gx, 32); memcpy(h_G.y.v, gy, 32);
-        std::vector<Affine> h_Gs(TILE_U, h_G);
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_PA, h_Gs.data(), (size_t)TILE_U * sizeof(Affine), cudaMemcpyHostToDevice));
-        k_sm2_precomp_w5_v8<1, 64, 8><<<(TILE_U + 63) / 64, 64>>>(d_t16, d_PA, TILE_U);
-        k_sm2_unk_loop_w5_jac<<<TILE_U / 32, 32>>>(d_X, d_Y, d_ZZ, d_t16, d_k, TILE_U);
-        k_sm2_unk_to_aff_v5<32><<<((TILE_U / 32) + 63) / 64, 64>>>(d_out, d_X, d_Y, d_ZZ, TILE_U / 32);
-        std::vector<Affine> h_unk_g(16);
-        GUOMI_CUDA_CHECK(cudaMemcpy(h_unk_g.data(), d_out, 16 * sizeof(Affine), cudaMemcpyDeviceToHost));
-        size_t match_pm = 0;
-        for (int i = 0; i < 16; ++i) {
-            if (memcmp(&h_fix_chk[i], &h_unk_g[i], sizeof(Affine)) == 0) ++match_pm;
-            else ok_pm = false;
+        size_t match_unk = 0;
+        bool ok_unk = verify_sm2_pmul_direct(d_out, d_PA, d_k, N_UNK, match_unk);
+        print_sm2_row(res_unk, (size_t)N_UNK, match_unk);
+        log_sm2_row(res_unk, "L2-w5", (size_t)N_UNK, match_unk, 32, 0.0, 0.0, "gpu_ref_sampled", false, ok_unk);
+        printf("[SM2 PMul Check] Direct GPU ref match: Fixed=%zu/32, Unknown=%zu/32 (head+tail distinct): %s\n",
+               match_fix, match_unk, ok_unk ? "PASS" : "FAIL");
+        if (!ok_unk) {
+            fprintf(stderr, "FATAL: SM2 Unknown PMul post-bench direct verification FAILED (%zu / 32)!\n", match_unk);
+            exit(1);
         }
-        log_sm2_row(res_fixed, "w=24",  (size_t)N_FAST, match_pm, tbl_mb, tbl_build_ms, "pmul_crosscheck_sampled", false, ok_pm);
-        log_sm2_row(res_unk,   "L2-w5", (size_t)N_UNK,  match_pm, 0.0,    0.0,          "pmul_crosscheck_sampled", false, ok_pm);
-        printf("[SM2 PMul Check] Fixed PMul == Unknown PMul (%zu/16 distinct full-range scalars): %s\n", match_pm, ok_pm ? "PASS" : "FAIL");
-        if (!ok_pm) { fprintf(stderr, "FATAL: SM2 Fixed vs Unknown PMul mismatch!\n"); exit(1); }
     }
 
     cudaFree(d_e); cudaFree(d_k); cudaFree(d_d); cudaFree(d_inv1d_R); cudaFree(d_dA_inv1d_R);

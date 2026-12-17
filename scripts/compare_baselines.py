@@ -8,21 +8,32 @@ Guardrails enforced before computing any speedup ratio:
      identity (and consistent `cc` when present); mixed-GPU files are rejected.
   2. Device identity matching: `--gpu-short` (when provided) must match the GPU
      recorded in the JSONL file (or be auto-resolved from the JSONL `gpu` field).
-  3. Verification gating: records with `verified != true` never yield speedup
-     ratios and trigger a non-zero exit code so failed runs cannot enter pass tallies.
-  4. Tier, unit, and workload equivalence:
+  3. Two-pass verification & numeric integrity gating:
+     - Every record in the file is validated BEFORE any ratio row is emitted.
+     - `verified` must be strictly boolean `True` (strings such as `"true"` fail).
+     - `n_checked` must be a positive integer (and `>= n_attempted` when present).
+     - Throughput values must be finite positive numbers; when `raw_ms`, `mean_ms`,
+       `batch_size`, or `payload_bytes` are present, reported rates are cross-checked
+       against them to reject synthetic or altered records.
+     - If ANY record in the file fails integrity gating, ZERO ratios are printed
+       and the script exits non-zero.
+  4. Tier, unit, kernel-path, and workload equivalence:
      - Ratios are computed ONLY for Tier-1 (`T1`) device-resident primitives whose
-       unit (`Gbps` or `op/s`) and workload/mode strictly match the pinned baseline.
+       unit (`Gbps` or `op/s`), kernel path, and workload/mode strictly match the
+       pinned reference baseline.
      - Cross-scope/cross-mode operations (e.g., Tier-3 host APIs, Tier-2 SM9 schemes,
        Tier-2 padded SM3 vs raw 64B SM3, SM3 1 KiB Multi-Block vs raw 64B SM3,
        SM4-ECB vs CTR-only kernel) print absolute measured values with an explicit
        `N/A (<reason>)` scope note instead of a misleading ratio.
-     - Same-GPU measured baselines are explicitly separated from same-model
-       literature references (e.g., GAPS Table 4 on RTX 3080).
+     - Same-model matrix reference baselines (`same_model_matrix_baseline`) are
+       explicitly separated from same-model published literature references
+       (`literature_same_model`, e.g., GAPS Table 4 on RTX 3080).
 """
 import argparse
 import csv
 import json
+import math
+import statistics
 import sys
 from pathlib import Path
 
@@ -30,35 +41,90 @@ from pathlib import Path
 # Strict workload-equivalence contract for each (algorithm_family, operation).
 # Operations NOT listed here (or with eligible=False) only print absolute measured values.
 WORKLOAD_POLICY = {
-    # SM2 Tier-1 vs CGCL-codes/gECC (same-GPU measured)
-    ("SM2", "SM2 Sign"):            {"tier": "T1", "unit": "op/s", "kind": "same_gpu_measured", "eligible": True},
-    ("SM2", "SM2 Fixed PMul"):      {"tier": "T1", "unit": "op/s", "kind": "same_gpu_measured", "eligible": True},
-    ("SM2", "SM2 Verify"):          {"tier": "T1", "unit": "op/s", "kind": "same_gpu_measured", "eligible": True},
-    ("SM2", "SM2 Unknown PMul"):    {"tier": "T1", "unit": "op/s", "kind": "same_gpu_measured", "eligible": True},
+    # SM2 Tier-1 vs CGCL-codes/gECC (same-model matrix baseline)
+    ("SM2", "SM2 Sign"): {
+        "tier": "T1", "unit": "op/s", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"w=24+precomp-inv1d"},
+    },
+    ("SM2", "SM2 Fixed PMul"): {
+        "tier": "T1", "unit": "op/s", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"w=24"},
+    },
+    ("SM2", "SM2 Verify"): {
+        "tier": "T1", "unit": "op/s", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"w=24+w5-0inv"},
+    },
+    ("SM2", "SM2 Unknown PMul"): {
+        "tier": "T1", "unit": "op/s", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"L2-w5"},
+    },
     # SM3 Tier-1: ONLY 64B single-block compression matches firefrogliu/sm3_gpu_cpu raw 64B baseline.
-    ("SM3", "SM3 64B"):             {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": True},
-    ("SM3", "SM3 Multi-Block"):     {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": False,
-                                     "reason": "workload differs (1 KiB multi-block SoA vs raw 64B baseline)"},
-    ("SM3", "SM3 Full-Msg Padded (1024B)"): {"tier": "T2", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": False,
-                                     "reason": "scope differs (Tier-2 padded full-msg vs raw 64B baseline)"},
+    ("SM3", "SM3 64B"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"64B-batch"},
+    },
+    ("SM3", "SM3 Multi-Block"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "workload differs (1 KiB multi-block SoA vs raw 64B baseline)",
+    },
+    ("SM3", "SM3 Full-Msg Padded (1024B)"): {
+        "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "scope differs (Tier-2 padded full-msg vs raw 64B baseline)",
+    },
     # SM4 Tier-1: ONLY CTR kernels match caixianzhang/SM4-GCM CTR-only kernel; ECB is a different mode.
-    ("SM4", "SM4-CTR (0-BC 32KB)"):     {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": True},
-    ("SM4", "SM4-CTR (Bitsliced-32)"):  {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": True},
-    ("SM4", "SM4-CTR (T4-ILP2)"):       {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": True},
-    ("SM4", "SM4-ECB (0-BC 32KB)"):     {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": False,
-                                         "reason": "mode differs (SM4-ECB vs CTR-only baseline)"},
-    ("SM4", "SM4-ECB (Bitsliced-32)"):  {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": False,
-                                         "reason": "mode differs (SM4-ECB vs CTR-only baseline)"},
-    ("SM4", "SM4-ECB (T4-ILP2)"):       {"tier": "T1", "unit": "Gbps", "kind": "same_gpu_measured", "eligible": False,
-                                         "reason": "mode differs (SM4-ECB vs CTR-only baseline)"},
+    ("SM4", "SM4-CTR (0-BC 32KB)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"0-BC-32KB"},
+    },
+    ("SM4", "SM4-CTR (Bitsliced-32)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"BS32"},
+    },
+    ("SM4", "SM4-CTR (T4-ILP2)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": True,
+        "allowed_paths": {"T4-ILP2"},
+    },
+    ("SM4", "SM4-ECB (0-BC 32KB)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "mode differs (SM4-ECB vs CTR-only baseline)",
+    },
+    ("SM4", "SM4-ECB (Bitsliced-32)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "mode differs (SM4-ECB vs CTR-only baseline)",
+    },
+    ("SM4", "SM4-ECB (T4-ILP2)"): {
+        "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "mode differs (SM4-ECB vs CTR-only baseline)",
+    },
     # SM9 Tier-1 Core vs GAPS Table 4 (published literature on RTX 3080 ONLY!)
-    ("SM9 Core", "Pairing"):        {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "G1 PM (GLV)"):    {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "G1 fixed PM"):    {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "G2 PM (GLS)"):    {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "G2 fixed PM"):    {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "GT Exp (GLS)"):   {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
-    ("SM9 Core", "GT fixed Exp"):   {"tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True},
+    ("SM9 Core", "Pairing"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"Coop3"},
+    },
+    ("SM9 Core", "G1 PM (GLV)"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"GLV-L2w5"},
+    },
+    ("SM9 Core", "G1 fixed PM"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"G1-w26", "G1-w22"},
+    },
+    ("SM9 Core", "G2 PM (GLS)"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"GLS-G2JacW"},
+    },
+    ("SM9 Core", "G2 fixed PM"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"G2-w26+J12", "G2-w22"},
+    },
+    ("SM9 Core", "GT Exp (GLS)"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"GLS-Booth5"},
+    },
+    ("SM9 Core", "GT fixed Exp"): {
+        "tier": "T1", "unit": "op/s", "kind": "literature_same_model", "lit_gpu": "RTX 3080", "eligible": True,
+        "allowed_paths": {"GT26J", "GT25", "GT22"},
+    },
 }
 
 
@@ -68,6 +134,22 @@ def normalize_gpu_name(name: str) -> str:
         if s.startswith(prefix):
             s = s[len(prefix):]
     return s
+
+
+def is_strict_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse_finite_nonneg(rec: dict, field: str, default=0.0):
+    if field not in rec or rec[field] is None:
+        return default, True
+    v = rec[field]
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0.0, False
+    fv = float(v)
+    if not math.isfinite(fv) or fv < 0.0:
+        return 0.0, False
+    return fv, True
 
 
 def load_jsonl(path: Path):
@@ -114,7 +196,7 @@ def load_matrix_metadata(csv_path: Path):
             if not base_str or not ratio_str or ratio_str.upper().startswith("N/A"):
                 continue
             base_val = float(base_str)
-            if base_val <= 0.0:
+            if not math.isfinite(base_val) or base_val <= 0.0:
                 continue
             key = (r["algorithm_family"].strip(), r["operation"].strip())
             baselines_by_gpu[sn][key] = {
@@ -139,6 +221,103 @@ def validate_single_source_gpu(records):
         desc = ", ".join(f"{g} (cc={c or '?'})" for g, c in sorted(gpu_identities))
         raise ValueError(f"Mixed GPU sources in single JSONL input: {desc}")
     return next(iter(gpu_names))
+
+
+def validate_record_integrity(rec: dict, idx: int):
+    """Return a list of integrity error strings for a single record (empty list means valid)."""
+    errs = []
+    op = str(rec.get("operation", "?")).strip()
+    fam = str(rec.get("family", "")).strip()
+    tier = str(rec.get("tier", "?")).strip()
+    policy = WORKLOAD_POLICY.get((fam, op))
+
+    # 1. Strict boolean verified check
+    if rec.get("verified") is not True:
+        errs.append("unverified record (verified != true)")
+
+    # 2. Verification count check (n_checked must be positive int when present or on eligible T1 records)
+    if "n_checked" in rec:
+        nc = rec["n_checked"]
+        if not is_strict_int(nc) or nc <= 0:
+            errs.append(f"n_checked={nc!r} (must be positive integer)")
+    elif policy is not None and policy.get("eligible") and tier == policy.get("tier"):
+        errs.append("missing required n_checked on eligible record")
+
+    if "n_attempted" in rec:
+        na = rec["n_attempted"]
+        nc = rec.get("n_checked")
+        if not is_strict_int(na) or na <= 0:
+            errs.append(f"n_attempted={na!r} (must be positive integer)")
+        elif is_strict_int(nc) and nc < na:
+            errs.append(f"n_checked ({nc}) < n_attempted ({na})")
+
+    # 3. Finite positive rate check
+    gbps, ok_gbps = parse_finite_nonneg(rec, "throughput_gbps", 0.0)
+    ops, ok_ops = parse_finite_nonneg(rec, "throughput_ops", 0.0)
+    if not ok_gbps or not ok_ops:
+        errs.append("non-finite or negative throughput field")
+        return errs
+    if gbps <= 0.0 and ops <= 0.0:
+        errs.append("missing or non-positive throughput rate")
+        return errs
+
+    # Determine effective unit for rate consistency checks.
+    # If an eligible record explicitly swaps unit (e.g., Gbps on an op/s policy), let Pass 2
+    # report the scope-level unit mismatch unless the record itself is missing rates.
+    unit = "Gbps" if gbps > 0.0 else "op/s"
+    is_unit_mismatch = (policy is not None and unit != policy["unit"])
+
+    # 4. Cross-check raw_ms vs mean_ms when both are present
+    mean_ms = None
+    if "mean_ms" in rec and rec["mean_ms"] is not None:
+        mv, ok_m = parse_finite_nonneg(rec, "mean_ms", 0.0)
+        if not ok_m or mv <= 0.0:
+            errs.append(f"invalid mean_ms={rec['mean_ms']!r}")
+        else:
+            mean_ms = mv
+
+    if "raw_ms" in rec and rec["raw_ms"] is not None:
+        raw = rec["raw_ms"]
+        if not isinstance(raw, list) or len(raw) == 0:
+            errs.append("raw_ms must be a non-empty list")
+        else:
+            parsed_raw = []
+            for v in raw:
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) <= 0.0:
+                    errs.append("raw_ms contains non-finite or non-positive entry")
+                    parsed_raw = None
+                    break
+                parsed_raw.append(float(v))
+            if parsed_raw is not None:
+                raw_mean = statistics.fmean(parsed_raw)
+                if mean_ms is not None and abs(mean_ms - raw_mean) / max(raw_mean, 1e-12) > 0.01:
+                    errs.append(f"mean_ms ({mean_ms:.6f}) disagrees with raw_ms mean ({raw_mean:.6f})")
+                elif mean_ms is None:
+                    mean_ms = raw_mean
+
+    # 5. Cross-check throughput against batch_size / payload_bytes and mean_ms (rejects altered batch or forged rate)
+    if mean_ms is not None and not is_unit_mismatch:
+        if "batch_size" in rec and rec["batch_size"] is not None:
+            bs = rec["batch_size"]
+            if not is_strict_int(bs) or bs <= 0:
+                errs.append(f"invalid batch_size={bs!r}")
+            elif ops > 0.0:
+                exp_ops = float(bs) / (mean_ms * 1e-3)
+                if abs(ops - exp_ops) / max(exp_ops, 1e-12) > 0.02:
+                    errs.append(f"throughput_ops ({ops:.2f}) inconsistent with batch_size/mean_ms ({exp_ops:.2f})")
+        if "payload_bytes" in rec and rec["payload_bytes"] is not None:
+            pb = rec["payload_bytes"]
+            if not is_strict_int(pb) or pb < 0:
+                errs.append(f"invalid payload_bytes={pb!r}")
+            elif gbps > 0.0:
+                if pb == 0:
+                    errs.append("throughput_gbps > 0 with payload_bytes == 0")
+                else:
+                    exp_gbps = (float(pb) * 8.0) / (mean_ms * 1e6)
+                    if abs(gbps - exp_gbps) / max(exp_gbps, 1e-12) > 0.02:
+                        errs.append(f"throughput_gbps ({gbps:.4f}) inconsistent with payload_bytes/mean_ms ({exp_gbps:.4f})")
+
+    return errs
 
 
 def main():
@@ -193,28 +372,49 @@ def main():
             print(f"WARNING: {msg}", file=sys.stderr)
         active_short = resolved_short
 
-    baselines = baselines_by_gpu.get(active_short, {}) if active_short else {}
-    has_unverified = False
+    # Pass 1: Validate ALL records before printing ANY ratio rows (all-or-nothing integrity gate).
+    record_errors = {}
+    for idx, rec in enumerate(records, 1):
+        errs = validate_record_integrity(rec, idx)
+        if errs:
+            record_errors[idx] = errs
 
+    baselines = baselines_by_gpu.get(active_short, {}) if active_short else {}
     print(f"Device: {jsonl_gpu_raw} (matched matrix entry: {active_short or 'NONE'})")
     print(f"{'Tier':<5} {'Operation':<36} {'Path':<18} {'Measured':>14} {'Unit':<5} {'Baseline':>14} {'Ratio':>8}  Scope / Notes")
-    print("-" * 144)
+    print("-" * 148)
 
+    if record_errors:
+        for idx, rec in enumerate(records, 1):
+            tier = str(rec.get("tier", "?")).strip()
+            op = str(rec.get("operation", "")).strip()
+            kpath = str(rec.get("kernel_path", "")).strip()
+            gbps, _ = parse_finite_nonneg(rec, "throughput_gbps", 0.0)
+            ops, _ = parse_finite_nonneg(rec, "throughput_ops", 0.0)
+            unit = "Gbps" if gbps > 0.0 else "op/s"
+            val = gbps if unit == "Gbps" else ops
+            if idx in record_errors:
+                reason = "; ".join(record_errors[idx])
+                print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  REJECTED [{reason}]")
+            else:
+                print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  Withheld [file failed integrity gate]")
+        print(
+            f"ERROR: {len(record_errors)} of {len(records)} JSONL records failed verification/integrity checks; "
+            f"all ratio comparisons withheld.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    # Pass 2: All records passed integrity checks; apply strict scope, tier, unit, and kernel-path matching.
     for rec in records:
         tier = str(rec.get("tier", "?")).strip()
         fam = str(rec.get("family", "")).strip()
         op = str(rec.get("operation", "")).strip()
         kpath = str(rec.get("kernel_path", "")).strip()
-        gbps = float(rec.get("throughput_gbps", 0.0) or 0.0)
-        ops = float(rec.get("throughput_ops", 0.0) or 0.0)
+        gbps, _ = parse_finite_nonneg(rec, "throughput_gbps", 0.0)
+        ops, _ = parse_finite_nonneg(rec, "throughput_ops", 0.0)
         unit = "Gbps" if gbps > 0.0 else "op/s"
         val = gbps if unit == "Gbps" else ops
-        verified = rec.get("verified") is True
-
-        if not verified:
-            has_unverified = True
-            print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  REJECTED [unverified record]")
-            continue
 
         if tier in ("T3", "T3_N1", "cold"):
             print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  Host-to-host {tier} (no Tier-1 baseline)")
@@ -233,6 +433,20 @@ def main():
             print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  Omitted [tier mismatch: got {tier}, expected {policy['tier']}]")
             continue
 
+        allowed_paths = policy.get("allowed_paths")
+        if allowed_paths is not None and kpath not in allowed_paths:
+            print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  Omitted [kernel_path mismatch: got '{kpath}']")
+            continue
+
+        kind = policy["kind"]
+        if kind == "literature_same_model" and active_short != policy.get("lit_gpu"):
+            lit_b = baselines_by_gpu.get(policy.get("lit_gpu"), {}).get((fam, op))
+            if lit_b is not None:
+                print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {lit_b['baseline']:>14.2f} {'N/A':>8}  {lit_b['source']} [cross-GPU literature: ratio omitted]")
+            else:
+                print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  [cross-GPU literature: ratio omitted]")
+            continue
+
         b = baselines.get((fam, op))
         if b is None:
             print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  No matched-scope baseline")
@@ -242,17 +456,8 @@ def main():
             print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {'—':>14} {'N/A':>8}  Omitted [unit mismatch: measured {unit}, baseline {b['unit']}]")
             continue
 
-        kind = policy["kind"]
-        if kind == "literature_same_model" and active_short != policy.get("lit_gpu"):
-            print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {b['baseline']:>14.2f} {'N/A':>8}  {b['source']} [cross-GPU literature: ratio omitted]")
-            continue
-
         ratio = val / b["baseline"]
         print(f"{tier:<5} {op:<36} {kpath:<18} {val:>14.2f} {unit:<5} {b['baseline']:>14.2f} {ratio:>7.2f}x  {b['source']} [{kind}]")
-
-    if has_unverified:
-        print("ERROR: One or more JSONL records had verified != true; ratio comparisons withheld.", file=sys.stderr)
-        sys.exit(1)
 
 
 if __name__ == "__main__":

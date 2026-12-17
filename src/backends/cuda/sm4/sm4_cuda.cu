@@ -1193,7 +1193,7 @@ void run_sm4_benchmark(int runs) {
         BenchLogRecord rec{};
         rec.tier = "T1"; rec.family = "SM4"; rec.operation = op_name; rec.kernel_path = kpath;
         rec.verify_method = "cpu_ref_sampled";
-        rec.batch_size = (size_t)n_blk; rec.n_unique = (size_t)n_blk; rec.n_checked = ok_cnt;
+        rec.batch_size = (size_t)n_blk; rec.n_unique = (size_t)n_blk; rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.checked_runs = 1;
         rec.payload_bytes = bytes; rec.verified = ok; rec.res = r;
         (void)append_bench_jsonl(rec);
         if (!ok) exit(1);

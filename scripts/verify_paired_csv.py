@@ -45,16 +45,23 @@ def main():
             sys.exit(1)
         for row in r:
             total_rows += 1
-            gpu = row["gpu"].strip()
-            t = int(row["threads"])
-            p = int(row["process"])
-            b = int(row["batch"])
-            rep = int(row["rep"])
-            pos = int(row["position"])
-            m = row["method"].strip()
-            us = float(row["us"])
-            if not gpu or us <= 0.0:
-                print(f"ERROR: Invalid row #{total_rows}: {row}", file=sys.stderr)
+            if None in row or any(row[k] is None for k in EXPECTED_FIELDS):
+                print(f"ERROR: Malformed row #{total_rows}: {row}", file=sys.stderr)
+                sys.exit(1)
+            try:
+                gpu = row["gpu"].strip()
+                t = int(row["threads"])
+                p = int(row["process"])
+                b = int(row["batch"])
+                rep = int(row["rep"])
+                pos = int(row["position"])
+                m = row["method"].strip()
+                us = float(row["us"])
+            except ValueError as exc:
+                print(f"ERROR: Non-numeric field at row #{total_rows}: {exc} ({row})", file=sys.stderr)
+                sys.exit(1)
+            if not gpu or t < 2 or not math.isfinite(us) or us <= 0.0:
+                print(f"ERROR: Invalid row #{total_rows} (requires non-empty gpu, threads>=2, finite us>0): {row}", file=sys.stderr)
                 sys.exit(1)
             gpus.add(gpu)
             threads_set.add(t)
@@ -66,6 +73,10 @@ def main():
         sys.exit(1)
 
     t_val = next(iter(threads_set))
+    if t_val < 2:
+        print(f"ERROR: threads must be >= 2 (got {t_val}) to distinguish multi-threaded EVP from EVP1", file=sys.stderr)
+        sys.exit(1)
+
     mt_label = f"EVP{t_val}"
     expected_methods = sorted(["EVP1", mt_label, "GPU"])
     expected_rows = args.expected_procs * len(EXPECTED_SIZES) * args.expected_reps * 3

@@ -20,7 +20,7 @@
 
 namespace guomi {
 
-static constexpr const char* GUOMI_VERSION_STR = "v12.3";
+static constexpr const char* GUOMI_VERSION_STR = "v12.4";
 
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \
@@ -335,8 +335,10 @@ struct BenchLogRecord {
     std::string verify_method = "none"; // exact check method: e.g. "cpu_ref_full", "cpu_ref_sampled", "cpu_ref_sampled+gpu_roundtrip", "gpu_verify_full+tamper"
     size_t batch_size = 0;
     size_t n_unique = 0;
-    size_t n_checked = 0;            // items checked by primary verify_method (never inflated above actual checked count)
+    size_t n_checked = 0;            // items matched by primary verify_method (never inflated above actual checked count)
+    size_t n_attempted = 0;          // items attempted by primary verify_method (explicit denominator for n_checked)
     size_t n_roundtrip_checked = 0;  // items checked by same-library roundtrip (distinct from independent CPU reference)
+    size_t checked_runs = 1;         // number of timed runs whose outputs were checked (1 = final retained batch)
     size_t payload_bytes = 0;
     double table_mb = 0.0;
     double precomp_ms = 0.0;
@@ -368,10 +370,10 @@ inline bool append_bench_jsonl(const BenchLogRecord& rec) {
     if (std::fprintf(fp,
             "{\"version\":\"%s\",\"pid\":%d,\"gpu\":\"%s\",\"cc\":\"%d.%d\",\"sm_count\":%d,\"vram_mib\":%.1f,"
             "\"tier\":\"%s\",\"family\":\"%s\",\"operation\":\"%s\",\"kernel_path\":\"%s\","
-            "\"batch_size\":%zu,\"n_unique\":%zu,\"n_checked\":%zu,\"n_roundtrip_checked\":%zu,\"payload_bytes\":%zu,"
+            "\"batch_size\":%zu,\"n_unique\":%zu,\"n_checked\":%zu,\"n_attempted\":%zu,\"n_roundtrip_checked\":%zu,\"payload_bytes\":%zu,"
             "\"table_mb\":%.2f,\"precomp_ms\":%.3f,\"includes_h2d_d2h\":%s,\"includes_csprng\":%s,"
             "\"verify_method\":\"%s\",\"tamper_checked\":%s,\"verified\":%s,"
-            "\"runs\":%zu,\"mean_ms\":%.6f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
+            "\"runs\":%zu,\"checked_runs\":%zu,\"mean_ms\":%.6f,\"median_ms\":%.6f,\"p95_ms\":%.6f,"
             "\"min_ms\":%.6f,\"max_ms\":%.6f,\"cv_pct\":%.4f,\"throughput_ops\":%.3f,\"throughput_gbps\":%.4f",
             GUOMI_VERSION_STR, proc_pid,
             json_escape_str(hw.name).c_str(), hw.cc_major, hw.cc_minor, hw.num_sms,
@@ -380,14 +382,16 @@ inline bool append_bench_jsonl(const BenchLogRecord& rec) {
             json_escape_str(rec.family).c_str(),
             json_escape_str(rec.operation).c_str(),
             json_escape_str(rec.kernel_path).c_str(),
-            rec.batch_size, rec.n_unique, rec.n_checked, rec.n_roundtrip_checked, rec.payload_bytes,
+            rec.batch_size, rec.n_unique, rec.n_checked,
+            (rec.n_attempted > 0 ? rec.n_attempted : rec.n_checked),
+            rec.n_roundtrip_checked, rec.payload_bytes,
             rec.table_mb, rec.precomp_ms,
             rec.includes_h2d_d2h ? "true" : "false",
             rec.includes_csprng ? "true" : "false",
             json_escape_str(rec.verify_method).c_str(),
             rec.tamper_checked ? "true" : "false",
             rec.verified ? "true" : "false",
-            rec.res.raw_ms.size(),
+            rec.res.raw_ms.size(), rec.checked_runs,
             rec.res.mean_ms, rec.res.median_ms, rec.res.p95_ms,
             rec.res.min_ms, rec.res.max_ms, rec.res.cv_pct,
             rec.res.throughput_ops, rec.res.throughput_gbps) < 0) {

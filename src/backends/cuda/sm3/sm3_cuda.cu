@@ -642,7 +642,7 @@ void run_sm3_benchmark(int runs) {
         BenchLogRecord rec{};
         rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "64B-batch";
         rec.verify_method = "cpu_ref_sampled";
-        rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs; rec.n_checked = ok_cnt;
+        rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs; rec.n_checked = ok_cnt; rec.n_attempted = 7; rec.checked_runs = 1;
         rec.payload_bytes = bytes64; rec.verified = ok_64; rec.res = r1;
         (void)append_bench_jsonl(rec);
         if (!ok_64) exit(1);
@@ -706,7 +706,7 @@ void run_sm3_benchmark(int runs) {
         BenchLogRecord rec{};
         rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = kpath;
         rec.verify_method = "cpu_ref_sampled";
-        rec.batch_size = (size_t)n_streams * b_per_msg; rec.n_unique = (size_t)n_streams; rec.n_checked = ok_cnt;
+        rec.batch_size = (size_t)n_streams * b_per_msg; rec.n_unique = (size_t)n_streams; rec.n_checked = ok_cnt; rec.n_attempted = 5; rec.checked_runs = 1;
         rec.payload_bytes = bytes_mb; rec.verified = ok_mb; rec.res = r2;
         (void)append_bench_jsonl(rec);
         if (!ok_mb) exit(1);
@@ -759,7 +759,7 @@ void run_sm3_benchmark(int runs) {
             BenchLogRecord rec{};
             rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "padded-1024B-256K";
             rec.verify_method = "cpu_ref_sampled";
-            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt;
+            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt; rec.n_attempted = 5; rec.checked_runs = 1;
             rec.payload_bytes = n_fm * len_fm; rec.verified = ok_fm; rec.res = r3;
             (void)append_bench_jsonl(rec);
         }

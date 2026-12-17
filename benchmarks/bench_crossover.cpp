@@ -1,4 +1,4 @@
-// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.3)
+// Reproducible Host-vs-GPU Crossover & Batch-Latency Sweep Benchmark (OpenSMX v12.4)
 // Build with: cmake -B build -DGUOMI_BUILD_CROSSOVER_BENCH=ON && cmake --build build --target bench_crossover
 //
 // Modes:
@@ -25,9 +25,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+#include <sys/stat.h>
+#endif
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FATAL: %s failed at line %d\n", #x, __LINE__); std::exit(1); } } while (0)
 #define CHECK_IO(expr, label) do { \
@@ -300,6 +304,22 @@ static bool parse_pos_int(const std::string& s, int& out) {
     return true;
 }
 
+static bool same_output_path(const std::string& p1, const std::string& p2) {
+    if (p1.empty() || p2.empty()) return false;
+    if (p1 == p2) return true;
+    std::error_code ec1, ec2;
+    auto c1 = std::filesystem::weakly_canonical(std::filesystem::path(p1), ec1);
+    auto c2 = std::filesystem::weakly_canonical(std::filesystem::path(p2), ec2);
+    if (!ec1 && !ec2 && c1 == c2) return true;
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+    struct stat st1 {}, st2 {};
+    if (::stat(p1.c_str(), &st1) == 0 && ::stat(p2.c_str(), &st2) == 0) {
+        if (st1.st_dev == st2.st_dev && st1.st_ino == st2.st_ino) return true;
+    }
+#endif
+    return false;
+}
+
 static void print_usage(const char* prog) {
     std::printf("Usage: %s --mode paired_sm3|batch_sweep [--threads 8] [--reps 11] [--proc 1] [--csv out.csv] [--raw-csv raw.csv] [--append] [--no-header]\n", prog);
 }
@@ -347,6 +367,15 @@ int main(int argc, char** argv) {
     }
     if (mode != "paired_sm3" && mode != "batch_sweep") {
         std::fprintf(stderr, "Invalid --mode '%s' (expected 'paired_sm3' or 'batch_sweep')\n", mode.c_str());
+        return 1;
+    }
+    if (mode == "paired_sm3" && !raw_csv_path.empty()) {
+        std::fprintf(stderr, "ERROR: --raw-csv is only supported with --mode batch_sweep (paired_sm3 already writes raw per-trial rows to --csv).\n");
+        return 1;
+    }
+    if (!csv_path.empty() && !raw_csv_path.empty() && same_output_path(csv_path, raw_csv_path)) {
+        std::fprintf(stderr, "ERROR: --csv and --raw-csv must not resolve to the same output file ('%s' vs '%s').\n",
+                     csv_path.c_str(), raw_csv_path.c_str());
         return 1;
     }
 

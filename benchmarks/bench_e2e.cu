@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v12.3):
+// 3-Tier End-to-End Benchmark (v12.4):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):
@@ -130,6 +130,7 @@ static int run_true_cold_single(const std::string& op) {
     size_t N = 0;
     size_t payload_bytes = 0;
     size_t n_checked = 0;
+    size_t n_attempted = 0;
     size_t n_rt_checked = 0;
     const char* verify_method = "none";
     bool ok = false;
@@ -157,6 +158,7 @@ static int run_true_cold_single(const std::string& op) {
             }
             bool distinct = (std::memcmp(dig.data(), dig.data() + 32, 32) != 0);
             n_checked = ok_cnt;
+            n_attempted = N;
             verified = (ok_cnt == N) && distinct;
         }
     } else if (op == "sm4_ctr" || op == "sm4_ecb") {
@@ -188,6 +190,7 @@ static int run_true_cold_single(const std::string& op) {
                 bool ok_dec = guomi::sm4::sm4_ctr_crypt_cuda(st_dec, out.data(), dec.data(), bytes);
                 bool eq_pt = ok_dec && (std::memcmp(in.data(), dec.data(), bytes) == 0);
                 n_checked = cpu_ok_blks;
+                n_attempted = ref_blocks;
                 n_rt_checked = eq_pt ? N : 0;
                 verified = (cpu_ok_blks == ref_blocks) && eq_pt;
             }
@@ -210,6 +213,7 @@ static int run_true_cold_single(const std::string& op) {
                 bool ok_dec = guomi::sm4::sm4_ecb_crypt_cuda(key, out.data(), dec.data(), bytes, true);
                 bool eq_pt = ok_dec && (std::memcmp(in.data(), dec.data(), bytes) == 0);
                 n_checked = cpu_ok_blks;
+                n_attempted = ref_blocks;
                 n_rt_checked = eq_pt ? N : 0;
                 verified = (cpu_ok_blks == ref_blocks) && eq_pt;
             }
@@ -240,6 +244,7 @@ static int run_true_cold_single(const std::string& op) {
                 }
             }
             n_checked = ok_cnt;
+            n_attempted = 3;
             verified = (ok_cnt == 3) && (count_unique_fixed(pub.data(), N, 64) == N);
         }
     } else if (op == "sm9_ibs_keygen" || op == "sm9_ibe_keygen" || op == "sm9_ka_keygen") {
@@ -274,6 +279,7 @@ static int run_true_cold_single(const std::string& op) {
                     }
                 }
                 n_checked = ok_cnt;
+                n_attempted = 3;
                 verified = (ok_cnt == 3) && (count_unique_fixed(out.data(), N, 65) == N);
             }
         } else if (op == "sm9_ibe_keygen") {
@@ -295,6 +301,7 @@ static int run_true_cold_single(const std::string& op) {
                     }
                 }
                 n_checked = ok_cnt;
+                n_attempted = 3;
                 verified = (ok_cnt == 3) && (count_unique_fixed(out.data(), N, 129) == N);
             }
         } else {
@@ -315,6 +322,7 @@ static int run_true_cold_single(const std::string& op) {
                            ids.data(), &ioff[1], &ilen[1], ids.data(), &ioff[0], &ilen[0], 32, skB, 1)
                     && (std::memcmp(skA, skB, 32) == 0);
                 n_checked = ok_c ? 2 : 0;
+                n_attempted = 2;
                 verified = ok_c && (count_unique_fixed(out.data(), N, 129) == N);
             }
         }
@@ -342,7 +350,9 @@ static int run_true_cold_single(const std::string& op) {
         rec.batch_size = N;
         rec.n_unique = N;
         rec.n_checked = n_checked;
+        rec.n_attempted = n_attempted;
         rec.n_roundtrip_checked = n_rt_checked;
+        rec.checked_runs = 1;
         rec.payload_bytes = payload_bytes;
         rec.includes_h2d_d2h = true;
         rec.includes_csprng = false;
@@ -531,11 +541,13 @@ int main(int argc, char** argv) {
     };
 
     auto commit_record = [&](guomi::BenchLogRecord& rec, bool verified, const char* vmethod,
-                             size_t n_checked, size_t n_rt_checked = 0, bool tamper_chk = false) {
+                             size_t n_checked, size_t n_attempted = 0, size_t n_rt_checked = 0, bool tamper_chk = false) {
         rec.verified = verified;
         rec.verify_method = vmethod;
         rec.n_checked = n_checked;
+        rec.n_attempted = (n_attempted > 0) ? n_attempted : rec.batch_size;
         rec.n_roundtrip_checked = n_rt_checked;
+        rec.checked_runs = 1;
         rec.tamper_checked = tamper_chk;
         if (!guomi::append_bench_jsonl(rec)) {
             all_ok = false;
@@ -561,7 +573,7 @@ int main(int argc, char** argv) {
             }
             bool distinct = (std::memcmp(dig.data(), dig.data() + 32, 32) != 0);
             bool sm3_ok = (ok_cnt == N) && distinct;
-            commit_record(rec_sm3, sm3_ok, "cpu_ref_full", ok_cnt, 0, false);
+            commit_record(rec_sm3, sm3_ok, "cpu_ref_full", ok_cnt, N, 0, false);
             printf("  [E2E Check] SM3 CPU ref match: %zu/%zu full + distinct=%d : %s\n",
                    ok_cnt, N, distinct ? 1 : 0, sm3_ok ? "PASS" : "FAIL");
             require_true(sm3_ok, "SM3 Full-Msg E2E output verification");
@@ -595,7 +607,7 @@ int main(int argc, char** argv) {
             bool ok_dec = guomi::sm4::sm4_ctr_crypt_cuda(st_dec, out.data(), dec.data(), bytes);
             bool eq_pt  = ok_dec && (std::memcmp(in.data(), dec.data(), bytes) == 0);
             bool ctr_ok = (cpu_ok_blks == ref_blocks) && eq_pt;
-            commit_record(rec_ctr, ctr_ok, "cpu_ref_sampled+gpu_roundtrip", cpu_ok_blks, eq_pt ? total_blocks : 0, false);
+            commit_record(rec_ctr, ctr_ok, "cpu_ref_sampled+gpu_roundtrip", cpu_ok_blks, ref_blocks, eq_pt ? total_blocks : 0, false);
             printf("  [E2E Check] SM4-CTR128 CPU ref=%zu/%zu blks + 64 MiB roundtrip=%d : %s\n",
                    cpu_ok_blks, ref_blocks, eq_pt ? 1 : 0, ctr_ok ? "PASS" : "FAIL");
             require_true(ctr_ok, "SM4-CTR128 E2E CPU & roundtrip verification");
@@ -618,7 +630,7 @@ int main(int argc, char** argv) {
             bool ok_dec = guomi::sm4::sm4_ecb_crypt_cuda(key, out.data(), dec.data(), bytes, true);
             bool eq_pt  = ok_dec && (std::memcmp(in.data(), dec.data(), bytes) == 0);
             bool ecb_ok = (cpu_ok_blks == ref_blocks) && eq_pt;
-            commit_record(rec_ecb, ecb_ok, "cpu_ref_sampled+gpu_roundtrip", cpu_ok_blks, eq_pt ? total_blocks : 0, false);
+            commit_record(rec_ecb, ecb_ok, "cpu_ref_sampled+gpu_roundtrip", cpu_ok_blks, ref_blocks, eq_pt ? total_blocks : 0, false);
             printf("  [E2E Check] SM4-ECB CPU ref=%zu/%zu blks + 64 MiB roundtrip=%d    : %s\n",
                    cpu_ok_blks, ref_blocks, eq_pt ? 1 : 0, ecb_ok ? "PASS" : "FAIL");
             require_true(ecb_ok, "SM4-ECB E2E CPU & roundtrip verification");
@@ -673,13 +685,13 @@ int main(int argc, char** argv) {
                 bool ok_tamper_call = guomi::sm2::verify_messages_batch_cuda(
                     pub.data(), ids.data(), &ioff[0], &ilen[0], msgs.data(), &moff[0], &mlen[0], bad_sig, &bad_ok, 1);
                 bool sm2_ok = (pass_cnt == N) && ok_tamper_call && (bad_ok == 0);
-                commit_record(rec_sign, sm2_ok, "gpu_verify_full+tamper", pass_cnt, 0, ok_tamper_call && (bad_ok == 0));
-                commit_record(rec_ver,  sm2_ok, "gpu_verify_full+tamper", pass_cnt, 0, ok_tamper_call && (bad_ok == 0));
+                commit_record(rec_sign, sm2_ok, "gpu_verify_full+tamper", pass_cnt, N, 0, ok_tamper_call && (bad_ok == 0));
+                commit_record(rec_ver,  sm2_ok, "gpu_verify_full+tamper", pass_cnt, N, 0, ok_tamper_call && (bad_ok == 0));
                 printf("  [E2E Check] SM2 Raw Verify (multi-ID): %zu / %zu valid + tamper rejected=%d : %s\n",
                        pass_cnt, N, (bad_ok == 0) ? 1 : 0, sm2_ok ? "PASS" : "FAIL");
                 require_true(sm2_ok, "SM2 Msg-Level Raw E2E verify count & tamper check");
             } else if (ok_s) {
-                commit_record(rec_sign, false, "gpu_verify_full+tamper", 0, 0, false);
+                commit_record(rec_sign, false, "gpu_verify_full+tamper", 0, N, 0, false);
             }
 
             // 3b. Full ASN.1 DER Sign+Encode (includes CSPRNG!) & DER-Decode+Verify E2E
@@ -727,13 +739,13 @@ int main(int argc, char** argv) {
                     tampered_rejected = ok_c && (bad_ok == 0);
                 }
                 bool der_ok = (pass_cnt == N) && der_ok_all && tampered_rejected;
-                commit_record(rec_sder, der_ok, "gpu_verify_full+der_rt+tamper", pass_cnt, der_ok_all ? N : 0, tampered_rejected);
-                commit_record(rec_vder, der_ok, "gpu_verify_full+der_rt+tamper", pass_cnt, der_ok_all ? N : 0, tampered_rejected);
+                commit_record(rec_sder, der_ok, "gpu_verify_full+der_rt+tamper", pass_cnt, N, der_ok_all ? N : 0, tampered_rejected);
+                commit_record(rec_vder, der_ok, "gpu_verify_full+der_rt+tamper", pass_cnt, N, der_ok_all ? N : 0, tampered_rejected);
                 printf("  [E2E Check] SM2 DER Verify (multi-ID): %zu / %zu valid + DER rt=%d + tamper=%d : %s\n",
                        pass_cnt, N, der_ok_all ? 1 : 0, tampered_rejected ? 1 : 0, der_ok ? "PASS" : "FAIL");
                 require_true(der_ok, "SM2 Msg-Level DER E2E verify count & tamper check");
             } else if (ok_sd) {
-                commit_record(rec_sder, false, "gpu_verify_full+der_rt+tamper", 0, 0, false);
+                commit_record(rec_sder, false, "gpu_verify_full+der_rt+tamper", 0, N, 0, false);
             }
         }
     }
@@ -795,15 +807,15 @@ int main(int argc, char** argv) {
             bool ok_t = guomi::sm9::sm9_ibs_verify_batch_cuda(
                 ppubs, idsA.data(), &z0, &l12, msgs.data(), &z0, &l64, bad_h, s65.data(), &bad_ok, 1);
             bool ibs_ok = (pass_cnt == N) && ok_t && (bad_ok == 0);
-            commit_record(rec_ibs_kg, ibs_ok, "gpu_verify_full+tamper", pass_cnt, 0, ok_t && (bad_ok == 0));
-            commit_record(rec_ibs_s,  ibs_ok, "gpu_verify_full+tamper", pass_cnt, 0, ok_t && (bad_ok == 0));
-            commit_record(rec_ibs_v,  ibs_ok, "gpu_verify_full+tamper", pass_cnt, 0, ok_t && (bad_ok == 0));
+            commit_record(rec_ibs_kg, ibs_ok, "gpu_verify_full+tamper", pass_cnt, N, 0, ok_t && (bad_ok == 0));
+            commit_record(rec_ibs_s,  ibs_ok, "gpu_verify_full+tamper", pass_cnt, N, 0, ok_t && (bad_ok == 0));
+            commit_record(rec_ibs_v,  ibs_ok, "gpu_verify_full+tamper", pass_cnt, N, 0, ok_t && (bad_ok == 0));
             printf("  [E2E Check] SM9-IBS Verify: %zu / %zu valid + tamper rejected=%d : %s\n",
                    pass_cnt, N, (bad_ok == 0) ? 1 : 0, ibs_ok ? "PASS" : "FAIL");
             require_true(ibs_ok, "SM9-IBS E2E verify count & tamper check");
         } else {
-            if (ok_kg) commit_record(rec_ibs_kg, false, "gpu_verify_full+tamper", 0, 0, false);
-            if (ok_is) commit_record(rec_ibs_s,  false, "gpu_verify_full+tamper", 0, 0, false);
+            if (ok_kg) commit_record(rec_ibs_kg, false, "gpu_verify_full+tamper", 0, N, 0, false);
+            if (ok_is) commit_record(rec_ibs_s,  false, "gpu_verify_full+tamper", 0, N, 0, false);
         }
 
         // 4b. SM9-IBE KEM Encap (includes CSPRNG!) + Decap + ciphertext tamper check
@@ -830,13 +842,13 @@ int main(int argc, char** argv) {
                 deB.data(), idsB.data(), &ioff[0], &ilenB[0], bad_C, 32, bad_K, 1);
             bool distinct = (std::memcmp(Kenc.data(), Kenc.data() + 32, 32) != 0);
             bool kem_ok = (match_cnt == N) && distinct && tamper_rej;
-            commit_record(rec_enc, kem_ok, "bilateral_agreement+tamper", match_cnt, match_cnt, tamper_rej);
-            commit_record(rec_dec, kem_ok, "bilateral_agreement+tamper", match_cnt, match_cnt, tamper_rej);
+            commit_record(rec_enc, kem_ok, "bilateral_agreement+tamper", match_cnt, N, match_cnt, tamper_rej);
+            commit_record(rec_dec, kem_ok, "bilateral_agreement+tamper", match_cnt, N, match_cnt, tamper_rej);
             printf("  [E2E Check] SM9-IBE KEM Encap==Decap: %zu / %zu matched (distinct=%d, tamper=%d) : %s\n",
                    match_cnt, N, distinct ? 1 : 0, tamper_rej ? 1 : 0, kem_ok ? "PASS" : "FAIL");
             require_true(kem_ok, "SM9-IBE KEM E2E key agreement & tamper check");
         } else if (ok_enc) {
-            commit_record(rec_enc, false, "bilateral_agreement+tamper", 0, 0, false);
+            commit_record(rec_enc, false, "bilateral_agreement+tamper", 0, N, 0, false);
         }
 
         // 4c. SM9-KA Bilateral Key Exchange E2E (caller-supplied distinct rA/rB -> includes_csprng=false)
@@ -879,15 +891,15 @@ int main(int argc, char** argv) {
                 idsA.data(), &ioff[0], &ilenA[0], idsB.data(), &ioff[0], &ilenB[0], 32, bad_SK, 1);
             bool distinct = (std::memcmp(SK_A.data(), SK_A.data() + 32, 32) != 0);
             bool ka_ok = (match_cnt == N) && distinct && tamper_rej;
-            commit_record(rec_ka_ex,   ka_ok, "bilateral_agreement+tamper", match_cnt, match_cnt, tamper_rej);
-            commit_record(rec_ka_init, ka_ok, "bilateral_agreement+tamper", match_cnt, match_cnt, tamper_rej);
-            commit_record(rec_ka_resp, ka_ok, "bilateral_agreement+tamper", match_cnt, match_cnt, tamper_rej);
+            commit_record(rec_ka_ex,   ka_ok, "bilateral_agreement+tamper", match_cnt, N, match_cnt, tamper_rej);
+            commit_record(rec_ka_init, ka_ok, "bilateral_agreement+tamper", match_cnt, N, match_cnt, tamper_rej);
+            commit_record(rec_ka_resp, ka_ok, "bilateral_agreement+tamper", match_cnt, N, match_cnt, tamper_rej);
             printf("  [E2E Check] SM9-KA Bilateral SK_A==SK_B: %zu / %zu matched (distinct=%d, tamper=%d) : %s\n",
                    match_cnt, N, distinct ? 1 : 0, tamper_rej ? 1 : 0, ka_ok ? "PASS" : "FAIL");
             require_true(ka_ok, "SM9-KA Bilateral E2E session key & tamper check");
         } else {
-            if (ok_ex)   commit_record(rec_ka_ex,   false, "bilateral_agreement+tamper", 0, 0, false);
-            if (ok_init) commit_record(rec_ka_init, false, "bilateral_agreement+tamper", 0, 0, false);
+            if (ok_ex)   commit_record(rec_ka_ex,   false, "bilateral_agreement+tamper", 0, N, 0, false);
+            if (ok_init) commit_record(rec_ka_init, false, "bilateral_agreement+tamper", 0, N, 0, false);
         }
     }
 
@@ -918,7 +930,7 @@ int main(int argc, char** argv) {
             std::vector<uint8_t> ref(1024);
             sm4_ctr128_cpu_ref(key, iv, m1024.data(), ref.data(), 1024);
             bool ok_n1 = (std::memcmp(ref.data(), out1024.data(), 1024) == 0);
-            commit_record(r_n1, ok_n1, "cpu_ref_full", ok_n1 ? 64 : 0);
+            commit_record(r_n1, ok_n1, "cpu_ref_full", ok_n1 ? 64 : 0, 64);
             require_true(ok_n1, "N=1 SM4-CTR128 CPU verification");
         }
 
@@ -934,7 +946,7 @@ int main(int argc, char** argv) {
                 if (std::memcmp(ref, out1024.data() + b * 16, 16) == 0) ++ok_blks;
             }
             bool ok_n1 = (ok_blks == 64);
-            commit_record(r_n1, ok_n1, "cpu_ref_full", ok_blks);
+            commit_record(r_n1, ok_n1, "cpu_ref_full", ok_blks, 64);
             require_true(ok_n1, "N=1 SM4-ECB CPU verification");
         }
 
@@ -974,11 +986,11 @@ int main(int argc, char** argv) {
         }, "T3_N1", "SM2");
         if (ok_vd1) {
             bool ok_n1 = (ok2 == 1u) && (std::memcmp(sig, sig_rt, 64) == 0);
-            commit_record(r_sm2sd, ok_n1, "gpu_verify_full+der_rt", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
-            commit_record(r_sm2vd, ok_n1, "gpu_verify_full+der_rt", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
+            commit_record(r_sm2sd, ok_n1, "gpu_verify_full+der_rt", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
+            commit_record(r_sm2vd, ok_n1, "gpu_verify_full+der_rt", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
             require_true(ok_n1, "N=1 SM2 DER verify");
         } else if (ok_sd1) {
-            commit_record(r_sm2sd, false, "gpu_verify_full+der_rt", 0);
+            commit_record(r_sm2sd, false, "gpu_verify_full+der_rt", 0, 1);
         }
 
         uint8_t ks[32] = {0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
@@ -1025,11 +1037,11 @@ int main(int argc, char** argv) {
         }, "T3_N1", "SM9");
         if (ok_9d) {
             bool ok_n1 = (std::memcmp(K1, K2, 32) == 0);
-            commit_record(r_9enc, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
-            commit_record(r_9dec, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
+            commit_record(r_9enc, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
+            commit_record(r_9dec, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
             require_true(ok_n1, "N=1 SM9-IBE KEM key agreement");
         } else if (ok_9e) {
-            commit_record(r_9enc, false, "bilateral_agreement", 0);
+            commit_record(r_9enc, false, "bilateral_agreement", 0, 1);
         }
 
         require_true(guomi::sm9::sm9_ka_keygen_batch_cuda(ke, id12,  &z0, &l12, deA_ka, 1), "N=1 SM9 KA keygen A");
@@ -1049,13 +1061,13 @@ int main(int argc, char** argv) {
         }, "T3_N1", "SM9");
         if (ok_9kr) {
             bool ok_n1 = (std::memcmp(skA, skB, 32) == 0);
-            commit_record(r_9ka_ex, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
-            commit_record(r_9ka_i,  ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
-            commit_record(r_9ka_r,  ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, ok_n1 ? 1 : 0);
+            commit_record(r_9ka_ex, ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
+            commit_record(r_9ka_i,  ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
+            commit_record(r_9ka_r,  ok_n1, "bilateral_agreement", ok_n1 ? 1 : 0, 1, ok_n1 ? 1 : 0);
             require_true(ok_n1, "N=1 SM9-KA bilateral key agreement");
         } else {
-            if (ok_9kx) commit_record(r_9ka_ex, false, "bilateral_agreement", 0);
-            if (ok_9ki) commit_record(r_9ka_i,  false, "bilateral_agreement", 0);
+            if (ok_9kx) commit_record(r_9ka_ex, false, "bilateral_agreement", 0, 1);
+            if (ok_9ki) commit_record(r_9ka_i,  false, "bilateral_agreement", 0, 1);
         }
     }
 
