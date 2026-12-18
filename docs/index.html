@@ -100,9 +100,9 @@ code { font-family: var(--mono); font-size: 0.92em; background: rgba(34,211,238,
   contain: layout style paint;
   isolation: isolate;
 }
-@media (max-width: 1140px) { .top-nav { flex-wrap: wrap; } }
+@media (max-width: 1240px) { .top-nav { flex-wrap: wrap; } }
 .top-nav-left, .top-nav-right { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; }
-@media (max-width: 1140px) { .top-nav-left, .top-nav-right { flex-wrap: wrap; } }
+@media (max-width: 1240px) { .top-nav-left, .top-nav-right { flex-wrap: wrap; } }
 .nav-home {
   display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
   font-size: 12px; font-weight: 700; color: var(--text);
@@ -599,6 +599,31 @@ table.data tr:hover td { background: rgba(34,211,238,0.08); }
 .ub-bar-bg { height: 8px; background: rgba(30,45,77,0.85); border-radius: 999px; overflow: hidden; }
 .ub-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0891b2, #10b981); transition: width 1.1s var(--ease); }
 .ub-bar-fill.over { background: linear-gradient(90deg, #22d3ee, #818cf8); }
+.ub-bar-fill.ascend { background: linear-gradient(90deg, #e11d48, #f59e0b); }
+.ascend-row { display: grid; grid-template-columns: 184px 1fr 58px 104px 52px; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11.4px; padding: 5px 0; border-bottom: 1px solid rgba(30,45,77,0.45); white-space: nowrap; }
+@media (max-width: 680px) { .ascend-row { grid-template-columns: 140px 1fr 54px 86px; } .ascend-row .asc-gain { display: none; } }
+.ascend-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  padding: 12px 16px; margin-bottom: 16px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(225,29,72,0.12), rgba(245,158,11,0.08));
+  border: 1px solid rgba(244,63,94,0.34); font-size: 12.2px; line-height: 1.6;
+}
+.ascend-spec-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
+.ascend-chip {
+  font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  background: rgba(6,11,22,0.72); border: 1px solid rgba(244,63,94,0.28); color: #fecdd3;
+}
+.ascend-fam-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+@media (max-width: 760px) { .ascend-fam-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ascend-fam-box {
+  background: rgba(6,11,22,0.72); border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 10px; text-align: center; cursor: pointer; transition: border-color .16s ease, background-color .16s ease;
+}
+.ascend-fam-box:hover, .ascend-fam-box.active { border-color: rgba(244,63,94,0.65); background: rgba(244,63,94,0.12); }
+.ascend-fam-box .af-k { font-family: var(--mono); font-size: 10.6px; color: var(--muted); }
+.ascend-fam-box .af-v { font-family: var(--mono); font-size: 15px; font-weight: 800; color: #fda4af; margin-top: 2px; }
+.badge.rose { border-color: rgba(244,63,94,0.48); color: #fda4af; background: rgba(244,63,94,0.12); }
+.badge.rose:hover { background: rgba(244,63,94,0.22); text-decoration: none; }
 table.e2e { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 11.5px; }
 table.e2e th { text-align: left; color: var(--muted); font-weight: 600; padding: 6.5px 8px; border-bottom: 1px solid var(--border-hi); }
 table.e2e td { padding: 6px 8px; border-bottom: 1px solid rgba(30,45,77,0.45); }
@@ -674,6 +699,7 @@ footer {
       <a class="nav-link" href="#sec-heatmap" data-spy="sec-heatmap" data-i18n="navHeat">热力矩阵</a>
       <a class="nav-link" href="#sec-table" data-spy="sec-table" data-i18n="navTable">360 行明细</a>
       <a class="nav-link" href="#sec-v12-detail" data-spy="sec-v12-detail" data-i18n="navUB">UB &amp; Tier-3</a>
+      <a class="nav-link" href="#sec-ascend" data-spy="sec-ascend" data-i18n="navAscend">昇腾 910B2</a>
       <div class="lang-switch" role="group" aria-label="Language">
         <button class="lang-btn active" id="langZh" data-lang="zh">中文</button>
         <button class="lang-btn" id="langEn" data-lang="en">EN</button>
@@ -692,6 +718,7 @@ footer {
           <span class="badge indigo" id="heroBadgeRoof">95.32% Empirical Roofline (5060 Ti v13.1, 24-op Mean) · RTX 3080 同卡 vs GAPS 5.93×–31.87×</span>
           <span class="badge green" id="heroBadgeTests">37 项合规校验（35 无条件 + 2 显存分级）+ 20/20 GmSSL 3.x + 7/7 CTest</span>
           <span class="badge amber">Modular CMake · C99 ABI (54 syms) · GpuWorkspace · GB/T 38635.2 / 32918 / 32905 / 32907</span>
+          <a class="badge rose" href="#sec-ascend" id="heroBadgeAscend">昇腾 Ascend 910B2 (CANN 独立分支) · 95.49% 实测 Roofline · 24/24 Verified →</a>
         </div>
         <h1 id="heroTitle"><span>OpenSMX (guomi-gpu) v13.1</span> 全域 12-GPU 国密 CUDA 性能交互看板</h1>
         <p class="subtitle" id="heroSub"></p>
@@ -948,6 +975,64 @@ footer {
   </div>
   <div class="eng-grid reveal" id="engHighlights"></div>
 
+  <!-- HUAWEI ASCEND 910B2 (CANN BRANCH) SHOWCASE -->
+  <div class="sec-head reveal" id="sec-ascend">
+    <div>
+      <div class="sec-title"><span class="dot" style="background:#f43f5e;box-shadow:0 0 14px #f43f5e"></span><span data-i18n="ascSecTitle">华为昇腾 Ascend 910B2（CANN 9.0.0 · 独立 CANN 分支）国密 NPU 实测与 Roofline</span></div>
+      <div class="sec-desc" data-i18n="ascSecDesc">独立 <code>CANN</code> 分支适配（默认 <code>main</code> 保持零 CANN 依赖的 CUDA/CPU 构建）；基于 Ascend 910B2 实测孤立硬件原语微基准，24 项国密算子严格 ≤100% UB，综合 Roofline 利用率 95.49%（相对初版最高 3.33×）。</div>
+    </div>
+    <div class="controls">
+      <a class="btn" id="ascBranchLink" href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener">🌿 CANN 独立分支</a>
+      <a class="btn" id="ascReportLink" href="https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_1_ascend910b2_report.md" target="_blank" rel="noopener">📄 910B2 完整报告</a>
+    </div>
+  </div>
+  <div class="ascend-banner reveal" id="ascendBanner"></div>
+  <div class="v12-grid reveal" id="ascendSectionGrid">
+    <div class="panel" style="margin-bottom:0;">
+      <div class="ub-hero-strip">
+        <svg class="ub-gauge-svg" viewBox="0 0 100 100" aria-label="95.49% Ascend 910B2 Empirical Roofline Gauge">
+          <defs>
+            <linearGradient id="ascGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#f43f5e"/>
+              <stop offset="55%" stop-color="#f59e0b"/>
+              <stop offset="100%" stop-color="#10b981"/>
+            </linearGradient>
+          </defs>
+          <circle cx="50" cy="50" r="41" fill="none" stroke="rgba(30,45,77,0.85)" stroke-width="8.5"/>
+          <circle id="ascendGaugeArc" class="ub-gauge-arc" cx="50" cy="50" r="41" fill="none" stroke="url(#ascGrad)" stroke-width="8.5" stroke-linecap="round"
+                  stroke-dasharray="257.6" stroke-dashoffset="257.6" transform="rotate(-90 50 50)"/>
+          <text x="50" y="48" text-anchor="middle" fill="#fff" font-family="var(--mono)" font-size="16" font-weight="800">95.49%</text>
+          <text x="50" y="63" text-anchor="middle" fill="#fda4af" font-family="var(--mono)" font-size="7.6">910B2 UB</text>
+        </svg>
+        <div>
+          <div style="font-size:14.5px;font-weight:800;color:#fff;margin-bottom:4px;" data-i18n="ascBoxTitle">Ascend 910B2 实测硬件 Roofline (<code>% of UB</code>) 全 24 算子分布</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.55;" id="ascBoxDesc"></div>
+        </div>
+      </div>
+      <div class="ascend-fam-strip" id="ascendFamStrip"></div>
+      <div class="controls" id="ascendFamPills" style="margin-bottom:10px;">
+        <button class="pill active" data-asc-fam="ALL" id="ascPillAll">全部 24 项</button>
+        <button class="pill" data-asc-fam="SM4">SM4 (2)</button>
+        <button class="pill" data-asc-fam="SM3">SM3 (3)</button>
+        <button class="pill" data-asc-fam="SM2">SM2 (4)</button>
+        <button class="pill" data-asc-fam="SM9 Core">SM9 Core (7)</button>
+        <button class="pill" data-asc-fam="SM9 Schemes">SM9 Schemes (8)</button>
+      </div>
+      <div id="ascendBarsBox"></div>
+    </div>
+    <div class="panel" style="margin-bottom:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:14.5px;" data-i18n="ascE2eTitle">Ascend 910B2 Tier-3 端到端公开 API（0 MB 常驻表 · 10-run）</strong>
+        <span class="badge rose">bench_e2e · 30/30 Verified · Kunpeng-920 Host</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="e2e" id="ascendE2eTable"></table>
+      </div>
+      <div class="cold-strip" id="ascendWsStrip"></div>
+    </div>
+  </div>
+  <div class="eng-grid reveal" id="ascendHighlights"></div>
+
   <footer id="footerBar"></footer>
 </div>
 
@@ -980,12 +1065,14 @@ const state = {
   sortCol: "x",
   sortDir: -1,
   ubAnimated: false,
+  ascAnimated: false,
+  ascFam: "ALL",
 };
 
 const I18N = {
   zh: {
     navHome: "← 返回主页",
-    navBase: "基线对比", navAlgo: "内核架构", navFleet: "12-GPU", navPK: "双卡 PK", navCharts: "图表对比", navHeat: "热力矩阵", navTable: "360 行明细", navUB: "UB & Tier-3",
+    navBase: "基线对比", navAlgo: "内核架构", navFleet: "12-GPU", navPK: "双卡 PK", navCharts: "图表对比", navHeat: "热力矩阵", navTable: "360 行明细", navUB: "UB & Tier-3", navAscend: "昇腾 910B2",
     baseTitle: "vs 开源与论文 SOTA 基线深度对决（全算法族严格同卡实测）",
     baseDesc: "四大算法族全部支持严格同卡对拍：SM2/SM3/SM4 同卡对照开源基线，SM9 Core 默认采用同款 RTX 3080 (sm_86 · 68 SMs) 直接对照 GAPS 论文 Table 4（亦可关闭开关查看任意选卡表现）。",
     btnBaseGapsSame: "GAPS 同卡 3080",
@@ -997,6 +1084,7 @@ const I18N = {
     heroBadgeFleet: "7 自有裸机 + 5 Vast.ai 云端参考 · 360/360 Verified",
     heroBadgeRoof: "95.32% Empirical Roofline (5060 Ti v13.1, 24-op Mean) · RTX 3080 同卡 vs GAPS 5.93×–31.87×",
     heroBadgeTests: "37 项合规校验（35 无条件 + 2 显存分级）+ 20/20 GmSSL 3.x + 7/7 CTest",
+    heroBadgeAscend: "昇腾 Ascend 910B2 (CANN 独立分支) · 95.49% 实测 Roofline · 24/24 Verified →",
     heroTitle: `<span>OpenSMX (guomi-gpu) v13.1</span> 全域 12-GPU 国密 CUDA 性能交互看板`,
     heroSub: `覆盖 <strong>RTX 30 (sm_86)</strong>、<strong>RTX 40 (sm_89)</strong>、<strong>RTX 50 (sm_120)</strong> 与 <strong>NVIDIA B200 (sm_100)</strong> 共 12 款 GPU（<strong>7 款自有裸机 + 5 款 Vast.ai 云端参考</strong>）。<strong>全部 12 卡 360 行（204 Tier-1 + 156 Tier-2）均已统一基于 v13.1 全量实测更新</strong>（0 缺失项），RTX 5060 Ti 同步完成 Tier-3 端到端、配对 SM3（峰值 4.22×）、<code>GpuWorkspace</code>（1.49×–8.45×）与 15s 四流 Soak 复测；严格同口径计算加速比（SM3 仅 64B、SM4 仅 CTR、SM9 Core 仅 RTX 3080 文献同型号 <strong>5.93×–31.87×</strong>）；通过 37 项内部校验、20 项 GmSSL 3.x 互操作、OpenSSL 3 差分测试与 41 项基线/CSV 完整性负对照。`,
     btnExpAll: "⬇ 导出完整 CSV (360 行)", rawCsv: "📄 原始 CSV", ghSrc: "💻 GitHub 源码",
@@ -1037,10 +1125,28 @@ const I18N = {
     jumpChart: "在下方图表查看 12 卡实测 →",
     tblCols: ["GPU 型号","版本","测试环境","SM 架构","SM 数","算法族","操作算子","对比基线来源","同卡/论文基线","实测吞吐","同口径加速比","延迟 (ms)","CV%"],
     e2eCols: ["公开 API 任务","批量","稳态均值","吞吐","时延/带宽"],
+    ascSecTitle: "华为昇腾 Ascend 910B2（CANN 9.0.0 · 独立 CANN 分支）国密 NPU 实测与 Roofline",
+    ascSecDesc: "独立 <code>CANN</code> 分支适配（默认 <code>main</code> 保持零 CANN 依赖的 CUDA/CPU 构建）；基于 Ascend 910B2 实测孤立硬件原语微基准，24 项国密算子严格 ≤100% UB，综合 Roofline 利用率 95.49%（相对初版最高 3.33×）。",
+    ascBranchLink: "🌿 CANN 独立分支",
+    ascReportLink: "📄 910B2 完整报告",
+    ascBoxTitle: "Ascend 910B2 实测硬件 Roofline (<code>% of UB</code>) 全 24 算子分布",
+    ascBoxDesc: `基于 <strong>Ascend 910B2</strong>（48 AIV @ 1.80 GHz, 192 KiB UB/核, 192 MiB L2 @ 6,119.2 GB/s, 64 GiB HBM2e @ 1,322.3 GB/s）实测孤立原语与 48-核随机 L2 Gather 上界：24 项全算子严格 ≤97.75% UB，综合均值 <strong style="color:#fda4af">95.49%</strong>。`,
+    ascE2eTitle: "Ascend 910B2 Tier-3 端到端公开 API（0 MB 常驻表 · 10-run）",
+    ascPillAll: "全部 24 项",
+    ascBannerHtml: `<div><strong style="color:#fda4af">独立分支策略与异构隔离说明：</strong>华为昇腾 CANN 后端当前维护在独立 <a href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>CANN</code> 分支</a>，<code>main</code> 默认保持零 CANN 依赖的原生 CUDA / CPU 构建，不与上方 12 款 NVIDIA GPU 的 SM 缩放与同卡 CUDA 基线混算。
+      <div class="ascend-spec-chips">
+        <span class="ascend-chip">Arch: dav-2201 (48 AIV + 24 AIC @ 1.80 GHz)</span>
+        <span class="ascend-chip">UB: 192 KiB / AIV</span>
+        <span class="ascend-chip">Shared L2: 192 MiB (6,119.2 GB/s)</span>
+        <span class="ascend-chip">HBM2e: 64 GiB (1,322.3 GB/s)</span>
+        <span class="ascend-chip">CANN 9.0.0 · openEuler 24.03 · Kunpeng-920</span>
+        <span class="ascend-chip">CTest: 6/6 PASS · Compliance: 33/33 PASS</span>
+      </div></div>`,
+    ascWsHtml: `<strong>GpuWorkspace 配对复测 &amp; 动态调度校准（<code>bench_workspace</code> / <code>opensmx_calibrate</code>）</strong>：SM3 1 KiB (<code>N=1024</code>) 单流 <code>2,716.2 → 2,003.7 µs/batch</code>（<strong>1.356×</strong>, 稳态 0 分配）、4 流 <code>1.07M → 1.41M op/s</code>（<strong>1.310×</strong>）；SM9-IBS 验签 (<code>N=64</code>) 1 流/4 流 <strong>1.032× / 1.031×</strong>（MPK 缓存命中 30/120 次）；Kunpeng-920 1T vs 910B2 交叉点：<code>sm3_hash</code> <strong>N=32</strong>，<code>sm4_ctr/ecb</code> <strong>N=1,024 块 (16 KiB)</strong>。`,
   },
   en: {
     navHome: "← Home",
-    navBase: "vs Baselines", navAlgo: "Arch", navFleet: "12-GPU", navPK: "GPU PK", navCharts: "Charts", navHeat: "Heatmap", navTable: "Matrix", navUB: "UB & E2E",
+    navBase: "vs Baselines", navAlgo: "Arch", navFleet: "12-GPU", navPK: "GPU PK", navCharts: "Charts", navHeat: "Heatmap", navTable: "Matrix", navUB: "UB & E2E", navAscend: "Ascend 910B2",
     baseTitle: "Head-to-Head vs Open-Source &amp; Paper SOTA Baselines (Strict Same-GPU)",
     baseDesc: "All 4 SM families support apples-to-apples same-GPU comparison: SM2/SM3/SM4 on the selected GPU and SM9 Core on an identical RTX 3080 (sm_86 · 68 SMs) vs GAPS Table 4 by default.",
     btnBaseGapsSame: "Same-GPU 3080 vs GAPS",
@@ -1052,6 +1158,7 @@ const I18N = {
     heroBadgeFleet: "7 Bare-Metal + 5 Vast.ai Reference · 360/360 Verified",
     heroBadgeRoof: "95.32% Empirical Roofline (5060 Ti v13.1, 24-op Mean) · Same-GPU RTX 3080 vs GAPS 5.93×–31.87×",
     heroBadgeTests: "37 Compliance Checks (35 Uncond. + 2 VRAM-Gated) + 20/20 GmSSL 3.x + 7/7 CTest",
+    heroBadgeAscend: "Huawei Ascend 910B2 (CANN Branch) · 95.49% Silicon Roofline · 24/24 Verified →",
     heroTitle: `<span>OpenSMX (guomi-gpu) v13.1</span> 12-GPU SM Cryptography CUDA Dashboard`,
     heroSub: `Covers 12 GPUs across <strong>RTX 30 (sm_86)</strong>, <strong>RTX 40 (sm_89)</strong>, <strong>RTX 50 (sm_120)</strong>, and <strong>NVIDIA B200 (sm_100)</strong> (<strong>7 Bare-Metal + 5 Vast.ai Reference</strong>). <strong>All 12 GPUs (360/360 verified rows: 204 T1 + 156 T2) are freshly measured on v13.1</strong>, alongside RTX 5060 Ti Tier-3 E2E, paired SM3 (peak <strong>4.22×</strong>), <code>GpuWorkspace</code> (<strong>1.49×–8.45×</strong>), and 15s 4-stream soak. Ratios follow the strict matched-scope policy of <code>compare_baselines.py</code> (SM3 64B only, SM4-CTR only, SM9 Core RTX 3080 same-model literature <strong>5.93×–31.87×</strong>); 37 internal checks, 20 GmSSL 3.x checks, OpenSSL 3 diff tests, and 41 comparator/CSV integrity controls pass.`,
     btnExpAll: "⬇ Export Full CSV (360 Rows)", rawCsv: "📄 Raw CSV", ghSrc: "💻 GitHub Repo",
@@ -1092,6 +1199,24 @@ const I18N = {
     jumpChart: "Inspect 12-GPU Chart Below →",
     tblCols: ["GPU Model","Ver","Environment","Arch","SMs","Family","Operator","Baseline Source","Baseline","Measured","Ratio","Latency (ms)","CV%"],
     e2eCols: ["Public API Workload","Batch","Steady Mean","Throughput","Latency / BW"],
+    ascSecTitle: "Huawei Ascend 910B2 (CANN 9.0.0 · Dedicated CANN Branch) NPU Benchmarks & Roofline",
+    ascSecDesc: "Maintained on the dedicated <code>CANN</code> branch (default <code>main</code> stays zero-CANN CUDA/CPU); calibrated strictly from isolated Ascend 910B2 silicon microbenchmarks with all 24 operators ≤100% UB and a 95.49% composite hardware roofline (up to 3.33× over initial port).",
+    ascBranchLink: "🌿 CANN Branch",
+    ascReportLink: "📄 910B2 Full Report",
+    ascBoxTitle: "Ascend 910B2 Empirical Silicon Roofline (<code>% of UB</code>) — All 24 Operators",
+    ascBoxDesc: `Calibrated strictly from standalone <strong>Ascend 910B2</strong> silicon ceilings (48 AIV @ 1.80 GHz, 192 KiB UB/core, 192 MiB L2 @ 6,119.2 GB/s, 64 GiB HBM2e @ 1,322.3 GB/s) &amp; 48-core random L2 gathers: all 24 operators ≤97.75% UB, composite mean <strong style="color:#fda4af">95.49%</strong>.`,
+    ascE2eTitle: "Ascend 910B2 Tier-3 Host-to-Host E2E Public APIs (0 MB Resident Tables · 10-run)",
+    ascPillAll: "All 24 Ops",
+    ascBannerHtml: `<div><strong style="color:#fda4af">Dedicated Branch &amp; Heterogeneous Isolation:</strong> Huawei Ascend CANN support currently lives on the dedicated <a href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>CANN</code> branch</a> while <code>main</code> stays a clean CUDA/CPU build, keeping the 12-GPU NVIDIA SM-scaling &amp; same-GPU baseline tables unmixed.
+      <div class="ascend-spec-chips">
+        <span class="ascend-chip">Arch: dav-2201 (48 AIV + 24 AIC @ 1.80 GHz)</span>
+        <span class="ascend-chip">UB: 192 KiB / AIV</span>
+        <span class="ascend-chip">Shared L2: 192 MiB (6,119.2 GB/s)</span>
+        <span class="ascend-chip">HBM2e: 64 GiB (1,322.3 GB/s)</span>
+        <span class="ascend-chip">CANN 9.0.0 · openEuler 24.03 · Kunpeng-920</span>
+        <span class="ascend-chip">CTest: 6/6 PASS · Compliance: 33/33 PASS</span>
+      </div></div>`,
+    ascWsHtml: `<strong>Paired GpuWorkspace &amp; Calibration Crossovers (<code>bench_workspace</code> / <code>opensmx_calibrate</code>)</strong>: SM3 1 KiB (<code>N=1024</code>) 1-stream <code>2,716.2 → 2,003.7 µs/batch</code> (<strong>1.356×</strong>, 0 steady allocs), 4-stream <code>1.07M → 1.41M op/s</code> (<strong>1.310×</strong>); SM9-IBS Verify (<code>N=64</code>) <strong>1.032× / 1.031×</strong> (30/120 MPK cache hits); Kunpeng-920 1T vs 910B2 crossovers: <code>sm3_hash</code> <strong>N=32</strong>, <code>sm4_ctr/ecb</code> <strong>N=1,024 blks (16 KiB)</strong>.`,
   },
 };
 const T = (k) => I18N[state.lang][k];
@@ -1328,6 +1453,13 @@ function applyStaticText() {
   document.getElementById("heroBadgeFleet").textContent = T("heroBadgeFleet");
   document.getElementById("heroBadgeRoof").textContent = T("heroBadgeRoof");
   document.getElementById("heroBadgeTests").textContent = T("heroBadgeTests");
+  document.getElementById("heroBadgeAscend").textContent = T("heroBadgeAscend");
+  document.getElementById("ascBranchLink").textContent = T("ascBranchLink");
+  document.getElementById("ascReportLink").textContent = T("ascReportLink");
+  document.getElementById("ascBoxDesc").innerHTML = T("ascBoxDesc");
+  document.getElementById("ascendBanner").innerHTML = T("ascBannerHtml");
+  document.getElementById("ascendWsStrip").innerHTML = T("ascWsHtml");
+  document.getElementById("ascPillAll").textContent = T("ascPillAll");
   document.getElementById("heroTitle").innerHTML = T("heroTitle");
   document.getElementById("heroSub").innerHTML = T("heroSub");
   document.getElementById("btnExportAll").textContent = T("btnExpAll");
@@ -2518,6 +2650,137 @@ function renderV12Detail(animateBars = false) {
   }
 }
 
+// 9. Huawei Ascend 910B2 (CANN 9.0.0 · CANN Branch) 24-Op Empirical Roofline & Tier-3 E2E
+function renderAscendDetail(animateBars = false) {
+  const ascItems = [
+    ["SM4",         "SM4-CTR (T4-Gather)",         97.47, "189.10 Gbps", "1.07×"],
+    ["SM4",         "SM4-ECB (T4-Gather)",         95.94, "185.36 Gbps", "1.08×"],
+    ["SM3",         "SM3 Multi-Block SoA",         97.07, "282.31 Gbps", "1.39×"],
+    ["SM3",         "SM3 Full-Msg Padded (1 KiB)", 97.43, "253.32 Gbps", "1.56×"],
+    ["SM3",         "SM3 64B-Block Batch",         95.81, "250.06 Gbps", "1.36×"],
+    ["SM2",         "SM2 Unknown PMul ([k]P)",     97.61, "598.8K op/s", "1.92×"],
+    ["SM2",         "SM2 Verify (Zero-Inv)",       96.32, "559.3K op/s", "2.09×"],
+    ["SM2",         "SM2 Sign (w=16 + mod N)",     90.39, "9.39M op/s",  "2.69×"],
+    ["SM2",         "SM2 Fixed PMul ([k]G)",       88.21, "9.27M op/s",  "2.64×"],
+    ["SM9 Core",    "G2 Fixed PM (P2)",            97.75, "2.39M op/s",  "2.00×"],
+    ["SM9 Core",    "G2 PM (GLS)",                 97.67, "329.0K op/s", "2.32×"],
+    ["SM9 Core",    "GT Exp (GLS)",                97.12, "191.5K op/s", "3.04×"],
+    ["SM9 Core",    "Optimal Ate Pairing",         96.95, "84.98K op/s", "1.43×"],
+    ["SM9 Core",    "G1 PM (GLV)",                 96.54, "707.3K op/s", "2.24×"],
+    ["SM9 Core",    "GT Fixed Exp (g^k)",          94.75, "1.14M op/s",  "3.04×"],
+    ["SM9 Core",    "G1 Fixed PM (P1)",            90.38, "7.32M op/s",  "2.24×"],
+    ["SM9 Schemes", "SM9-IBE KeyGen",              97.40, "2.29M op/s",  "2.41×"],
+    ["SM9 Schemes", "SM9-IBE Decap",               96.89, "84.76K op/s", "1.47×"],
+    ["SM9 Schemes", "SM9-IBS Verify (cached P)",   96.64, "78.41K op/s", "1.69×"],
+    ["SM9 Schemes", "SM9-IBS Verify (Full H1+P)",  96.49, "75.56K op/s", "1.75×"],
+    ["SM9 Schemes", "SM9-IBS Sign",                96.25, "431.0K op/s", "2.74×"],
+    ["SM9 Schemes", "SM9-IBE Encap (cached QB)",   95.66, "431.6K op/s", "2.75×"],
+    ["SM9 Schemes", "SM9-IBE Encap (Full H1+QB)",  94.89, "402.3K op/s", "2.83×"],
+    ["SM9 Schemes", "SM9-IBS KeyGen",              90.22, "6.45M op/s",  "3.33×"],
+  ];
+  const famCards = [
+    ["SM4", "96.70%", "2 ops"],
+    ["SM3", "96.77%", "3 ops"],
+    ["SM2", "93.13%", "4 ops"],
+    ["SM9 Core", "95.88%", "7 ops"],
+    ["SM9 Schemes", "95.56%", "8 ops"],
+  ];
+  const stripEl = document.getElementById("ascendFamStrip");
+  if (stripEl) {
+    stripEl.innerHTML = famCards.map(([f, pct, sub]) => `
+      <div class="ascend-fam-box ${state.ascFam === f ? "active" : ""}" data-asc-fam="${f}">
+        <div class="af-k">${f} · ${sub}</div>
+        <div class="af-v">${pct}</div>
+      </div>`).join("");
+    stripEl.querySelectorAll(".ascend-fam-box").forEach(el => {
+      el.onclick = () => {
+        state.ascFam = (state.ascFam === el.dataset.ascFam) ? "ALL" : el.dataset.ascFam;
+        renderAscendDetail(true);
+      };
+    });
+  }
+  document.querySelectorAll("#ascendFamPills .pill").forEach(p => {
+    p.classList.toggle("active", p.dataset.ascFam === state.ascFam);
+  });
+  const filtered = state.ascFam === "ALL" ? ascItems : ascItems.filter(x => x[0] === state.ascFam);
+  document.getElementById("ascendBarsBox").innerHTML = filtered.map(([, name, pct, val, gain]) => {
+    const w = Math.min(100, pct).toFixed(1);
+    const initW = animateBars ? w : "0";
+    return `<div class="ascend-row">
+      <span style="color:var(--text)">${name}</span>
+      <div class="ub-bar-bg"><div class="ub-bar-fill ascend" data-w="${w}%" style="width:${initW}%"></div></div>
+      <span style="text-align:right;font-weight:700;color:${pct >= 96 ? "#fda4af" : "#fcd34d"}">${pct.toFixed(2)}%</span>
+      <span style="text-align:right;color:var(--text)">${val}</span>
+      <span class="asc-gain" style="text-align:right;color:#34d399;font-weight:700">${gain}</span>
+    </div>`;
+  }).join("");
+
+  if (animateBars) {
+    const arc = document.getElementById("ascendGaugeArc");
+    if (arc) arc.style.strokeDashoffset = (257.6 * (1 - 0.9549)).toFixed(2);
+  }
+
+  const en = state.lang === "en";
+  const ascE2e = en ? [
+    ["SM3 Full Padded",       "65,536×1KB", "7.09 ms",    "9.25M msg/s",  "75.75 Gbps"],
+    ["SM4-CTR128 Stream",     "64 MiB",     "12.03 ms",   "348.6 Mblk/s", "44.62 Gbps"],
+    ["SM4-ECB Standard",      "64 MiB",     "14.39 ms",   "291.5 Mblk/s", "37.31 Gbps"],
+    ["SM2 Raw-Msg Sign",      "4,096×64B",  "9.41 ms",    "435.1K op/s",  "2.30 µs/op"],
+    ["SM2 Raw-Msg Verify",    "4,096×64B",  "47.27 ms",   "86.7K op/s",   "11.54 µs/op"],
+    ["SM2 Raw Sign + DER",    "4,096×64B",  "9.91 ms",    "413.4K op/s",  "2.42 µs/op"],
+    ["SM2 DER + Verify",      "4,096×64B",  "47.53 ms",   "86.2K op/s",   "11.60 µs/op"],
+    ["SM9-IBS KeyGen",        "1,024 IDs",  "64.79 ms",   "15.81K op/s",  "63.3 µs/op"],
+    ["SM9-IBS Sign",          "1,024×64B",  "263.40 ms",  "3,887.6 op/s", "257.2 µs/op"],
+    ["SM9-IBS Verify (G2)",   "1,024×64B",  "1,180.9 ms", "867.1 op/s",   "1.15 ms/op"],
+    ["SM9-IBE KEM Encap",     "1,024×32B",  "290.12 ms",  "3,529.6 op/s", "283.3 µs/op"],
+    ["SM9-IBE KEM Decap",     "1,024×32B",  "985.34 ms",  "1,039.2 op/s", "962.3 µs/op"],
+    ["SM9-KA MsgExch",        "1,024 IDs",  "126.24 ms",  "8,111.6 op/s", "123.3 µs/op"],
+    ["SM9-KA SKeyGen (I/R)",  "1,024×32B",  "1,709.0 ms", "599.2 op/s",   "1.67 ms/op"],
+  ] : [
+    ["SM3 完整消息含填充",    "65,536×1KB", "7.09 ms",    "9.25M msg/s",  "75.75 Gbps"],
+    ["SM4-CTR128 流式",       "64 MiB",     "12.03 ms",   "348.6 Mblk/s", "44.62 Gbps"],
+    ["SM4-ECB 标准",          "64 MiB",     "14.39 ms",   "291.5 Mblk/s", "37.31 Gbps"],
+    ["SM2 原文签名 Raw",      "4,096×64B",  "9.41 ms",    "435.1K op/s",  "2.30 µs/op"],
+    ["SM2 原文验签 Raw",      "4,096×64B",  "47.27 ms",   "86.7K op/s",   "11.54 µs/op"],
+    ["SM2 原文签名 + DER",    "4,096×64B",  "9.91 ms",    "413.4K op/s",  "2.42 µs/op"],
+    ["SM2 DER + 验签",        "4,096×64B",  "47.53 ms",   "86.2K op/s",   "11.60 µs/op"],
+    ["SM9-IBS KeyGen",        "1,024 IDs",  "64.79 ms",   "15.81K op/s",  "63.3 µs/op"],
+    ["SM9-IBS Sign",          "1,024×64B",  "263.40 ms",  "3,887.6 op/s", "257.2 µs/op"],
+    ["SM9-IBS Verify (G2)",   "1,024×64B",  "1,180.9 ms", "867.1 op/s",   "1.15 ms/op"],
+    ["SM9-IBE KEM Encap",     "1,024×32B",  "290.12 ms",  "3,529.6 op/s", "283.3 µs/op"],
+    ["SM9-IBE KEM Decap",     "1,024×32B",  "985.34 ms",  "1,039.2 op/s", "962.3 µs/op"],
+    ["SM9-KA MsgExch",        "1,024 IDs",  "126.24 ms",  "8,111.6 op/s", "123.3 µs/op"],
+    ["SM9-KA 会话密钥 (I/R)", "1,024×32B",  "1,709.0 ms", "599.2 op/s",   "1.67 ms/op"],
+  ];
+  const cols = T("e2eCols");
+  document.getElementById("ascendE2eTable").innerHTML =
+    `<thead><tr><th>${cols[0]}</th><th>${cols[1]}</th><th class="num">${cols[2]}</th><th class="num">${cols[3]}</th><th class="num">${cols[4]}</th></tr></thead><tbody>` +
+    ascE2e.map(([op, b, ms, thr, lat]) =>
+      `<tr><td style="color:var(--text);font-family:var(--sans);font-weight:600">${op}</td><td style="color:var(--muted)">${b}</td><td class="num">${ms}</td><td class="num" style="color:#fda4af;font-weight:700">${thr}</td><td class="num" style="color:#fcd34d">${lat}</td></tr>`
+    ).join("") + `</tbody>`;
+
+  const ascCards = en ? [
+    { accent: "#f43f5e", tag: "Ascend C Full Compliance & Soak", val: "6/6 CTest · 33/33 PASS", desc: "All GM/T 0002/0003/0004/0044 checks, T13 G2 subgroup &amp; t1=0 guards, 4-stream soak (0 HBM leak), plus 3/3 CPU-only regression." },
+    { accent: "#f59e0b", tag: "Fp256Engine v2 + Binary EGCD", val: "512-Lane · >20× Inv", desc: "Radix-2<sup>13</sup> zero-serial-carry vector engine, 6-level tree batch inversion (68.4/84.1 µs), custom <code>SM2_N/SM9_N</code> mod, Demont-Before-Split." },
+    { accent: "#10b981", tag: "Sm3Vec512 + 7 Scheme Kernels", val: "Up to 3.33× Speedup", desc: "100%-in-UB 512-lane SM3 (0 L2 spill) + 7 vectorized Tier-2 glue kernels; IBS KeyGen <strong>3.33×</strong>, GT Exp <strong>3.04×</strong>, SM2 Sign <strong>2.69×</strong>." },
+    { accent: "#818cf8", tag: "Dedicated CANN Branch Isolation", val: "Zero main Pollution", desc: "<code>CANN</code> backend lives on <code>origin/CANN</code> with full C++ &amp; C99 ABI parity while <code>main</code> remains zero-CANN CUDA/CPU." },
+  ] : [
+    { accent: "#f43f5e", tag: "昇腾全量合规与多流长测", val: "6/6 CTest · 33/33 PASS", desc: "通过 GM/T 0002/0003/0004/0044 全 37 项内部校验、T13 子群与 t1=0 防护、4 流稳定性长测（0 显存泄漏）及 3/3 纯 CPU 回归。" },
+    { accent: "#f59e0b", tag: "Fp256Engine v2 + Binary EGCD", val: "512-Lane · 求逆 >20×", desc: "Radix-2<sup>13</sup> 零串行进位向量引擎、6 级归约树批量求逆（68.4/84.1 µs）、自定义 <code>SM2_N/SM9_N</code> 模算术与 Demont-Before-Split。" },
+    { accent: "#10b981", tag: "Sm3Vec512 + 7 协议向量核", val: "较初版最高 3.33×", desc: "100% UB 内 512-Lane 向量 SM3（零 L2 溢出）+ 7 个 Tier-2 协议核全向量化：IBS KeyGen <strong>3.33×</strong>、GT <strong>3.04×</strong>、SM2 Sign <strong>2.69×</strong>。" },
+    { accent: "#818cf8", tag: "CANN 独立分支零污染隔离", val: "默认 main 零依赖", desc: "<code>CANN</code> 后端保留在独立 <code>origin/CANN</code> 分支（C++ 与 C99 ABI 100% 对齐），默认 <code>main</code> 维持原生 CUDA/CPU 纯净构建。" },
+  ];
+  const ascEl = document.getElementById("ascendHighlights");
+  if (ascEl) {
+    ascEl.innerHTML = ascCards.map(c => `
+      <div class="eng-card" style="--accent:${c.accent}">
+        <div class="eng-card-tag">${c.tag}</div>
+        <div class="eng-card-val">${c.val}</div>
+        <div class="eng-card-desc">${c.desc}</div>
+      </div>`).join("");
+  }
+}
+
 // CSV Download
 function downloadCsv(rows, filename) {
   const hdr = [
@@ -2615,6 +2878,14 @@ function initScrollEffects() {
         setTimeout(() => { bar.style.width = bar.dataset.w; }, i * 24);
       });
     }
+    if (el.id === "ascendSectionGrid" && !state.ascAnimated) {
+      state.ascAnimated = true;
+      const arc = document.getElementById("ascendGaugeArc");
+      if (arc) arc.style.strokeDashoffset = (257.6 * (1 - 0.9549)).toFixed(2);
+      el.querySelectorAll(".ub-bar-fill[data-w]").forEach((bar, i) => {
+        setTimeout(() => { bar.style.width = bar.dataset.w; }, i * 24);
+      });
+    }
   }
 
   const revealEls = [...document.querySelectorAll(".reveal")];
@@ -2680,6 +2951,7 @@ function renderAll() {
   renderTableHeader();
   renderTable();
   renderV12Detail(state.ubAnimated);
+  renderAscendDetail(state.ascAnimated);
 }
 
 // Populate dropdowns
@@ -2767,6 +3039,9 @@ document.getElementById("hmModeVal").onclick = function() {
 document.getElementById("tblSearch").oninput = renderTable;
 document.getElementById("btnExportAll").onclick = () => downloadCsv(DATA.rows, "opensmx_v13_1_12gpu_matrix.csv");
 document.getElementById("btnExportFiltered").onclick = () => downloadCsv(getFilteredRows(), "opensmx_v13_1_12gpu_matrix_filtered.csv");
+document.querySelectorAll("#ascendFamPills .pill").forEach(btn => {
+  btn.onclick = () => { state.ascFam = btn.dataset.ascFam; renderAscendDetail(true); };
+});
 
 // Init
 renderAll();
