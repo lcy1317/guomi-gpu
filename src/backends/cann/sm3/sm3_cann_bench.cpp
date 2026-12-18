@@ -118,13 +118,15 @@ bool verify_sm3_cuda(bool verbose) {
         const size_t N64 = 1101;
         std::vector<uint8_t> h_in(N64 * 64), h_out(N64 * 32, 0);
         for (size_t i = 0; i < h_in.size(); ++i) h_in[i] = (uint8_t)((i * 73u + 19u) ^ (i >> 3));
-        cann::CannBuffer<uint8_t> d_in, d_out;
+        cann::CannBuffer<uint8_t> d_in, d_out, d_ws;
+        uint32_t blks = 1u, sl = 64u;
         GUOMI_CANN_CHECK(d_in.alloc(h_in.size()));
         GUOMI_CANN_CHECK(d_out.alloc(h_out.size()));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(N64, n_cores, blks, sl)));
         GUOMI_CANN_CHECK(aclrtMemcpy(d_in.get(), d_in.bytes, h_in.data(), h_in.size(), ACL_MEMCPY_HOST_TO_DEVICE));
         aclrtStream s = nullptr;
         GUOMI_CANN_CHECK(aclrtCreateStream(&s));
-        cann_impl::launch_sm3_compress_64b(d_in.get(), d_out.get(), N64, n_cores, s);
+        cann_impl::launch_sm3_compress_64b(d_in.get(), d_out.get(), d_ws.get(), N64, n_cores, s);
         GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
         (void)aclrtDestroyStream(s);
         GUOMI_CANN_CHECK(aclrtMemcpy(h_out.data(), h_out.size(), d_out.get(), h_out.size(), ACL_MEMCPY_DEVICE_TO_HOST));
@@ -153,12 +155,15 @@ bool verify_sm3_cuda(bool verbose) {
             }
         }
         cann::CannBuffer<uint32_t> d_in, d_out;
+        cann::CannBuffer<uint8_t> d_ws;
+        uint32_t blks = 1u, sl = 64u;
         GUOMI_CANN_CHECK(d_in.alloc(h_soa.size()));
         GUOMI_CANN_CHECK(d_out.alloc((size_t)8u * NS));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(NS, n_cores, blks, sl)));
         GUOMI_CANN_CHECK(aclrtMemcpy(d_in.get(), d_in.bytes, h_soa.data(), h_soa.size() * 4, ACL_MEMCPY_HOST_TO_DEVICE));
         aclrtStream st = nullptr;
         GUOMI_CANN_CHECK(aclrtCreateStream(&st));
-        cann_impl::launch_sm3_multiblock_soa(d_in.get(), d_out.get(), NS, BPM, n_cores, st);
+        cann_impl::launch_sm3_multiblock_soa(d_in.get(), d_out.get(), d_ws.get(), NS, BPM, n_cores, st);
         GUOMI_CANN_CHECK(aclrtSynchronizeStream(st));
         (void)aclrtDestroyStream(st);
         std::vector<uint32_t> h_out((size_t)8u * NS);
@@ -197,15 +202,17 @@ void run_sm3_benchmark(int runs) {
     {
         const uint64_t n_msgs = 1ULL << 20;
         const size_t bytes64 = (size_t)n_msgs * 64u;
-        cann::CannBuffer<uint8_t> d_in, d_out;
+        cann::CannBuffer<uint8_t> d_in, d_out, d_ws;
+        uint32_t blks = 1u, sl = 64u;
         GUOMI_CANN_CHECK(d_in.alloc(bytes64));
         GUOMI_CANN_CHECK(d_out.alloc((size_t)n_msgs * 32u));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(n_msgs, n_cores, blks, sl)));
         cann_impl::launch_sm3_fill_random(d_in.get(), bytes64 / 4, 0x534D3331u, n_cores, s);
         GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
 
         auto r1 = cann::run_cann_benchmark("SM3 64B-block batch (64 MiB)", (size_t)n_msgs, (double)bytes64,
             [&](aclrtStream st) {
-                cann_impl::launch_sm3_compress_64b(d_in.get(), d_out.get(), n_msgs, n_cores, st);
+                cann_impl::launch_sm3_compress_64b(d_in.get(), d_out.get(), d_ws.get(), n_msgs, n_cores, st);
             }, 5, runs, s);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r1.name.c_str(), r1.mean_ms, r1.median_ms, r1.p95_ms,
@@ -224,7 +231,7 @@ void run_sm3_benchmark(int runs) {
             if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "AscendC-1024L";
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 64B"; rec.kernel_path = "AscendC-L2W-3072L";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)n_msgs; rec.n_unique = (size_t)n_msgs;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = bytes64;
@@ -233,20 +240,23 @@ void run_sm3_benchmark(int runs) {
         if (!ok) { fprintf(stderr, "FATAL: SM3 64B post-bench verify FAILED!\n"); exit(1); }
     }
 
-    // Test 2: High-throughput Multi-Block SoA (48 * 4096 = 196,608 streams x 32 blocks = 384 MiB > 192 MiB L2!)
+    // Test 2: High-throughput Multi-Block SoA (48 * 3072 = 147,456 streams x 44 blocks = 396 MiB > 192 MiB L2!)
     {
-        const uint32_t NS = (uint32_t)n_cores * 4096u; // 196,608 streams
-        const uint32_t BPM = 32u;                      // 32 x 64B = 2048 B/stream -> 384 MiB
+        const uint32_t NS = (uint32_t)n_cores * 3072u; // 147,456 streams (exact 1 x r=48 tile/core!)
+        const uint32_t BPM = 44u;                      // 44 x 64B = 2816 B/stream -> 396 MiB (> 2x L2!)
         const size_t total_bytes = (size_t)NS * BPM * 64u;
         cann::CannBuffer<uint32_t> d_in, d_out;
+        cann::CannBuffer<uint8_t> d_ws;
+        uint32_t blks = 1u, sl = 64u;
         GUOMI_CANN_CHECK(d_in.alloc((size_t)BPM * 16u * NS));
         GUOMI_CANN_CHECK(d_out.alloc((size_t)8u * NS));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(NS, n_cores, blks, sl)));
         cann_impl::launch_sm3_fill_random(d_in.get(), total_bytes / 4, 0x534D3332u, n_cores, s);
         GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
 
-        auto r2 = cann::run_cann_benchmark("SM3 Multi-Block SoA (384 MiB)", (size_t)NS * BPM, (double)total_bytes,
+        auto r2 = cann::run_cann_benchmark("SM3 Multi-Block SoA (396 MiB)", (size_t)NS * BPM, (double)total_bytes,
             [&](aclrtStream st) {
-                cann_impl::launch_sm3_multiblock_soa(d_in.get(), d_out.get(), NS, BPM, n_cores, st);
+                cann_impl::launch_sm3_multiblock_soa(d_in.get(), d_out.get(), d_ws.get(), NS, BPM, n_cores, st);
             }, 5, runs, s);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r2.name.c_str(), r2.mean_ms, r2.median_ms, r2.p95_ms,
@@ -277,7 +287,7 @@ void run_sm3_benchmark(int runs) {
             if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = "AscendC-SoA-1024L";
+        rec.tier = "T1"; rec.family = "SM3"; rec.operation = "SM3 Multi-Block"; rec.kernel_path = "AscendC-SoA-L2W-3072L";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)NS * BPM; rec.n_unique = NS;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;
@@ -291,15 +301,17 @@ void run_sm3_benchmark(int runs) {
         const uint64_t N = 131072ULL;
         const uint64_t L = 1024ULL;
         const size_t total_bytes = (size_t)(N * L);
-        cann::CannBuffer<uint8_t> d_msgs, d_dig;
+        cann::CannBuffer<uint8_t> d_msgs, d_dig, d_ws;
+        uint32_t blks = 1u, sl = 64u;
         GUOMI_CANN_CHECK(d_msgs.alloc(total_bytes));
         GUOMI_CANN_CHECK(d_dig.alloc((size_t)N * 32u));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(N, n_cores, blks, sl)));
         cann_impl::launch_sm3_fill_random(d_msgs.get(), total_bytes / 4, 0x534D3333u, n_cores, s);
         GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
 
         auto r3 = cann::run_cann_benchmark("SM3 Full-Msg Padded (128 MiB)", (size_t)N, (double)total_bytes,
             [&](aclrtStream st) {
-                cann_impl::launch_sm3_uniform_msg(d_msgs.get(), d_dig.get(), N, L, n_cores, st);
+                cann_impl::launch_sm3_uniform_msg(d_msgs.get(), d_dig.get(), d_ws.get(), N, L, n_cores, st);
             }, 5, runs, s);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.median_ms, r3.p95_ms,
@@ -316,7 +328,7 @@ void run_sm3_benchmark(int runs) {
             if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg"; rec.kernel_path = "AscendC-Uniform-1024L";
+        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg"; rec.kernel_path = "AscendC-Uniform-L2W-3072L";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)N; rec.n_unique = (size_t)N;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;

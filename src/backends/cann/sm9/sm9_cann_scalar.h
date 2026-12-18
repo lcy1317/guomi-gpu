@@ -141,7 +141,7 @@ __aicore__ inline void s_fp_from_m256(U256s& r, const U256s& a) {
     U256s one = {{1u,0,0,0,0,0,0,0}}; s_fp_mul(r, a, one);
 }
 __aicore__ __attribute__((noinline)) void s_fp_inv_m256(U256s& r, const U256s& a) {
-    mont_inv_fermat_s(r, a, SM9_Q_U32, SM9_Q_R1_U32, SM9_Q_INV32);
+    mont_inv_egcd_s(r, a, SM9_Q_U32, SM9_Q_R2_U32);
 }
 __aicore__ inline void s_fn_add(U256s& r, const U256s& a, const U256s& b) { mod_add(r, a, b, SM9_N_U32); }
 __aicore__ inline void s_fn_sub(U256s& r, const U256s& a, const U256s& b) { mod_sub(r, a, b, SM9_N_U32); }
@@ -149,7 +149,7 @@ __aicore__ __attribute__((noinline)) void s_fn_mul(U256s& r, const U256s& a, con
     mont_mul_s(r, a, b, SM9_N_U32, SM9_N_INV32);
 }
 __aicore__ __attribute__((noinline)) void s_fn_inv_m256(U256s& r, const U256s& a) {
-    mont_inv_fermat_s(r, a, SM9_N_U32, SM9_N_R1_U32, SM9_N_INV32);
+    mont_inv_egcd_s(r, a, SM9_N_U32, SM9_N_R2_U32);
 }
 
 // Convert Mont-2^256 (a * 2^256) -> Mont-2^260 (a * 2^260) via 4 doublings mod Q (ZERO mults!)
@@ -575,14 +575,31 @@ __aicore__ inline void glv_neg3_s(uint64_t a[3]) {
     a[0] = r[0]; a[1] = r[1]; a[2] = r[2];
 }
 
+// Fast exact high-256 of k * b where b has only NB non-zero 32-bit words
+template <int NB>
+__aicore__ inline void u256_mul_hi_nw_s(U256s& hi, const U256s& a, const uint32_t b[NB]) {
+    uint32_t acc[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+    for (int j = 0; j < NB; ++j) {
+        uint64_t bj = b[j];
+        uint64_t cy = 0ULL;
+        for (int i = 0; i < 8; ++i) {
+            uint64_t prod = (uint64_t)a.v[i] * bj + acc[i + j] + cy;
+            acc[i + j] = (uint32_t)prod;
+            cy = prod >> 32;
+        }
+        acc[j + 8] = (uint32_t)cy;
+    }
+    for (int i = 0; i < 8; ++i) hi.v[i] = acc[i + 8];
+}
+
 __aicore__ __attribute__((noinline)) void glv_decompose_g1_s(uint64_t d1[3], bool& neg1,
                                                              uint64_t d2[3], bool& neg2,
                                                              const U256s& k) {
-    const U256s g1 = {{0xF17B78D1u, 0x0DB20A88u, 1u, 0u, 0u, 0u, 0u, 0u}};
-    const U256s g2 = {{0x8B6E04A9u, 0x7600F27Cu, 0x10C41C30u, 0x2F684BDAu, 1u, 0u, 0u, 0u}};
+    const uint32_t g1[3] = {0xF17B78D1u, 0x0DB20A88u, 1u};
+    const uint32_t g2[5] = {0x8B6E04A9u, 0x7600F27Cu, 0x10C41C30u, 0x2F684BDAu, 1u};
     U256s u1_u, u2_u;
-    u256_mul_hi_s(u1_u, k, g1);
-    u256_mul_hi_s(u2_u, k, g2);
+    u256_mul_hi_nw_s<3>(u1_u, k, g1);
+    u256_mul_hi_nw_s<5>(u2_u, k, g2);
     uint64_t u1_0 = ((uint64_t)u1_u.v[1] << 32) | u1_u.v[0], u1_1 = (uint64_t)u1_u.v[2];
     uint64_t u2_0 = ((uint64_t)u2_u.v[1] << 32) | u2_u.v[0];
     uint64_t u2_1 = ((uint64_t)u2_u.v[3] << 32) | u2_u.v[2];
@@ -604,57 +621,82 @@ __aicore__ __attribute__((noinline)) void glv_decompose_g1_s(uint64_t d1[3], boo
     neg2 = ((d2[2] >> 63) != 0ULL); if (neg2) glv_neg3_s(d2);
 }
 
-static constexpr int8_t SM9_GLS_CVP_S[20][8] = {
-    {-2,-1, 1,-1,  0,-1, 0, 0}, {-1,-1,-1, 2, -1, 0, 0, 0}, { 2, 0, 2, 0,  1, 0, 0, 1}, { 0,-2, 0,-2,  1,-1,-1, 0},
-    {-3,-2, 0, 1, -1,-1, 0, 0}, {-1, 0, 2,-3,  1,-1, 0, 0}, { 1,-1, 1, 2,  0, 0, 0, 1}, {-1,-3,-1, 0,  0,-1,-1, 0},
-    { 0,-1, 3,-1,  1,-1, 0, 1}, { 2,-1,-1,-1,  1, 0,-1, 0}, { 2,-2, 2,-2,  2,-1,-1, 1}, { 2, 2, 2, 2,  0, 1, 1, 1},
-    { 1,-2,-2, 1,  0, 0,-1, 0}, { 1,-3, 1, 0,  1,-1,-1, 1}, {-1,-2, 2, 1,  0,-1, 0, 1}, { 0, 1, 3, 1,  0, 0, 1, 1},
-    { 3, 0, 0,-3,  2, 0,-1, 0}, {-1, 0, 2, 3, -1, 0, 1, 1}, { 3, 0, 0, 3,  0, 1, 0, 1}, { 3,-2, 0, 1,  1, 0,-1, 1},
+// Precomputed 20 x 4 exact CVP lattice vectors v[idx][j] = m*T + d (ZERO muls in CVP loop!)
+static constexpr U128s SM9_GLS_CVP_V[20][4] = {
+    {{0x3FFFFFFFFF4E0CECULL,0xFFFFFFFFFFFFFFFFULL}, {0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x600000000058F98AULL,0x0000000000000000ULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}},
+    {{0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0xC000000000B1F314ULL,0x0000000000000000ULL}},
+    {{0xC000000000B1F315ULL,0x0000000000000000ULL}, {0x0000000000000000ULL,0x0000000000000000ULL}, {0xC000000000B1F314ULL,0x0000000000000000ULL}, {0x0000000000000001ULL,0x0000000000000000ULL}},
+    {{0x0000000000000001ULL,0x0000000000000000ULL}, {0x3FFFFFFFFF4E0CEBULL,0xFFFFFFFFFFFFFFFFULL}, {0xFFFFFFFFFFFFFFFFULL,0xFFFFFFFFFFFFFFFFULL}, {0x3FFFFFFFFF4E0CECULL,0xFFFFFFFFFFFFFFFFULL}},
+    {{0xDFFFFFFFFEF51361ULL,0xFFFFFFFFFFFFFFFEULL}, {0x3FFFFFFFFF4E0CEBULL,0xFFFFFFFFFFFFFFFFULL}, {0x0000000000000000ULL,0x0000000000000000ULL}, {0x600000000058F98AULL,0x0000000000000000ULL}},
+    {{0x9FFFFFFFFFA70677ULL,0xFFFFFFFFFFFFFFFFULL}, {0xFFFFFFFFFFFFFFFFULL,0xFFFFFFFFFFFFFFFFULL}, {0xC000000000B1F314ULL,0x0000000000000000ULL}, {0xDFFFFFFFFEF51362ULL,0xFFFFFFFFFFFFFFFEULL}},
+    {{0x600000000058F98AULL,0x0000000000000000ULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0x600000000058F98AULL,0x0000000000000000ULL}, {0xC000000000B1F315ULL,0x0000000000000000ULL}},
+    {{0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0xDFFFFFFFFEF51361ULL,0xFFFFFFFFFFFFFFFEULL}, {0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x0000000000000000ULL,0x0000000000000000ULL}},
+    {{0x0000000000000001ULL,0x0000000000000000ULL}, {0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x20000000010AEC9EULL,0x0000000000000001ULL}, {0x9FFFFFFFFFA70677ULL,0xFFFFFFFFFFFFFFFFULL}},
+    {{0xC000000000B1F315ULL,0x0000000000000000ULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}},
+    {{0xC000000000B1F316ULL,0x0000000000000000ULL}, {0x3FFFFFFFFF4E0CEBULL,0xFFFFFFFFFFFFFFFFULL}, {0xC000000000B1F313ULL,0x0000000000000000ULL}, {0x3FFFFFFFFF4E0CEDULL,0xFFFFFFFFFFFFFFFFULL}},
+    {{0xC000000000B1F314ULL,0x0000000000000000ULL}, {0xC000000000B1F315ULL,0x0000000000000000ULL}, {0xC000000000B1F315ULL,0x0000000000000000ULL}, {0xC000000000B1F315ULL,0x0000000000000000ULL}},
+    {{0x600000000058F98AULL,0x0000000000000000ULL}, {0x3FFFFFFFFF4E0CECULL,0xFFFFFFFFFFFFFFFFULL}, {0x3FFFFFFFFF4E0CEBULL,0xFFFFFFFFFFFFFFFFULL}, {0x600000000058F98AULL,0x0000000000000000ULL}},
+    {{0x600000000058F98BULL,0x0000000000000000ULL}, {0xDFFFFFFFFEF51361ULL,0xFFFFFFFFFFFFFFFEULL}, {0x600000000058F989ULL,0x0000000000000000ULL}, {0x0000000000000001ULL,0x0000000000000000ULL}},
+    {{0x9FFFFFFFFFA70676ULL,0xFFFFFFFFFFFFFFFFULL}, {0x3FFFFFFFFF4E0CEBULL,0xFFFFFFFFFFFFFFFFULL}, {0xC000000000B1F314ULL,0x0000000000000000ULL}, {0x600000000058F98BULL,0x0000000000000000ULL}},
+    {{0x0000000000000000ULL,0x0000000000000000ULL}, {0x600000000058F98AULL,0x0000000000000000ULL}, {0x20000000010AEC9FULL,0x0000000000000001ULL}, {0x600000000058F98BULL,0x0000000000000000ULL}},
+    {{0x20000000010AECA0ULL,0x0000000000000001ULL}, {0x0000000000000000ULL,0x0000000000000000ULL}, {0xFFFFFFFFFFFFFFFFULL,0xFFFFFFFFFFFFFFFFULL}, {0xDFFFFFFFFEF51362ULL,0xFFFFFFFFFFFFFFFEULL}},
+    {{0x9FFFFFFFFFA70675ULL,0xFFFFFFFFFFFFFFFFULL}, {0x0000000000000000ULL,0x0000000000000000ULL}, {0xC000000000B1F315ULL,0x0000000000000000ULL}, {0x20000000010AEC9FULL,0x0000000000000001ULL}},
+    {{0x20000000010AEC9EULL,0x0000000000000001ULL}, {0x0000000000000001ULL,0x0000000000000000ULL}, {0x0000000000000000ULL,0x0000000000000000ULL}, {0x20000000010AEC9FULL,0x0000000000000001ULL}},
+    {{0x20000000010AEC9FULL,0x0000000000000001ULL}, {0x3FFFFFFFFF4E0CECULL,0xFFFFFFFFFFFFFFFFULL}, {0xFFFFFFFFFFFFFFFFULL,0xFFFFFFFFFFFFFFFFULL}, {0x600000000058F98BULL,0x0000000000000000ULL}},
 };
 
-__aicore__ inline U128s gls_mul_rnd_s(const U256s& k, const U256s& g) {
-    U256s hi; u256_mul_hi_s(hi, k, g);
+__aicore__ inline U128s gls_rnd_hi_s(const U256s& hi) {
     U128s v = {((uint64_t)hi.v[3] << 32) | hi.v[2], ((uint64_t)hi.v[5] << 32) | hi.v[4]};
     return add128_s(v, {(uint64_t)(hi.v[1] >> 31), 0ULL});
+}
+__aicore__ inline U128s gls_mul_rnd_s(const U256s& k, const U256s& g) {
+    U256s hi; u256_mul_hi_s(hi, k, g);
+    return gls_rnd_hi_s(hi);
 }
 __aicore__ inline U128s gls_max4_s(const U128s a[4]) {
     U128s m = abs128_s(a[0]);
     for (int j = 1; j < 4; ++j) { U128s aj = abs128_s(a[j]); if (cmp128_u_s(aj, m) > 0) m = aj; }
     return m;
 }
+__aicore__ inline U128s dbl128_s(U128s a) {
+    return {a.lo << 1, (a.hi << 1) | (a.lo >> 63)};
+}
 
 __aicore__ __attribute__((noinline)) void gls_decompose_4d_cvp_s(uint64_t k_abs[4], bool k_neg[4], const U256s& k) {
     const U256s g0 = {{0x210396A3u,0x72EDBC8Eu,0x005A094Eu,0x7EE62E24u,0xE3EC39C4u,0x097BA41Au,0xC6B2FE2Du,0x71C71C71u}};
     const U256s g1 = {{0x09BE79EEu,0x80F6F61Au,0x879C4CE6u,0xF80D28DFu,0xE3EC39C3u,0x097BA41Au,0xC6B2FE2Du,0x71C71C71u}};
     const U256s g2 = {{0xF0ABCA5Au,0x40A22407u,0x83CA9524u,0x7A195F42u,0xB7145757u,0xE38EFC5Bu,0x8D65FC58u,0xE38E38E3u}};
-    const U256s g3 = {{0x19E19311u,0x4B859AF4u,0xF17B78D1u,0x0DB20A88u,0x00000001u,0u,0u,0u}};
+    const uint32_t g3_5[5] = {0x19E19311u,0x4B859AF4u,0xF17B78D1u,0x0DB20A88u,0x00000001u};
+    U256s hi3; u256_mul_hi_nw_s<5>(hi3, k, g3_5);
     U128s u0 = gls_mul_rnd_s(k, g0), u1 = gls_mul_rnd_s(k, g1);
-    U128s u2 = neg128_s(gls_mul_rnd_s(k, g2)), u3 = neg128_s(gls_mul_rnd_s(k, g3));
-    const uint64_t T = 0x600000000058F98AULL, T1 = T + 1ULL, T2 = 2ULL * T, T21 = 2ULL * T + 1ULL;
+    U128s u2 = neg128_s(gls_mul_rnd_s(k, g2)), u3 = neg128_s(gls_rnd_hi_s(hi3));
+    const uint64_t T = 0x600000000058F98AULL;
+    // Share ONLY 4 mul128_u64_s calls instead of 12!
+    U128s p0 = mul128_u64_s(u0, T), p1 = mul128_u64_s(u1, T);
+    U128s p2 = mul128_u64_s(u2, T), p3 = mul128_u64_s(u3, T);
+    U128s p0_2 = dbl128_s(p0), p1_2 = dbl128_s(p1), p2_2 = dbl128_s(p2), p3_2 = dbl128_s(p3);
     U128s klo = {((uint64_t)k.v[1] << 32) | k.v[0], ((uint64_t)k.v[3] << 32) | k.v[2]};
     U128s ks[4];
-    ks[0] = sub128_s(klo, sub128_s(sub128_s(add128_s(mul128_u64_s(u0, T21), u1), mul128_u64_s(u2, T2)), mul128_u64_s(u3, T1)));
-    ks[1] = add128_s(add128_s(mul128_u64_s(u1, T21), mul128_u64_s(u2, T1)), mul128_u64_s(u3, T));
-    ks[2] = add128_s(sub128_s(add128_s(neg128_s(mul128_u64_s(u0, T2)), u1), mul128_u64_s(u2, T)), mul128_u64_s(u3, T));
-    ks[3] = sub128_s(add128_s(add128_s(neg128_s(u0), mul128_u64_s(u1, T2)), mul128_u64_s(u2, T)), mul128_u64_s(u3, T2));
+    ks[0] = sub128_s(klo, sub128_s(sub128_s(add128_s(add128_s(p0_2, u0), u1), p2_2), add128_s(p3, u3)));
+    ks[1] = add128_s(add128_s(add128_s(p1_2, u1), add128_s(p2, u2)), p3);
+    ks[2] = add128_s(sub128_s(add128_s(neg128_s(p0_2), u1), p2), p3);
+    ks[3] = sub128_s(add128_s(add128_s(neg128_s(u0), p1_2), p2), p3_2);
 
     const U128s thresh = {0x9003000000000000ULL, 0ULL};
     U128s bm = gls_max4_s(ks);
     if (cmp128_u_s(bm, thresh) > 0) {
         U128s best[4] = {ks[0], ks[1], ks[2], ks[3]};
         for (int idx = 0; idx < 20; ++idx) {
-            U128s v[4];
+            const U128s* v = SM9_GLS_CVP_V[idx];
+            U128s cm_s[4], cm_a[4];
             for (int j = 0; j < 4; ++j) {
-                int m = (int)SM9_GLS_CVP_S[idx][j], d = (int)SM9_GLS_CVP_S[idx][4 + j];
-                U128s mt = (m >= 0) ? mul128_u64_s({T, 0ULL}, (uint64_t)m) : neg128_s(mul128_u64_s({T, 0ULL}, (uint64_t)(-m)));
-                v[j] = (d >= 0) ? add128_s(mt, {(uint64_t)d, 0ULL}) : sub128_s(mt, {(uint64_t)(-d), 0ULL});
+                cm_s[j] = sub128_s(ks[j], v[j]);
+                cm_a[j] = add128_s(ks[j], v[j]);
             }
-            for (int sgn = 0; sgn < 2; ++sgn) {
-                U128s c[4];
-                for (int j = 0; j < 4; ++j) c[j] = sgn ? add128_s(ks[j], v[j]) : sub128_s(ks[j], v[j]);
-                U128s cm = gls_max4_s(c);
-                if (cmp128_u_s(cm, bm) < 0) { bm = cm; for (int j = 0; j < 4; ++j) best[j] = c[j]; }
-            }
+            U128s ms = gls_max4_s(cm_s);
+            if (cmp128_u_s(ms, bm) < 0) { bm = ms; for (int j = 0; j < 4; ++j) best[j] = cm_s[j]; }
+            U128s ma = gls_max4_s(cm_a);
+            if (cmp128_u_s(ma, bm) < 0) { bm = ma; for (int j = 0; j < 4; ++j) best[j] = cm_a[j]; }
             if (cmp128_u_s(bm, thresh) <= 0) break;
         }
         for (int j = 0; j < 4; ++j) ks[j] = best[j];

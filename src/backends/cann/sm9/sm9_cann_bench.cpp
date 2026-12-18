@@ -504,7 +504,7 @@ void run_sm9_full_benchmark(int runs) {
     // ==================== Tier-2 Device-Resident Schemes ====================
     // 1. SM9-IBS KeyGen (H1 + inv + [t2]P1)
     BenchResult res_ibs_kg = cann::run_cann_benchmark("SM9-IBS KeyGen", N_PM, 0, [&](aclrtStream st){
-        launch_sm9_keygen_scalars(d_t2.get(), d_idsA.get(), HID_SIGN, d_km.get(), N_PM, cores, st);
+        launch_sm9_keygen_scalars(d_t2.get(), d_idsA.get(), HID_SIGN, d_km.get(), d_l2.get(), N_PM, cores, st);
         launch_sm9_g1_fixed_pmul(d_P.get(), d_t2.get(), d_tbl_g1.get(), d_l2.get(), N_PM, cores, st);
     }, 2, runs);
     launch_sm9_ref_g1_pmul(d_chk_g1.get(), nullptr, d_t2.get(), CHK, s);
@@ -522,10 +522,10 @@ void run_sm9_full_benchmark(int runs) {
     BenchResult res_ibs_ver_full = cann::run_cann_benchmark("SM9-IBS Verify (Full H1+P)", N_PAIR, 0, [&](aclrtStream st){
         launch_sm9_h1_32_batch(d_t2.get(), d_idsA.get(), HID_SIGN, N_PAIR, cores, st);
         launch_sm9_g2_fixed_pmul(d_Q.get(), d_t2.get(), d_tbl_g2.get(), d_l2.get(), N_PAIR, cores, st);
-        launch_sm9_g2_add_const(d_Q.get(), d_PpubS.get(), N_PAIR, cores, st);
+        launch_sm9_g2_add_const(d_Q.get(), d_PpubS.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_gt_fixed_exp(d_T.get(), d_h.get(), d_tbl_gt.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_pairing_batch(d_U.get(), d_C.get(), d_Q.get(), d_l2.get(), N_PAIR, cores, st);
-        launch_sm9_ibs_verify_finish(d_ok.get(), d_U.get(), d_T.get(), d_idsB.get(), d_h.get(), N_PAIR, cores, st);
+        launch_sm9_ibs_verify_finish(d_ok.get(), d_U.get(), d_T.get(), d_idsB.get(), d_h.get(), d_l2.get(), N_PAIR, cores, st);
     }, 2, runs);
     std::vector<uint8_t> h_ok(N_PAIR, 0u);
     GUOMI_CANN_CHECK(aclrtMemcpy(h_ok.data(), N_PAIR, d_ok.get(), N_PAIR, ACL_MEMCPY_DEVICE_TO_HOST));
@@ -535,12 +535,12 @@ void run_sm9_full_benchmark(int runs) {
     BenchResult res_ibs_ver = cann::run_cann_benchmark("SM9-IBS Verify (cached P)", N_PAIR, 0, [&](aclrtStream st){
         launch_sm9_gt_fixed_exp(d_T.get(), d_h.get(), d_tbl_gt.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_pairing_batch(d_U.get(), d_C.get(), d_Q.get(), d_l2.get(), N_PAIR, cores, st);
-        launch_sm9_ibs_verify_finish(d_ok.get(), d_U.get(), d_T.get(), d_idsB.get(), d_h.get(), N_PAIR, cores, st);
+        launch_sm9_ibs_verify_finish(d_ok.get(), d_U.get(), d_T.get(), d_idsB.get(), d_h.get(), d_l2.get(), N_PAIR, cores, st);
     }, 2, runs);
 
     // 5. SM9-IBE KeyGen (H1 + inv + [t2]P2)
     BenchResult res_ibe_kg = cann::run_cann_benchmark("SM9-IBE KeyGen", N_PM, 0, [&](aclrtStream st){
-        launch_sm9_keygen_scalars(d_t2.get(), d_idsA.get(), HID_ENC, d_km.get(), N_PM, cores, st);
+        launch_sm9_keygen_scalars(d_t2.get(), d_idsA.get(), HID_ENC, d_km.get(), d_l2.get(), N_PM, cores, st);
         launch_sm9_g2_fixed_pmul(d_Q.get(), d_t2.get(), d_tbl_g2.get(), d_l2.get(), N_PM, cores, st);
     }, 2, runs);
     launch_sm9_ref_g2_pmul(d_chk_g2.get(), nullptr, d_t2.get(), CHK, s);
@@ -552,7 +552,7 @@ void run_sm9_full_benchmark(int runs) {
     BenchResult res_ibe_enc_full = cann::run_cann_benchmark("SM9-IBE Encap (Full H1+QB)", N_PAIR, 0, [&](aclrtStream st){
         launch_sm9_h1_32_batch(d_t2.get(), d_idsA.get(), HID_ENC, N_PAIR, cores, st);
         launch_sm9_g1_fixed_pmul(d_P.get(), d_t2.get(), d_tbl_g1.get(), d_l2.get(), N_PAIR, cores, st);
-        launch_sm9_g1_add_const(d_P.get(), d_PpubE.get(), N_PAIR, cores, st);
+        launch_sm9_g1_add_const(d_P.get(), d_PpubE.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_g1_unknown_pmul(d_C.get(), d_P.get(), d_ks.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_gt_fixed_exp(d_T.get(), d_ks.get(), d_tbl_gt.get(), d_l2.get(), N_PAIR, cores, st);
         launch_sm9_ibe_kdf_32(d_K1.get(), d_C.get(), d_T.get(), d_idsA.get(), N_PAIR, cores, st);

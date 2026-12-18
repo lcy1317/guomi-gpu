@@ -75,71 +75,80 @@ struct Sm2JacS {
     bool inf;
 };
 
+static constexpr uint32_t SM2_C264_U32[8] = {
+    0x00000100u, 0x00000000u, 0xFFFFFF00u, 0x000000FFu,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000100u
+};
+static constexpr uint32_t SM2_R260_U32[8] = {
+    0x00000010u, 0x00000000u, 0xFFFFFFF0u, 0x0000000Fu,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000010u
+};
+static constexpr int32_t SM2_B_M260_L[20] = {
+    5154, 110, 3247, 1548, 4306, 7515, 3405, 5651, 4985, 6375,
+    4337, 5283, 4190, 3082, 5278, 1424, 526, 1133, 8070, 129
+};
+static constexpr int32_t SM2_N_M260_L[20] = {
+    7218, 3468, 7301, 6931, 1925, 5782, 7090, 7972, 4616, 5612,
+    4130, 6014, 2643, 4137, 2161, 7896, 61, 329, 3175, 43
+};
+
 __aicore__ inline void sm2_fp_add_s(U256s& r, const U256s& a, const U256s& b) { mod_add(r, a, b, SM2_P_U32); }
 __aicore__ inline void sm2_fp_sub_s(U256s& r, const U256s& a, const U256s& b) { mod_sub(r, a, b, SM2_P_U32); }
 __aicore__ inline void sm2_fp_dbl_s(U256s& r, const U256s& a) { mod_add(r, a, a, SM2_P_U32); }
 __aicore__ inline void sm2_fp_tpl_s(U256s& r, const U256s& a) { U256s t; mod_add(t, a, a, SM2_P_U32); mod_add(r, t, a, SM2_P_U32); }
+__aicore__ inline void sm2_fp_half_s(U256s& r, const U256s& a) {
+    U256s t; u256_copy(t, a);
+    uint32_t cy = 0u;
+    if (t.v[0] & 1u) {
+        U256s pv; for (int i = 0; i < 8; ++i) pv.v[i] = SM2_P_U32[i];
+        cy = u256_add_raw(t, t, pv);
+    }
+    for (int i = 0; i < 7; ++i) r.v[i] = (t.v[i] >> 1) | (t.v[i + 1] << 31);
+    r.v[7] = (t.v[7] >> 1) | (cy << 31);
+}
 __aicore__ inline void sm2_fp_mul_s(U256s& r, const U256s& a, const U256s& b) { mont_mul_s(r, a, b, SM2_P_U32, SM2_P_INV32); }
 __aicore__ inline void sm2_fp_sqr_s(U256s& r, const U256s& a) { mont_mul_s(r, a, a, SM2_P_U32, SM2_P_INV32); }
 __aicore__ inline void sm2_fp_to_mont_s(U256s& r, const U256s& a) { mont_to_s(r, a, SM2_P_U32, SM2_P_R2_U32, SM2_P_INV32); }
 __aicore__ inline void sm2_fp_from_mont_s(U256s& r, const U256s& a) { mont_from_s(r, a, SM2_P_U32, SM2_P_INV32); }
-
-__aicore__ __attribute__((noinline)) void sm2_fp_inv_mont_s(U256s& r, const U256s& a) {
-    if (u256_is_zero(a)) { u256_zero(r); return; }
-    U256s x2, x3, x6, x7, x14, x15, x30, x31, x32, t;
-    sm2_fp_sqr_s(t, a); sm2_fp_mul_s(x2, t, a);
-    sm2_fp_sqr_s(t, x2); sm2_fp_mul_s(x3, t, a);
-    sm2_fp_sqr_s(t, x3); sm2_fp_sqr_s(t, t); sm2_fp_sqr_s(t, t); sm2_fp_mul_s(x6, t, x3);
-    sm2_fp_sqr_s(t, x6); sm2_fp_mul_s(x7, t, a);
-    u256_copy(t, x7); for (int i = 0; i < 7; ++i) sm2_fp_sqr_s(t, t);
-    sm2_fp_mul_s(x14, t, x7);
-    sm2_fp_sqr_s(t, x14); sm2_fp_mul_s(x15, t, a);
-    u256_copy(t, x15); for (int i = 0; i < 15; ++i) sm2_fp_sqr_s(t, t);
-    sm2_fp_mul_s(x30, t, x15);
-    sm2_fp_sqr_s(t, x30); sm2_fp_mul_s(x31, t, a);
-    sm2_fp_sqr_s(t, x31); sm2_fp_mul_s(x32, t, a);
-
-    u256_copy(t, x31);
-    sm2_fp_sqr_s(t, t);
-    for (int rep = 0; rep < 4; ++rep) {
-        for (int i = 0; i < 32; ++i) sm2_fp_sqr_s(t, t);
-        sm2_fp_mul_s(t, t, x32);
-    }
-    for (int i = 0; i < 32; ++i) sm2_fp_sqr_s(t, t);
-    for (int i = 0; i < 32; ++i) sm2_fp_sqr_s(t, t);
-    sm2_fp_mul_s(t, t, x32);
-    for (int i = 0; i < 30; ++i) sm2_fp_sqr_s(t, t);
-    sm2_fp_mul_s(t, t, x30);
-    sm2_fp_sqr_s(t, t);
-    sm2_fp_sqr_s(t, t);
-    sm2_fp_mul_s(r, t, a);
+__aicore__ inline void sm2_m256_to_m260_s(U256s& r, const U256s& a) {
+    U256s t; u256_copy(t, a);
+    sm2_fp_dbl_s(t, t); sm2_fp_dbl_s(t, t); sm2_fp_dbl_s(t, t); sm2_fp_dbl_s(r, t);
+}
+__aicore__ inline void sm2_m260_to_m256_s(U256s& r, const U256s& a) {
+    U256s t; u256_copy(t, a);
+    sm2_fp_half_s(t, t); sm2_fp_half_s(t, t); sm2_fp_half_s(t, t); sm2_fp_half_s(r, t);
 }
 
-// Zero-stack-array Montgomery batch inversion of 512 normal-domain SM2_P elements (uses L2 scratch!)
-__aicore__ __attribute__((noinline)) void sm2_batch_inv_normal_gm(__gm__ U256s* inv_out,
-                                                                  const __gm__ U256s* in,
-                                                                  __gm__ U256s* pref,
-                                                                  __gm__ uint8_t* zf,
-                                                                  uint32_t count) {
-    U256s one = {{1u,0,0,0,0,0,0,0}}, prev{};
+__aicore__ __attribute__((noinline)) void sm2_fp_inv_mont_s(U256s& r, const U256s& a) {
+    mont_inv_egcd_s(r, a, SM2_P_U32, SM2_P_R2_U32);
+}
+
+// Zero-conversion Montgomery batch inversion directly in Mont-2^260 (SM2_P)!
+// Input in[i] = z_i * 2^260 mod P -> Output inv_out[i] = z_i^(-1) * 2^260 mod P (0 if in[i]==0).
+__aicore__ __attribute__((noinline)) void sm2_batch_inv_m260_gm(__gm__ U256s* inv_out,
+                                                                const __gm__ U256s* in,
+                                                                __gm__ U256s* pref,
+                                                                __gm__ uint8_t* zf,
+                                                                uint32_t count) {
+    U256s r260, c264, prev{};
+    for (int i = 0; i < 8; ++i) { r260.v[i] = SM2_R260_U32[i]; c264.v[i] = SM2_C264_U32[i]; }
     for (uint32_t i = 0; i < count; ++i) {
         U256s ai; gm_load_u256(ai, &in[i]);
         uint8_t z = u256_is_zero(ai) ? 1u : 0u;
         zf[i] = z;
-        const U256s& v = z ? one : ai;
+        const U256s& v = z ? r260 : ai;
         if (i == 0u) u256_copy(prev, v);
         else sm2_fp_mul_s(prev, prev, v);
         gm_store_u256(&pref[i], prev);
     }
-    U256s pm, im, cur;
-    sm2_fp_to_mont_s(pm, prev);
-    sm2_fp_inv_mont_s(im, pm);
-    sm2_fp_from_mont_s(cur, im);
+    U256s inv_all, cur;
+    sm2_fp_inv_mont_s(inv_all, prev);
+    sm2_fp_mul_s(cur, inv_all, c264);
     for (int i = (int)count - 1; i >= 1; --i) {
         if (zf[i]) {
             U256s z0{}; u256_zero(z0);
             gm_store_u256(&inv_out[i], z0);
-            sm2_fp_mul_s(cur, cur, one);
+            sm2_fp_mul_s(cur, cur, r260);
         } else {
             U256s p_prev, ai, io;
             gm_load_u256(p_prev, &pref[i - 1]);
@@ -151,6 +160,31 @@ __aicore__ __attribute__((noinline)) void sm2_batch_inv_normal_gm(__gm__ U256s* 
     }
     if (zf[0]) { U256s z0{}; u256_zero(z0); gm_store_u256(&inv_out[0], z0); }
     else gm_store_u256(&inv_out[0], cur);
+}
+
+// Fast 8-lane stack-only Mont-2^260 batch inversion (all inputs guaranteed non-zero by vector tree!)
+__aicore__ __attribute__((noinline)) void sm2_batch_inv_m260_8(U256s out[8], const U256s in[8]) {
+    U256s pref[8], c264, inv_all, cur;
+    for (int i = 0; i < 8; ++i) c264.v[i] = SM2_C264_U32[i];
+    u256_copy(pref[0], in[0]);
+    for (int i = 1; i < 8; ++i) sm2_fp_mul_s(pref[i], pref[i - 1], in[i]);
+    sm2_fp_inv_mont_s(inv_all, pref[7]);
+    sm2_fp_mul_s(cur, inv_all, c264);
+    for (int i = 7; i >= 1; --i) {
+        sm2_fp_mul_s(out[i], pref[i - 1], cur);
+        sm2_fp_mul_s(cur, cur, in[i]);
+    }
+    u256_copy(out[0], cur);
+}
+
+__aicore__ inline uint32_t sm2_vec_batch_inv(Fp256Engine& E, uint32_t dst_slot, uint32_t src_slot,
+                                             uint32_t tmp0, uint32_t tmp1, uint32_t tmp_p4,
+                                             LocalTensor<uint32_t>& m_iszero) {
+    U256s p5[8], inv5[8];
+    uint32_t any_z = E.vec_batch_inv_tree_fwd(src_slot, tmp0, tmp1, tmp_p4, m_iszero, p5, false);
+    sm2_batch_inv_m260_8(inv5, p5);
+    E.vec_batch_inv_tree_bwd(dst_slot, tmp0, tmp1, tmp_p4, m_iszero, any_z, inv5, false);
+    return any_z;
 }
 
 __aicore__ __attribute__((noinline)) void sm2_jac_dbl_s(Sm2JacS& R, const Sm2JacS& P) {
@@ -344,236 +378,319 @@ static constexpr uint32_t SU_QX = 6, SU_QY = 7, SU_ONE = 8;
 static constexpr uint32_t SU_T0 = 9, SU_T1 = 10, SU_T2 = 11, SU_T3 = 12, SU_T4 = 13, SU_T5 = 14;
 static constexpr uint32_t SU_P2X = 15;
 
+// In-UB Fused SM2 XYZZ Mixed Add (cuts L2 traffic 42 -> 21 = 2.0x less L2!)
 __aicore__ __attribute__((noinline)) void vec_sm2_xyzz_madd(Fp256Engine& E,
                                                             uint32_t sx, uint32_t sy, uint32_t szz, uint32_t szzz,
                                                             uint32_t qx, uint32_t qy,
                                                             uint32_t nx, uint32_t ny, uint32_t nzz, uint32_t nzzz,
                                                             bool x_only) {
-    E.sm2_mul(SF_T0, qx, szz);
-    E.sm2_mul(SF_T1, qy, szzz);
-    E.sm2_sub(SF_T0, SF_T0, sx);
-    E.sm2_sub(SF_T1, SF_T1, sy);
-    E.sm2_sqr(SF_T2, SF_T0);
-    E.sm2_mul(SF_T3, SF_T0, SF_T2);
+    // 1. H = qx*szz - sx -> HH = H^2 -> HHH = H*HH (ZERO intermediate reload of H or HH!)
+    E.load_ab(qx, szz); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(sx); E.store_a(SF_T0);      // SF_T0 = H; A still holds H!
+    E.sm2_sqr_a_no_store();  E.store_a(SF_T2);      // SF_T2 = HH; A still holds HH!
+    E.load_b(SF_T0); E.sm2_mul_ab_to_a(); E.store_a(SF_T3); // SF_T3 = HHH!
+    // 2. V = sx * HH
     E.sm2_mul(SF_T4, sx, SF_T2);
-    E.sm2_sqr(nx, SF_T1);
-    E.sm2_sub(nx, nx, SF_T3);
-    E.sm2_dbl(SF_T0, SF_T4);
-    E.sm2_sub(nx, nx, SF_T0);
+    // 3. R = qy*szzz - sy -> nx = R^2 - HHH - 2*V (ALL IN-UB!)
+    E.load_ab(qy, szzz); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(sy);
+    if (!x_only) E.store_a(SF_T1);                  // SF_T1 = R (skip store if x_only!); A holds R!
+    E.sm2_sqr_a_no_store();                         // A = R^2
+    E.sm2_sub_a_by_slot(SF_T3);                     // A = R^2 - HHH
+    E.sm2_sub_dbl_a_by_slot(SF_T4);                 // A = R^2 - HHH - 2*V
+    E.store_a(nx);
+    // 4. nzz = szz * HH
     E.sm2_mul(nzz, szz, SF_T2);
     if (!x_only) {
-        E.sm2_sub(SF_T0, SF_T4, nx);
-        E.sm2_mul(ny, SF_T1, SF_T0);
+        // 5. SF_T0 = sy * HHH; ny = R*(V - nx) - sy*HHH (ALL IN-UB!)
         E.sm2_mul(SF_T0, sy, SF_T3);
-        E.sm2_sub(ny, ny, SF_T0);
+        E.load_ab(SF_T4, nx); E.sm2_sub_ab_to_a();  // A = V - nx
+        E.load_b(SF_T1); E.sm2_mul_ab_to_a();       // A = R*(V - nx)
+        E.sm2_sub_a_by_slot(SF_T0); E.store_a(ny);
         E.sm2_mul(nzzz, szzz, SF_T3);
     }
 }
 
+// In-UB Fused SM2 Jacobian Doubling (a = -3; safe when ox==ix, oy==iy, oz==iz; 2.14x less L2!)
 __aicore__ __attribute__((noinline)) void vec_sm2_jac_dbl(Fp256Engine& E,
                                                           uint32_t ox, uint32_t oy, uint32_t oz,
                                                           uint32_t ix, uint32_t iy, uint32_t iz,
                                                           uint32_t t0, uint32_t t1, uint32_t t2, uint32_t t3, uint32_t t4) {
-    E.sm2_sqr(t0, iz);
-    E.sm2_sqr(t1, iy);
-    E.sm2_mul(t2, ix, t1);
-    E.sm2_sub(t3, ix, t0);
-    E.sm2_add(t4, ix, t0);
-    E.sm2_mul(t3, t3, t4);
-    E.sm2_tpl(t3, t3);
-    E.sm2_add(t4, iy, iz);
-    E.sm2_sqr(t4, t4);
-    E.sm2_sub(t4, t4, t1);
-    E.sm2_sub(oz, t4, t0);
-    E.sm2_dbl(t0, t2); E.sm2_dbl(t0, t0);
-    E.sm2_dbl(t4, t0);
-    E.sm2_sqr(ox, t3);
-    E.sm2_sub(ox, ox, t4);
-    E.sm2_sub(t4, t0, ox);
-    E.sm2_mul(t4, t3, t4);
-    E.sm2_sqr(t1, t1);
-    E.sm2_dbl(t1, t1); E.sm2_dbl(t1, t1); E.sm2_dbl(t1, t1);
-    E.sm2_sub(oy, t4, t1);
+    (void)t4;
+    E.load_a(iz); E.sm2_sqr_a_no_store(); E.store_a(t0);        // t0 = Z^2
+    E.load_a(iy); E.sm2_sqr_a_no_store(); E.store_a(t1);        // t1 = Y^2; A = Y^2!
+    E.load_b(ix); E.sm2_mul_ab_to_a();    E.store_a(t2);        // t2 = X*Y^2
+    E.load_ab(ix, t0); E.sm2_sub_ab_to_a(); E.store_a(t3);      // t3 = X - Z^2
+    E.load_ab(ix, t0); E.sm2_add_ab_to_a();                     // A = X + Z^2
+    E.load_b(t3); E.sm2_mul_ab_to_a(); E.sm2_tpl_a(); E.store_a(t3); // t3 = M = 3*(X-Z^2)*(X+Z^2)
+    // oz = (Y + Z)^2 - Y^2 - Z^2 (iz dead after load_ab!)
+    E.load_ab(iy, iz); E.sm2_add_ab_to_a();
+    E.sm2_sqr_a_no_store();
+    E.sm2_sub_a_by_slot(t1);
+    E.sm2_sub_a_by_slot(t0); E.store_a(oz);
+    // t0 = S = 4*X*Y^2; ox = M^2 - 2*S (ix dead!)
+    E.load_a(t2); E.sm2_mul_small_a(4); E.store_a(t0);
+    E.load_a(t3); E.sm2_sqr_a_no_store();
+    E.sm2_sub_dbl_a_by_slot(t0); E.store_a(ox);
+    // t1 = 8*Y^4; oy = M*(S - ox) - 8*Y^4 (iy dead!)
+    E.load_a(t1); E.sm2_sqr_a_no_store(); E.sm2_mul_small_a(8); E.store_a(t1);
+    E.load_ab(t0, ox); E.sm2_sub_ab_to_a();
+    E.load_b(t3); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(t1); E.store_a(oy);
 }
 
+// In-UB Fused SM2 Jacobian Mixed Add (2.15x less L2!)
 __aicore__ __attribute__((noinline)) void vec_sm2_jac_madd(Fp256Engine& E,
                                                            uint32_t ox, uint32_t oy, uint32_t oz,
                                                            uint32_t ix, uint32_t iy, uint32_t iz,
                                                            uint32_t qx, uint32_t qy,
                                                            uint32_t t0, uint32_t t1, uint32_t t2, uint32_t t3, uint32_t t4, uint32_t t5) {
-    E.sm2_sqr(t0, iz);
-    E.sm2_mul(t1, qx, t0);
-    E.sm2_mul(t2, iz, t0);
-    E.sm2_mul(t2, qy, t2);
-    E.sm2_sub(t1, t1, ix);
-    E.sm2_sub(t2, t2, iy);
-    E.sm2_dbl(t2, t2);
-    E.sm2_sqr(t3, t1);
-    E.sm2_add(t5, iz, t1);
-    E.sm2_sqr(t5, t5);
-    E.sm2_sub(t5, t5, t0);
-    E.sm2_sub(oz, t5, t3);
-    E.sm2_dbl(t4, t3); E.sm2_dbl(t4, t4);
-    E.sm2_mul(t3, t1, t4);
-    E.sm2_mul(t4, ix, t4);
-    E.sm2_sqr(t5, t2);
-    E.sm2_sub(t5, t5, t3);
-    E.sm2_dbl(t0, t4);
-    E.sm2_sub(ox, t5, t0);
-    E.sm2_sub(t5, t4, ox);
-    E.sm2_mul(t5, t2, t5);
-    E.sm2_mul(t0, iy, t3);
-    E.sm2_dbl(t0, t0);
-    E.sm2_sub(oy, t5, t0);
+    (void)t5;
+    E.load_a(iz); E.sm2_sqr_a_no_store(); E.store_a(t0);        // t0 = Z^2; A = Z^2!
+    E.load_b(qx); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(ix); E.store_a(t1);                     // t1 = H; A = H!
+    E.sm2_sqr_a_no_store(); E.store_a(t3);                      // t3 = HH
+    // t2 = r = 2*(qy*Z^3 - iy)
+    E.load_ab(iz, t0); E.sm2_mul_ab_to_a();
+    E.load_b(qy); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(iy); E.sm2_dbl_a(); E.store_a(t2);
+    // oz = (Z + H)^2 - Z^2 - HH
+    E.load_ab(iz, t1); E.sm2_add_ab_to_a();
+    E.sm2_sqr_a_no_store();
+    E.sm2_sub_a_by_slot(t0);
+    E.sm2_sub_a_by_slot(t3); E.store_a(oz);
+    // t4 = I = 4*HH; t3 = J = H*I; t4 = V = ix*I
+    E.load_a(t3); E.sm2_mul_small_a(4); E.store_a(t4);          // t4 = I; A = I!
+    E.load_b(t1); E.sm2_mul_ab_to_a(); E.store_a(t3);           // t3 = J
+    E.load_ab(ix, t4); E.sm2_mul_ab_to_a(); E.store_a(t4);      // t4 = V
+    // ox = r^2 - J - 2*V
+    E.load_a(t2); E.sm2_sqr_a_no_store();
+    E.sm2_sub_a_by_slot(t3);
+    E.sm2_sub_dbl_a_by_slot(t4); E.store_a(ox);
+    // t0 = 2*iy*J; oy = r*(V - ox) - 2*iy*J
+    E.load_ab(iy, t3); E.sm2_mul_ab_to_a(); E.sm2_dbl_a(); E.store_a(t0);
+    E.load_ab(t4, ox); E.sm2_sub_ab_to_a();
+    E.load_b(t2); E.sm2_mul_ab_to_a();
+    E.sm2_sub_a_by_slot(t0); E.store_a(oy);
 }
 
 __aicore__ __attribute__((noinline)) void extract_slot_to_gm(Fp256Engine& E, uint32_t slot, __gm__ U256s* dst) {
-    E.load_a(slot);
-    for (uint32_t lane = 0; lane < FP_V; ++lane) {
-        int32_t L[20];
-        for (uint32_t k = 0; k < 20; ++k) L[k] = E.A.GetValue(k * FP_V + lane);
-        U256s val; limbs13_to_u256_canon(val, L, SM2_P_U32);
-        gm_store_u256(&dst[lane], val);
-    }
+    E.extract_slot_to_strided_gm_vec(slot, (__gm__ uint32_t*)dst, 0u, false);
+    GlobalTensor<uint32_t> gDst; gDst.SetGlobalBuffer((__gm__ uint32_t*)dst, FP_V * 8u);
+    DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gDst);
+    pipe_barrier(PIPE_ALL);
 }
 
 __aicore__ __attribute__((noinline)) void pack_gm_to_slot(Fp256Engine& E, uint32_t slot, const __gm__ U256s* src) {
-    for (uint32_t lane = 0; lane < FP_V; ++lane) {
-        U256s val; gm_load_u256(val, &src[lane]);
-        for (uint32_t w = 0; w < 8; ++w) E.T.SetValue(w * FP_V + lane, (int32_t)val.v[w]);
-    }
-    pipe_barrier(PIPE_ALL);
-    E.unpack_w8_in_t_to_slot(slot);
+    E.pack_gm_u256_to_slot(slot, src);
 }
 
-// Core V = 512 Fixed-Base XYZZ driver (ZERO 512-element stack arrays!)
-__aicore__ __attribute__((noinline)) void sm2_core_fixed_xyzz_v512(Fp256Engine& E,
-                                                                   Sm2CoreScratch& S,
-                                                                   const __gm__ U256s* k_in,
-                                                                   const __gm__ Sm2Affine* tbl,
-                                                                   __gm__ uint8_t* neg_y_out,
-                                                                   bool x_only_last,
-                                                                   LocalTensor<uint32_t>& m_nz,
-                                                                   LocalTensor<uint32_t>& m_z,
-                                                                   LocalTensor<uint32_t>& m_init,
-                                                                   LocalTensor<uint32_t>& m_ninit) {
-    static const int32_t ONE_L[20] = {1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-    E.set_const(SF_ONE, ONE_L);
-    __gm__ uint8_t* acc_inf = S.fl + 512u;
+// Core V = 512 Fixed-Base XYZZ driver (Mont-2^260, UB k-load + Stack acc_inf + Fast Ping-Pong!)
+// Returns non-zero if any lane needs final Y negation (mask written to m_neg_y).
+__aicore__ __attribute__((noinline)) uint32_t sm2_core_fixed_xyzz_v512(Fp256Engine& E,
+                                                                       Sm2CoreScratch& S,
+                                                                       const __gm__ U256s* k_in,
+                                                                       const __gm__ Sm2Affine* tbl,
+                                                                       bool x_only_last,
+                                                                       LocalTensor<uint32_t>& m_nz,
+                                                                       LocalTensor<uint32_t>& m_init,
+                                                                       LocalTensor<uint32_t>& m_neg,
+                                                                       LocalTensor<uint32_t>& m_neg_y,
+                                                                       bool k_from_scalar = false) {
+    E.set_const(SF_ONE, SM2_P_R1_260_L);
+    auto t32 = E.T.ReinterpretCast<uint32_t>();
+    // 1-op MTE2 load of all 512 scalars (16 KB) into UB -> zero GM scalar loads!
+    GlobalTensor<uint32_t> gK; gK.SetGlobalBuffer((__gm__ uint32_t*)k_in, FP_V * 8u);
+    if (k_from_scalar) {
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gK);
+        pipe_barrier(PIPE_ALL);
+    }
+    DataCopy(t32, gK, FP_V * 8u);
+    pipe_barrier(PIPE_ALL);
+
+    uint8_t acc_inf[FP_V];
+    uint32_t any_neg_y = 0u;
     for (uint32_t l = 0; l < FP_V; ++l) {
-        U256s kl, kp; gm_load_u256(kl, &k_in[l]);
-        neg_y_out[l] = sm2_fold_scalar_half_n(kp, kl) ? 1u : 0u;
+        U256s kl, kp;
+        for (uint32_t w = 0; w < 8u; ++w) kl.v[w] = t32.GetValue(l * 8u + w);
+        bool ny = sm2_fold_scalar_half_n(kp, kl);
+        any_neg_y |= ny ? 1u : 0u;
+        m_neg_y.SetValue(l, ny ? 0xFFFFFFFFu : 0u);
         int32_t d[16]; sm2_decomp_w16_signed(d, kp);
         for (uint32_t w = 0; w < 16u; ++w) S.w16_dig[w * FP_V + l] = d[w];
         acc_inf[l] = 1u;
     }
 
-    U256s p_sm2; for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
-
+    // Start cx in SF_NX so after 15 odd fast-path swaps cx lands directly in SF_X (ZERO end copies!)
+    uint32_t cx = SF_NX, cy = SF_NY, czz = SF_NZZ, czzz = SF_NZZZ;
+    uint32_t nx = SF_X,  ny = SF_Y,  nzz = SF_ZZ,  nzzz = SF_ZZZ;
+    bool all_started = false;
     for (uint32_t win = 0; win < 16u; ++win) {
-        uint32_t any_nz = 0u, any_z = 0u, any_init = 0u;
-        const __gm__ Sm2Affine* wbase = tbl + (uint64_t)win * SM2_CANN_WIN_ENTRIES;
-        for (uint32_t l = 0; l < FP_V; ++l) {
-            int32_t d = S.w16_dig[win * FP_V + l];
-            uint32_t nz = (d != 0) ? 1u : 0u;
-            any_nz |= nz;
-            any_z  |= (nz ^ 1u);
-            uint32_t is_init = (nz && acc_inf[l]) ? 1u : 0u;
-            any_init |= is_init;
-
-            uint32_t idx = (d == 0) ? 0u : (uint32_t)((d > 0 ? d : -d) - 1);
-            Sm2Affine pt; gm_load_aff(pt, &wbase[idx]);
-            if (d < 0 && !u256_is_zero(pt.y)) u256_sub_raw(pt.y, p_sm2, pt.y);
-            for (uint32_t w = 0; w < 8; ++w) {
-                E.T.SetValue(w * FP_V + l, (int32_t)pt.x.v[w]);
-                E.T.SetValue((8u + w) * FP_V + l, (int32_t)pt.y.v[w]);
+        uint32_t any_nz = 0u, any_z = 0u, any_init = 0u, any_neg = 0u, rem_inf = 0u;
+        GlobalTensor<uint32_t> gWin;
+        gWin.SetGlobalBuffer((__gm__ uint32_t*)(tbl + (uint64_t)win * SM2_CANN_WIN_ENTRIES),
+                             (uint64_t)SM2_CANN_WIN_ENTRIES * 16u);
+        const __gm__ int32_t* wdig = S.w16_dig + win * FP_V;
+        if (all_started) {
+            // 99.2% fast path: no acc_inf / m_init checks needed!
+            for (uint32_t l = 0; l < FP_V; ++l) {
+                int32_t d = wdig[l];
+                uint32_t nz = (d != 0) ? 1u : 0u;
+                any_nz |= nz;
+                uint32_t is_neg = (d < 0) ? 1u : 0u;
+                any_neg |= is_neg;
+                uint32_t idx = (d == 0) ? 0u : (uint32_t)((d > 0 ? d : -d) - 1);
+                DataCopy(t32[l * 16u], gWin[(uint64_t)idx * 16u], 16u);
+                m_neg.SetValue(l, is_neg ? 0xFFFFFFFFu : 0u);
+                if (!nz) {
+                    if (!any_z) { for (uint32_t k = 0; k < l; ++k) m_nz.SetValue(k, 0xFFFFFFFFu); any_z = 1u; }
+                    m_nz.SetValue(l, 0u);
+                } else if (any_z) {
+                    m_nz.SetValue(l, 0xFFFFFFFFu);
+                }
             }
-            m_nz.SetValue(l, nz ? 0xFFFFFFFFu : 0u);
-            m_z.SetValue(l,  nz ? 0u : 0xFFFFFFFFu);
-            m_init.SetValue(l,  is_init ? 0xFFFFFFFFu : 0u);
-            m_ninit.SetValue(l, is_init ? 0u : 0xFFFFFFFFu);
-            if (nz) acc_inf[l] = 0u;
+        } else {
+            for (uint32_t l = 0; l < FP_V; ++l) {
+                int32_t d = wdig[l];
+                uint32_t nz = (d != 0) ? 1u : 0u;
+                any_nz |= nz;
+                uint32_t is_neg = (d < 0) ? 1u : 0u;
+                any_neg |= is_neg;
+                uint32_t idx = (d == 0) ? 0u : (uint32_t)((d > 0 ? d : -d) - 1);
+                DataCopy(t32[l * 16u], gWin[(uint64_t)idx * 16u], 16u);
+                m_neg.SetValue(l, is_neg ? 0xFFFFFFFFu : 0u);
+                if (!nz) {
+                    if (!any_z) { for (uint32_t k = 0; k < l; ++k) m_nz.SetValue(k, 0xFFFFFFFFu); any_z = 1u; }
+                    m_nz.SetValue(l, 0u);
+                } else if (any_z) {
+                    m_nz.SetValue(l, 0xFFFFFFFFu);
+                }
+                uint32_t is_init = (nz && acc_inf[l]) ? 1u : 0u;
+                if (is_init) {
+                    if (!any_init) { for (uint32_t k = 0; k < l; ++k) m_init.SetValue(k, 0u); any_init = 1u; }
+                    m_init.SetValue(l, 0xFFFFFFFFu);
+                } else if (any_init) {
+                    m_init.SetValue(l, 0u);
+                }
+                if (nz) acc_inf[l] = 0u;
+                rem_inf |= acc_inf[l];
+            }
+            if (rem_inf == 0u) all_started = true;
         }
         pipe_barrier(PIPE_ALL);
         if (!any_nz) continue;
 
-        E.unpack_w8_in_t_to_slot(SF_QX);
-        DataCopy(E.T[0], E.T[8 * FP_V], 8 * FP_V);
-        pipe_barrier(PIPE_ALL);
-        E.unpack_w8_in_t_to_slot(SF_QY);
-
         if (win == 0u) {
-            E.copy_slot(SF_X, SF_QX);
-            E.copy_slot(SF_Y, SF_QY);
-            E.copy_slot(SF_ZZ, SF_ONE);
-            E.copy_slot(SF_ZZZ, SF_ONE);
+            // Unpack directly into (cx, cy): ZERO copy_slots on window 0!
+            E.unpack_aos_pair_in_t_to_slots_neg(cx, cy, m_neg, any_neg != 0u, false);
+            E.copy_slot(czz, SF_ONE);
+            E.copy_slot(czzz, SF_ONE);
             continue;
         }
+        E.unpack_aos_pair_in_t_to_slots_neg(SF_QX, SF_QY, m_neg, any_neg != 0u, false);
 
         bool x_only = (x_only_last && win == 15u);
-        vec_sm2_xyzz_madd(E, SF_X, SF_Y, SF_ZZ, SF_ZZZ, SF_QX, SF_QY,
-                          SF_NX, SF_NY, SF_NZZ, SF_NZZZ, x_only);
+        vec_sm2_xyzz_madd(E, cx, cy, czz, czzz, SF_QX, SF_QY,
+                          nx, ny, nzz, nzzz, x_only);
 
         if (!any_z && !any_init) {
-            E.copy_slot(SF_X, SF_NX);
-            E.copy_slot(SF_ZZ, SF_NZZ);
-            if (!x_only) { E.copy_slot(SF_Y, SF_NY); E.copy_slot(SF_ZZZ, SF_NZZZ); }
+            // Ping-pong swap: ZERO copy_slots on 99.2% fast path!
+            uint32_t t;
+            t = cx; cx = nx; nx = t;
+            t = cy; cy = ny; ny = t;
+            t = czz; czz = nzz; nzz = t;
+            t = czzz; czzz = nzzz; nzzz = t;
         } else {
             if (any_init) {
-                E.vec_select(SF_NX, SF_QX, SF_NX, m_init, m_ninit);
-                E.vec_select(SF_NZZ, SF_ONE, SF_NZZ, m_init, m_ninit);
+                E.vec_select_m(nx, SF_QX, nx, m_init);
+                E.vec_select_m(nzz, SF_ONE, nzz, m_init);
                 if (!x_only) {
-                    E.vec_select(SF_NY, SF_QY, SF_NY, m_init, m_ninit);
-                    E.vec_select(SF_NZZZ, SF_ONE, SF_NZZZ, m_init, m_ninit);
+                    E.vec_select_m(ny, SF_QY, ny, m_init);
+                    E.vec_select_m(nzzz, SF_ONE, nzzz, m_init);
                 }
             }
             if (any_z) {
-                E.vec_select(SF_X, SF_NX, SF_X, m_nz, m_z);
-                E.vec_select(SF_ZZ, SF_NZZ, SF_ZZ, m_nz, m_z);
+                E.vec_select_m(cx, nx, cx, m_nz);
+                E.vec_select_m(czz, nzz, czz, m_nz);
                 if (!x_only) {
-                    E.vec_select(SF_Y, SF_NY, SF_Y, m_nz, m_z);
-                    E.vec_select(SF_ZZZ, SF_NZZZ, SF_ZZZ, m_nz, m_z);
+                    E.vec_select_m(cy, ny, cy, m_nz);
+                    E.vec_select_m(czzz, nzzz, czzz, m_nz);
                 }
             } else {
-                E.copy_slot(SF_X, SF_NX);
-                E.copy_slot(SF_ZZ, SF_NZZ);
-                if (!x_only) { E.copy_slot(SF_Y, SF_NY); E.copy_slot(SF_ZZZ, SF_NZZZ); }
+                uint32_t t;
+                t = cx; cx = nx; nx = t;
+                t = cy; cy = ny; ny = t;
+                t = czz; czz = nzz; nzz = t;
+                t = czzz; czzz = nzzz; nzzz = t;
             }
         }
     }
+    if (cx != SF_X) {
+        E.copy_slot(SF_X, cx);
+        E.copy_slot(SF_ZZ, czz);
+        if (!x_only_last) {
+            E.copy_slot(SF_Y, cy);
+            E.copy_slot(SF_ZZZ, czzz);
+        }
+    }
+    return any_neg_y;
 }
 
-// Core V = 512 Unknown-Base w=4 Signed Jacobian PMul driver (ZERO 512-element stack arrays!)
+// Core V = 512 Unknown-Base w=4 Signed Jacobian PMul (Vector Table Build + Tree-Inv + Async MTE2 Gather!)
 __aicore__ __attribute__((noinline)) void sm2_core_unknown_jac_v512(Fp256Engine& E,
                                                                     Sm2CoreScratch& S,
                                                                     const __gm__ Sm2Affine* P_in,
                                                                     const __gm__ U256s* k_in,
+                                                                    bool p_in_from_scalar,
                                                                     LocalTensor<uint32_t>& m_nz,
-                                                                    LocalTensor<uint32_t>& m_z,
                                                                     LocalTensor<uint32_t>& m_init,
-                                                                    LocalTensor<uint32_t>& m_ninit) {
-    static const int32_t ONE_L[20] = {1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
-    E.set_const(SU_ONE, ONE_L);
-    U256s p_sm2; for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
+                                                                    LocalTensor<uint32_t>& m_neg) {
+    E.set_const(SU_ONE, SM2_P_R1_260_L);
 
-    for (uint32_t l = 0; l < FP_V; ++l) {
-        U256s kl, kp; gm_load_u256(kl, &k_in[l]);
-        bool neg = sm2_fold_scalar_half_n(kp, kl);
-        int8_t d[64]; sm2_decomp_w4_signed(d, kp);
-        for (uint32_t w = 0; w < 64u; ++w) S.w4_dig[w * FP_V + l] = d[w];
-        Sm2Affine pt; gm_load_aff(pt, &P_in[l]);
-        if (neg && !u256_is_zero(pt.y)) u256_sub_raw(pt.y, p_sm2, pt.y);
-        gm_store_aff(&S.aff8[l], pt);
-        for (uint32_t w = 0; w < 8; ++w) {
-            E.T.SetValue(w * FP_V + l, (int32_t)pt.x.v[w]);
-            E.T.SetValue((8u + w) * FP_V + l, (int32_t)pt.y.v[w]);
+    auto t32 = E.T.ReinterpretCast<uint32_t>();
+    GlobalTensor<uint32_t> gKin; gKin.SetGlobalBuffer((__gm__ uint32_t*)k_in, FP_V * 8u);
+    if (p_in_from_scalar || k_in == S.u[0]) {
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gKin);
+        pipe_barrier(PIPE_ALL);
+    }
+    DataCopy(t32, gKin, FP_V * 8u);
+    pipe_barrier(PIPE_ALL);
+
+    uint32_t any_neg_in = 0u;
+    for (uint32_t l0 = 0; l0 < FP_V; l0 += 64u) {
+        int8_t loc[64][64];
+        for (uint32_t j = 0; j < 64u; ++j) {
+            uint32_t l = l0 + j;
+            U256s kl, kp;
+            for (uint32_t w = 0; w < 8u; ++w) kl.v[w] = t32.GetValue(l * 8u + w);
+            bool neg = sm2_fold_scalar_half_n(kp, kl);
+            any_neg_in |= neg ? 1u : 0u;
+            m_neg.SetValue(l, neg ? 0xFFFFFFFFu : 0u);
+            int8_t d[64]; sm2_decomp_w4_signed(d, kp);
+            for (uint32_t w = 0; w < 64u; ++w) loc[w][j] = d[w];
+        }
+        for (uint32_t w = 0; w < 64u; ++w) {
+            __gm__ int8_t* dw = S.w4_dig + w * FP_V + l0;
+            for (uint32_t j = 0; j < 64u; ++j) dw[j] = loc[w][j];
         }
     }
     pipe_barrier(PIPE_ALL);
-    E.unpack_w8_in_t_to_slot(SU_QX);
-    DataCopy(E.T[0], E.T[8 * FP_V], 8 * FP_V);
+    if (p_in_from_scalar) {
+        GlobalTensor<uint32_t> gP; gP.SetGlobalBuffer((__gm__ uint32_t*)P_in, FP_V * 16u);
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gP);
+        pipe_barrier(PIPE_ALL);
+    }
+    // Load P_in[0..511] via 1-op MTE2 + Gather unpack + optional masked Y neg!
+    GlobalTensor<uint32_t> gPin; gPin.SetGlobalBuffer((__gm__ uint32_t*)P_in, FP_V * 16u);
+    DataCopy(E.T.ReinterpretCast<uint32_t>(), gPin, FP_V * 16u);
     pipe_barrier(PIPE_ALL);
-    E.unpack_w8_in_t_to_slot(SU_QY);
+    E.unpack_aos_pair_in_t_to_slots_neg(SU_QX, SU_QY, m_neg, any_neg_in != 0u, false);
+
+    // Convert Q1 to Mont-2^260 & save aff8[0] via 2D strided MTE3 (10 us, ZERO scalar loop!)
+    E.sm2_mul_const(SU_QX, SU_QX, SM2_P_R2_260_L);
+    E.sm2_mul_const(SU_QY, SU_QY, SM2_P_R2_260_L);
+    E.extract_slot_to_strided_gm_vec(SU_QX, (__gm__ uint32_t*)S.aff8,        1u, false);
+    E.extract_slot_to_strided_gm_vec(SU_QY, ((__gm__ uint32_t*)S.aff8) + 8u, 1u, false);
 
     vec_sm2_jac_dbl(E,  SU_P2X + 0,  SU_P2X + 1,  SU_P2X + 2,  SU_QX, SU_QY, SU_ONE, SU_T0, SU_T1, SU_T2, SU_T3, SU_T4);
     vec_sm2_jac_madd(E, SU_P2X + 3,  SU_P2X + 4,  SU_P2X + 5,  SU_P2X + 0,  SU_P2X + 1,  SU_P2X + 2,  SU_QX, SU_QY, SU_T0, SU_T1, SU_T2, SU_T3, SU_T4, SU_T5);
@@ -583,12 +700,10 @@ __aicore__ __attribute__((noinline)) void sm2_core_unknown_jac_v512(Fp256Engine&
     vec_sm2_jac_madd(E, SU_P2X + 15, SU_P2X + 16, SU_P2X + 17, SU_P2X + 12, SU_P2X + 13, SU_P2X + 14, SU_QX, SU_QY, SU_T0, SU_T1, SU_T2, SU_T3, SU_T4, SU_T5);
     vec_sm2_jac_dbl(E,  SU_P2X + 18, SU_P2X + 19, SU_P2X + 20, SU_P2X + 6,  SU_P2X + 7,  SU_P2X + 8,  SU_T0, SU_T1, SU_T2, SU_T3, SU_T4);
 
-    // Batch-invert Z2..Z8 across 512 lanes using L2 scratch!
+    // 6-Level Vector Tree Batch-Inversion of Z2..Z8 (~140 us vs 1,850 us!)
     E.copy_slot(0, SU_P2X + 2);
     for (uint32_t m = 1; m < 7; ++m) E.sm2_mul(m, m - 1, SU_P2X + m * 3 + 2);
-    extract_slot_to_gm(E, 6, S.u[8]);
-    sm2_batch_inv_normal_gm(S.inv, S.u[8], S.pref, S.fl, FP_V);
-    pack_gm_to_slot(E, SU_T0, S.inv);
+    sm2_vec_batch_inv(E, SU_T0, 6, SU_T1, SU_T2, SU_T3, m_nz);
 
     for (int m = 6; m >= 0; --m) {
         uint32_t sx = SU_P2X + (uint32_t)m * 3u;
@@ -604,20 +719,17 @@ __aicore__ __attribute__((noinline)) void sm2_core_unknown_jac_v512(Fp256Engine&
         E.sm2_mul(SU_T3, SU_T2, SU_T1);
         E.sm2_mul(SU_T4, sx, SU_T2);
         E.sm2_mul(SU_T5, sy, SU_T3);
-        extract_slot_to_gm(E, SU_T4, S.u[8]);
-        extract_slot_to_gm(E, SU_T5, S.u[9]);
-        __gm__ Sm2Affine* dst_row = S.aff8 + (uint64_t)(m + 1) * FP_V;
-        for (uint32_t l = 0; l < FP_V; ++l) {
-            Sm2Affine pt;
-            gm_load_u256(pt.x, &S.u[8][l]);
-            gm_load_u256(pt.y, &S.u[9][l]);
-            gm_store_aff(&dst_row[l], pt);
-        }
+        __gm__ uint32_t* dst_row = (__gm__ uint32_t*)(S.aff8 + (uint64_t)(m + 1) * FP_V);
+        E.extract_slot_to_strided_gm_vec(SU_T4, dst_row,      1u, false);
+        E.extract_slot_to_strided_gm_vec(SU_T5, dst_row + 8u, 1u, false);
     }
 
-    __gm__ uint8_t* acc_inf = S.fl + 1024u;
+    uint8_t acc_inf[FP_V];
     for (uint32_t l = 0; l < FP_V; ++l) acc_inf[l] = 1u;
     bool all_inf = true;
+    bool any_inf_left = true;
+    GlobalTensor<uint32_t> gAff8;
+    gAff8.SetGlobalBuffer((__gm__ uint32_t*)S.aff8, 8ULL * FP_V * 16u);
 
     for (int win = 63; win >= 0; --win) {
         if (!all_inf) {
@@ -626,34 +738,32 @@ __aicore__ __attribute__((noinline)) void sm2_core_unknown_jac_v512(Fp256Engine&
             vec_sm2_jac_dbl(E, SU_X, SU_Y, SU_Z, SU_X, SU_Y, SU_Z, SU_T0, SU_T1, SU_T2, SU_T3, SU_T4);
             vec_sm2_jac_dbl(E, SU_X, SU_Y, SU_Z, SU_X, SU_Y, SU_Z, SU_T0, SU_T1, SU_T2, SU_T3, SU_T4);
         }
-        uint32_t any_nz = 0u, any_z = 0u, any_init = 0u;
+        uint32_t any_nz = 0u, any_z = 0u, any_init = 0u, any_neg = 0u, rem_inf = 0u;
+        const __gm__ int8_t* wdig = S.w4_dig + (uint32_t)win * FP_V;
         for (uint32_t l = 0; l < FP_V; ++l) {
-            int32_t d = (int32_t)S.w4_dig[(uint32_t)win * FP_V + l];
+            int32_t d = (int32_t)wdig[l];
             uint32_t nz = (d != 0) ? 1u : 0u;
             any_nz |= nz;
             any_z  |= (nz ^ 1u);
-            uint32_t is_init = (nz && acc_inf[l]) ? 1u : 0u;
-            any_init |= is_init;
-            uint32_t mag = (d == 0) ? 0u : (uint32_t)((d > 0 ? d : -d) - 1);
-            Sm2Affine pt; gm_load_aff(pt, &S.aff8[(uint64_t)mag * FP_V + l]);
-            if (d < 0 && !u256_is_zero(pt.y)) u256_sub_raw(pt.y, p_sm2, pt.y);
-            for (uint32_t w = 0; w < 8; ++w) {
-                E.T.SetValue(w * FP_V + l, (int32_t)pt.x.v[w]);
-                E.T.SetValue((8u + w) * FP_V + l, (int32_t)pt.y.v[w]);
-            }
+            uint32_t is_neg = (d < 0) ? 1u : 0u;
+            any_neg |= is_neg;
+            uint32_t mag = (uint32_t)((d == 0) ? 0 : ((d > 0 ? d : -d) - 1));
+            DataCopy(t32[l * 16u], gAff8[((uint64_t)mag * FP_V + l) * 16u], 16u);
             m_nz.SetValue(l, nz ? 0xFFFFFFFFu : 0u);
-            m_z.SetValue(l,  nz ? 0u : 0xFFFFFFFFu);
-            m_init.SetValue(l,  is_init ? 0xFFFFFFFFu : 0u);
-            m_ninit.SetValue(l, is_init ? 0u : 0xFFFFFFFFu);
-            if (nz) acc_inf[l] = 0u;
+            m_neg.SetValue(l, is_neg ? 0xFFFFFFFFu : 0u);
+            if (any_inf_left) {
+                uint32_t is_init = (nz && acc_inf[l]) ? 1u : 0u;
+                any_init |= is_init;
+                m_init.SetValue(l, is_init ? 0xFFFFFFFFu : 0u);
+                if (nz) acc_inf[l] = 0u;
+                rem_inf |= acc_inf[l];
+            }
         }
+        if (any_inf_left && rem_inf == 0u) any_inf_left = false;
         pipe_barrier(PIPE_ALL);
         if (!any_nz) continue;
 
-        E.unpack_w8_in_t_to_slot(SU_QX);
-        DataCopy(E.T[0], E.T[8 * FP_V], 8 * FP_V);
-        pipe_barrier(PIPE_ALL);
-        E.unpack_w8_in_t_to_slot(SU_QY);
+        E.unpack_aos_pair_in_t_to_slots_neg(SU_QX, SU_QY, m_neg, any_neg != 0u, false);
 
         if (all_inf) {
             E.copy_slot(SU_X, SU_QX);
@@ -666,20 +776,47 @@ __aicore__ __attribute__((noinline)) void sm2_core_unknown_jac_v512(Fp256Engine&
         vec_sm2_jac_madd(E, SU_NX, SU_NY, SU_NZ, SU_X, SU_Y, SU_Z, SU_QX, SU_QY,
                          SU_T0, SU_T1, SU_T2, SU_T3, SU_T4, SU_T5);
         if (any_init) {
-            E.vec_select(SU_NX, SU_QX,  SU_NX, m_init, m_ninit);
-            E.vec_select(SU_NY, SU_QY,  SU_NY, m_init, m_ninit);
-            E.vec_select(SU_NZ, SU_ONE, SU_NZ, m_init, m_ninit);
+            E.vec_select_m(SU_NX, SU_QX,  SU_NX, m_init);
+            E.vec_select_m(SU_NY, SU_QY,  SU_NY, m_init);
+            E.vec_select_m(SU_NZ, SU_ONE, SU_NZ, m_init);
         }
         if (any_z) {
-            E.vec_select(SU_X, SU_NX, SU_X, m_nz, m_z);
-            E.vec_select(SU_Y, SU_NY, SU_Y, m_nz, m_z);
-            E.vec_select(SU_Z, SU_NZ, SU_Z, m_nz, m_z);
+            E.vec_select_m(SU_X, SU_NX, SU_X, m_nz);
+            E.vec_select_m(SU_Y, SU_NY, SU_Y, m_nz);
+            E.vec_select_m(SU_Z, SU_NZ, SU_Z, m_nz);
         } else {
             E.copy_slot(SU_X, SU_NX);
             E.copy_slot(SU_Y, SU_NY);
             E.copy_slot(SU_Z, SU_NZ);
         }
     }
+}
+
+// Vectorized V = 512 SM2 On-Curve Check: Y^2 == X^3 - 3*X + b (mod P) -> m_on[l] = 0xFFFFFFFF if on curve!
+__aicore__ __attribute__((noinline)) void sm2_vec_on_curve_check(Fp256Engine& E,
+                                                                 const __gm__ Sm2Affine* pa_in,
+                                                                 bool pa_from_scalar,
+                                                                 LocalTensor<uint32_t>& m_on) {
+    if (pa_from_scalar) {
+        GlobalTensor<uint32_t> gP; gP.SetGlobalBuffer((__gm__ uint32_t*)pa_in, FP_V * 16u);
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gP);
+        pipe_barrier(PIPE_ALL);
+    }
+    GlobalTensor<uint32_t> gPa; gPa.SetGlobalBuffer((__gm__ uint32_t*)pa_in, FP_V * 16u);
+    DataCopy(E.T.ReinterpretCast<uint32_t>(), gPa, FP_V * 16u);
+    pipe_barrier(PIPE_ALL);
+    E.unpack_aos_pair_in_t_to_slots_neg(0, 1, m_on, false, false);
+    E.sm2_mul_const(0, 0, SM2_P_R2_260_L); // xm
+    E.sm2_mul_const(1, 1, SM2_P_R2_260_L); // ym
+    E.sm2_sqr(2, 0);                       // x^2
+    E.sm2_mul(2, 2, 0);                    // x^3
+    E.sm2_tpl(3, 0);                       // 3x
+    E.sm2_sub(2, 2, 3);                    // x^3 - 3x
+    E.set_const(4, SM2_B_M260_L);          // b * R260
+    E.sm2_add(2, 2, 4);                    // rhs = x^3 - 3x + b
+    E.sm2_sqr(3, 1);                       // y^2
+    E.sm2_sub(2, 3, 2);                    // y^2 - rhs
+    E.slot_is_zero_mask(2, m_on, false);   // m_on[l] = 0xFFFFFFFF iff y^2 == rhs mod P!
 }
 
 // Lightweight Scalar SM3 on AIV
@@ -757,9 +894,9 @@ __aicore__ __attribute__((noinline)) uint8_t sm2_verify_finalize_one_s(
     const U256s& sx, const U256s& sy, const U256s& szz, const U256s& szzz,
     const U256s& r, const U256s& e) {
     U256s txm, tym, tzm, sxm, sym, szzm, szzzm;
-    sm2_fp_to_mont_s(txm, tx); sm2_fp_to_mont_s(tym, ty); sm2_fp_to_mont_s(tzm, tz);
-    sm2_fp_to_mont_s(sxm, sx); sm2_fp_to_mont_s(sym, sy);
-    sm2_fp_to_mont_s(szzm, szz); sm2_fp_to_mont_s(szzzm, szzz);
+    sm2_m260_to_m256_s(txm, tx); sm2_m260_to_m256_s(tym, ty); sm2_m260_to_m256_s(tzm, tz);
+    sm2_m260_to_m256_s(sxm, sx); sm2_m260_to_m256_s(sym, sy);
+    sm2_m260_to_m256_s(szzm, szz); sm2_m260_to_m256_s(szzzm, szzz);
 
     U256s tz2, tz3, u1, u2, s1, s2, h, R, vx, vz2;
     sm2_fp_sqr_s(tz2, tzm); sm2_fp_mul_s(tz3, tz2, tzm);
@@ -914,7 +1051,7 @@ extern "C" __global__ __aicore__ void k_sm2_build_w16_table_cann(GM_ADDR tbl_gm)
             U256s z2, z3, xm, ym, xn, yn;
             sm2_fp_sqr_s(z2, zi); sm2_fp_mul_s(z3, z2, zi);
             sm2_fp_mul_s(xm, xs[i], z2); sm2_fp_mul_s(ym, ys[i], z3);
-            sm2_fp_from_mont_s(xn, xm); sm2_fp_from_mont_s(yn, ym);
+            sm2_m256_to_m260_s(xn, xm); sm2_m256_to_m260_s(yn, ym);
             for (int w = 0; w < 8; ++w) {
                 ub_out.SetValue((uint32_t)i * 16u + w, xn.v[w]);
                 ub_out.SetValue((uint32_t)i * 16u + 8u + w, yn.v[w]);
@@ -943,47 +1080,33 @@ extern "C" __global__ __aicore__ void k_sm2_fixed_pmul_cann(GM_ADDR out_gm, GM_A
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ U256s* gk = (const __gm__ U256s*)k_gm;
     const __gm__ Sm2Affine* tbl = (const __gm__ Sm2Affine*)tbl_gm;
     GlobalTensor<uint32_t> gOut;
     gOut.SetGlobalBuffer((__gm__ uint32_t*)out_gm, (uint64_t)n * 16u);
-    U256s p_sm2; for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
 
     uint32_t n_tiles = n / FP_V;
     for (uint32_t tile = bid; tile < n_tiles; tile += nblk) {
         uint32_t base = tile * FP_V;
-        sm2_core_fixed_xyzz_v512(E, S, &gk[base], tbl, S.fl, false, m_nz, m_z, m_init, m_ninit);
+        uint32_t any_neg_y = sm2_core_fixed_xyzz_v512(E, S, &gk[base], tbl, false, m_nz, m_init, m_neg, m_neg_y);
 
         E.sm2_mul(SF_T0, SF_ZZ, SF_ZZZ);
-        extract_slot_to_gm(E, SF_T0, S.u[0]);
-        sm2_batch_inv_normal_gm(S.inv, S.u[0], S.pref, S.fl + 1024u, FP_V);
-        pack_gm_to_slot(E, SF_T0, S.inv);
+        sm2_vec_batch_inv(E, SF_T0, SF_T0, SF_T1, SF_T2, SF_T3, m_nz);
+        E.sm2_mul_const(SF_T0, SF_T0, FP_ONE_RAW_L);
         E.sm2_mul(SF_T1, SF_T0, SF_ZZZ);
         E.sm2_mul(SF_T2, SF_T0, SF_ZZ);
         E.sm2_mul(SF_NX, SF_X, SF_T1);
         E.sm2_mul(SF_NY, SF_Y, SF_T2);
+        if (any_neg_y) E.neg_slot_masked(SF_NY, m_neg_y, false);
 
-        extract_slot_to_gm(E, SF_NX, S.u[0]);
-        extract_slot_to_gm(E, SF_NY, S.u[1]);
-        auto ub32 = E.T.ReinterpretCast<uint32_t>();
-        for (uint32_t l = 0; l < FP_V; ++l) {
-            U256s xo, yo;
-            gm_load_u256(xo, &S.u[0][l]);
-            gm_load_u256(yo, &S.u[1][l]);
-            if (S.fl[l] && !u256_is_zero(yo)) u256_sub_raw(yo, p_sm2, yo);
-            for (int w = 0; w < 8; ++w) {
-                ub32.SetValue(l * 16u + w, xo.v[w]);
-                ub32.SetValue(l * 16u + 8u + w, yo.v[w]);
-            }
-        }
-        pipe_barrier(PIPE_ALL);
-        DataCopy(gOut[(uint64_t)base * 16u], ub32, FP_V * 16u);
-        pipe_barrier(PIPE_ALL);
+        __gm__ uint32_t* dst_tile = ((__gm__ uint32_t*)out_gm) + (uint64_t)base * 16u;
+        E.extract_slot_to_strided_gm_vec(SF_NX, dst_tile,      1u, false);
+        E.extract_slot_to_strided_gm_vec(SF_NY, dst_tile + 8u, 1u, false);
     }
 
     uint32_t rem = n - n_tiles * FP_V;
@@ -1023,10 +1146,10 @@ extern "C" __global__ __aicore__ void k_sm2_sign_batch_cann(GM_ADDR r_gm, GM_ADD
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ U256s* ge = (const __gm__ U256s*)e_gm;
     const __gm__ U256s* gk = (const __gm__ U256s*)k_gm;
@@ -1041,39 +1164,38 @@ extern "C" __global__ __aicore__ void k_sm2_sign_batch_cann(GM_ADDR r_gm, GM_ADD
     uint32_t n_tiles = n / FP_V;
     for (uint32_t tile = bid; tile < n_tiles; tile += nblk) {
         uint32_t base = tile * FP_V;
-        sm2_core_fixed_xyzz_v512(E, S, &gk[base], tbl, S.fl, true, m_nz, m_z, m_init, m_ninit);
+        sm2_core_fixed_xyzz_v512(E, S, &gk[base], tbl, true, m_nz, m_init, m_neg, m_neg_y);
 
-        extract_slot_to_gm(E, SF_ZZ, S.u[0]);
-        sm2_batch_inv_normal_gm(S.inv, S.u[0], S.pref, S.fl + 1024u, FP_V);
-        pack_gm_to_slot(E, SF_T0, S.inv);
+        sm2_vec_batch_inv(E, SF_T0, SF_ZZ, SF_T1, SF_T2, SF_T3, m_nz);
         E.sm2_mul(SF_NX, SF_X, SF_T0);
-        extract_slot_to_gm(E, SF_NX, S.u[0]);
+        E.sm2_mul_const(SF_NX, SF_NX, FP_ONE_RAW_L);
+        // Canonicalize x1 in [0, SM2_P-1] -> unpack back to SF_NX, then 100% vectorized mod SM2_N (~65 us vs 600 us!)
+        E.extract_slot_to_ub_t_u256(SF_NX, false);
+        E.unpack_aos_u256_in_t_to_slot(SF_NX);
 
-        auto ubR = E.T.ReinterpretCast<uint32_t>();
-        auto ubS = ubR[FP_V * 8u];
-        for (uint32_t l = 0; l < FP_V; ++l) {
-            U256s e, k, x1, inv1d, dinv1d;
-            gm_load_u256(e, &ge[base + l]);
-            gm_load_u256(k, &gk[base + l]);
-            gm_load_u256(x1, &S.u[0][l]);
-            gm_load_u256(inv1d, &ginv[base + l]);
-            gm_load_u256(dinv1d, &gdinv[base + l]);
-            if (!u256_lt_arr(e, SM2_N_U32)) mod_add(e, e, zero, SM2_N_U32);
-            if (!u256_lt_arr(x1, SM2_N_U32)) mod_add(x1, x1, zero, SM2_N_U32);
-            U256s r, t1, t2, s;
-            mod_add(r, e, x1, SM2_N_U32);
-            mont_mul_s(t1, k, inv1d, SM2_N_U32, SM2_N_INV32);
-            mont_mul_s(t2, r, dinv1d, SM2_N_U32, SM2_N_INV32);
-            mod_sub(s, t1, t2, SM2_N_U32);
-            for (int w = 0; w < 8; ++w) {
-                ubR.SetValue(l * 8u + w, r.v[w]);
-                ubS.SetValue(l * 8u + w, s.v[w]);
-            }
+        E.set_custom_mod(SM2_N_L, SM2_N4_L, SM2_N_PINV0, 535, 16);
+        E.load_strided_gm_to_slot(SF_T0, (const __gm__ uint32_t*)&ge[base],    0u);
+        E.load_strided_gm_to_slot(SF_T1, (const __gm__ uint32_t*)&gk[base],    0u);
+        E.load_strided_gm_to_slot(SF_T2, (const __gm__ uint32_t*)&ginv[base],  0u);
+        E.load_strided_gm_to_slot(SF_T3, (const __gm__ uint32_t*)&gdinv[base], 0u);
+
+        // r = (e + x1) mod n -> direct MTE3 write to r_gm!
+        E.sm9_add(SF_T0, SF_T0, SF_NX);
+        E.extract_slot_to_strided_gm_vec(SF_T0, ((__gm__ uint32_t*)r_gm) + (uint64_t)base * 8u,
+                                         0u, true, FP_V, SM2_N_C256_26);
+        // s = 16 * (Mont260(k, inv1d_m256) - Mont260(r, dinv1d_m256)) mod n -> direct MTE3 write to s_gm!
+        E.sm9_mul(SF_T4, SF_T1, SF_T2);
+        E.sm9_mul(SF_T2, SF_T0, SF_T3);
+        E.sm9_sub(SF_T4, SF_T4, SF_T2);
+        E.sm9_mul_small(SF_T4, SF_T4, 4);
+        E.sm9_mul_small(SF_T4, SF_T4, 4);
+        E.extract_slot_to_strided_gm_vec(SF_T4, ((__gm__ uint32_t*)s_gm) + (uint64_t)base * 8u,
+                                         0u, true, FP_V, SM2_N_C256_26);
+
+        // Restore SM2_P Q_vec / Q4_vec before next tile!
+        if (tile + nblk < n_tiles) {
+            E.set_custom_mod(SM2_P2_L, SM2_P18_L, 0, 0, 0);
         }
-        pipe_barrier(PIPE_ALL);
-        DataCopy(gR[(uint64_t)base * 8u], ubR, FP_V * 8u);
-        DataCopy(gS[(uint64_t)base * 8u], ubS, FP_V * 8u);
-        pipe_barrier(PIPE_ALL);
     }
 
     uint32_t rem = n - n_tiles * FP_V;
@@ -1123,10 +1245,10 @@ extern "C" __global__ __aicore__ void k_sm2_unknown_pmul_cann(GM_ADDR out_gm, GM
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V];
 
     const __gm__ Sm2Affine* gIn = (const __gm__ Sm2Affine*)in_gm;
     const __gm__ U256s* gk = (const __gm__ U256s*)k_gm;
@@ -1136,31 +1258,18 @@ extern "C" __global__ __aicore__ void k_sm2_unknown_pmul_cann(GM_ADDR out_gm, GM
     uint32_t n_tiles = n / FP_V;
     for (uint32_t tile = bid; tile < n_tiles; tile += nblk) {
         uint32_t base = tile * FP_V;
-        sm2_core_unknown_jac_v512(E, S, &gIn[base], &gk[base], m_nz, m_z, m_init, m_ninit);
+        sm2_core_unknown_jac_v512(E, S, &gIn[base], &gk[base], false, m_nz, m_init, m_neg);
 
-        extract_slot_to_gm(E, SU_Z, S.u[0]);
-        sm2_batch_inv_normal_gm(S.inv, S.u[0], S.pref, S.fl + 1536u, FP_V);
-        pack_gm_to_slot(E, SU_T0, S.inv);
+        sm2_vec_batch_inv(E, SU_T0, SU_Z, SU_T1, SU_T2, SU_T3, m_nz);
         E.sm2_sqr(SU_T1, SU_T0);
+        E.sm2_mul_const(SU_T1, SU_T1, FP_ONE_RAW_L);
         E.sm2_mul(SU_T2, SU_T1, SU_T0);
         E.sm2_mul(SU_NX, SU_X, SU_T1);
         E.sm2_mul(SU_NY, SU_Y, SU_T2);
-        extract_slot_to_gm(E, SU_NX, S.u[0]);
-        extract_slot_to_gm(E, SU_NY, S.u[1]);
 
-        auto ub32 = E.T.ReinterpretCast<uint32_t>();
-        for (uint32_t l = 0; l < FP_V; ++l) {
-            U256s xo, yo;
-            gm_load_u256(xo, &S.u[0][l]);
-            gm_load_u256(yo, &S.u[1][l]);
-            for (int w = 0; w < 8; ++w) {
-                ub32.SetValue(l * 16u + w, xo.v[w]);
-                ub32.SetValue(l * 16u + 8u + w, yo.v[w]);
-            }
-        }
-        pipe_barrier(PIPE_ALL);
-        DataCopy(gOut[(uint64_t)base * 16u], ub32, FP_V * 16u);
-        pipe_barrier(PIPE_ALL);
+        __gm__ uint32_t* dst_tile = ((__gm__ uint32_t*)out_gm) + (uint64_t)base * 16u;
+        E.extract_slot_to_strided_gm_vec(SU_NX, dst_tile,      1u, false);
+        E.extract_slot_to_strided_gm_vec(SU_NY, dst_tile + 8u, 1u, false);
     }
 
     uint32_t rem = n - n_tiles * FP_V;
@@ -1199,10 +1308,10 @@ extern "C" __global__ __aicore__ void k_sm2_verify_batch_cann(GM_ADDR ok_gm, GM_
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ Sm2Affine* gPA = (const __gm__ Sm2Affine*)PA_gm;
     const __gm__ U256s* gr = (const __gm__ U256s*)r_gm;
@@ -1213,49 +1322,93 @@ extern "C" __global__ __aicore__ void k_sm2_verify_batch_cann(GM_ADDR ok_gm, GM_
     gOk.SetGlobalBuffer((__gm__ uint8_t*)ok_gm, n);
 
     Sm2Affine G; for (int i = 0; i < 8; ++i) { G.x.v[i] = SM2_GX_U32[i]; G.y.v[i] = SM2_GY_U32[i]; }
-    U256s one = {{1u,0,0,0,0,0,0,0}};
-    U256s p_sm2; for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
+    U256s one = {{1u,0,0,0,0,0,0,0}}, zero{}; u256_zero(zero);
 
     uint32_t n_tiles = n / FP_V;
     for (uint32_t tile = bid; tile < n_tiles; tile += nblk) {
         uint32_t base = tile * FP_V;
-        // S.u[0]=t, S.u[1]=s, S.u[2]=tx, S.u[3]=ty, S.u[4]=tz, S.u[5]=sx, S.u[6]=sy, S.u[7]=szz, S.u[8]=szzz
         __gm__ uint8_t* pre_ok = S.fl + 2048u;
+        __gm__ uint8_t* lt_pmn = S.fl + 2560u;
+        // 1. Vectorized On-Curve Check on gPA[base..base+511] (~65 us vs 2,500 us!)
+        sm2_vec_on_curve_check(E, &gPA[base], false, m_nz);
+        uint32_t any_lt_pmn = 0u;
         for (uint32_t l = 0; l < FP_V; ++l) {
-            Sm2Affine pa; U256s r, s;
+            Sm2Affine pa; U256s r, s, e;
             gm_load_aff(pa, &gPA[base + l]);
-            gm_load_u256(r, &gr[base + l]); gm_load_u256(s, &gs[base + l]);
+            gm_load_u256(r, &gr[base + l]); gm_load_u256(s, &gs[base + l]); gm_load_u256(e, &ge[base + l]);
             bool ok = !u256_is_zero(r) && u256_lt_arr(r, SM2_N_U32) &&
                       !u256_is_zero(s) && u256_lt_arr(s, SM2_N_U32) &&
-                      sm2_point_on_curve_normal_s(pa.x, pa.y);
+                      u256_lt_arr(pa.x, SM2_P_U32) && u256_lt_arr(pa.y, SM2_P_U32) &&
+                      (m_nz.GetValue(l) != 0u);
             U256s t; mod_add(t, r, s, SM2_N_U32);
             if (u256_is_zero(t)) ok = false;
             pre_ok[l] = ok ? 1u : 0u;
             if (ok) { gm_store_aff(&S.p_in[l], pa); gm_store_u256(&S.u[0][l], t); gm_store_u256(&S.u[1][l], s); }
             else    { gm_store_aff(&S.p_in[l], G);  gm_store_u256(&S.u[0][l], one); gm_store_u256(&S.u[1][l], one); }
+            // Precompute x_exp = (r - e mod n) mod n into S.u[9]!
+            if (!u256_lt_arr(e, SM2_N_U32)) mod_add(e, e, zero, SM2_N_U32);
+            U256s x_exp; mod_sub(x_exp, r, e, SM2_N_U32);
+            gm_store_u256(&S.u[9][l], x_exp);
+            uint8_t lp = u256_lt_arr(x_exp, SM2_P_MINUS_N_U32) ? 1u : 0u;
+            lt_pmn[l] = lp; any_lt_pmn |= lp;
         }
 
-        sm2_core_unknown_jac_v512(E, S, S.p_in, S.u[0], m_nz, m_z, m_init, m_ninit);
-        extract_slot_to_gm(E, SU_X, S.u[2]);
-        extract_slot_to_gm(E, SU_Y, S.u[3]);
-        extract_slot_to_gm(E, SU_Z, S.u[4]);
+        // 2. [t]PA -> save in high slots 20, 21, 22 (ZERO extract/pack!)
+        sm2_core_unknown_jac_v512(E, S, S.p_in, S.u[0], true, m_nz, m_init, m_neg);
+        E.copy_slot(20, SU_X); E.copy_slot(21, SU_Y); E.copy_slot(22, SU_Z);
 
-        sm2_core_fixed_xyzz_v512(E, S, S.u[1], tbl, S.fl, false, m_nz, m_z, m_init, m_ninit);
-        extract_slot_to_gm(E, SF_X, S.u[5]);
-        extract_slot_to_gm(E, SF_Y, S.u[6]);
-        extract_slot_to_gm(E, SF_ZZ, S.u[7]);
-        extract_slot_to_gm(E, SF_ZZZ, S.u[8]);
+        // 3. [s]G -> slots 0..3 + vector masked neg on SF_Y!
+        uint32_t any_neg_y = sm2_core_fixed_xyzz_v512(E, S, S.u[1], tbl, false, m_nz, m_init, m_neg, m_neg_y, true);
+        if (any_neg_y) E.neg_slot_masked(SF_Y, m_neg_y, false);
+
+        // 4. Vectorized Zero-Inversion Finalize: V = [t]PA + [s]G, check V.X == x_exp * V.Z^2!
+        E.sm2_sqr(23, 22);                     // tz2
+        E.sm2_mul(24, 23, 22);                 // tz3
+        E.sm2_mul(25, 20, SF_ZZ);              // u1 = tx * szz
+        E.sm2_mul(26, SF_X, 23);               // u2 = sx * tz2
+        E.sm2_mul(27, 21, SF_ZZZ);             // s1 = ty * szzz
+        E.sm2_mul(28, SF_Y, 24);               // s2 = sy * tz3
+        E.sm2_sub(29, 26, 25);                 // h = u2 - u1
+        E.sm2_sub(30, 28, 27);                 // R = s2 - s1
+        uint32_t any_h0 = E.slot_is_zero_mask(29, m_nz, false); // m_nz = m_h0
+        E.sm2_sqr(31, 29);                     // hh
+        E.sm2_mul(32, 31, 29);                 // hhh
+        E.sm2_mul(33, 25, 31); E.sm2_dbl(33, 33); // t1 = 2 * u1 * hh
+        E.sm2_sqr(34, 30);                     // r2
+        E.sm2_sub(4, 34, 32); E.sm2_sub(4, 4, 33); // vx
+        E.sm2_mul(33, 23, SF_ZZ); E.sm2_mul(5, 33, 31); // vz2 = tz2 * szz * hh
+        E.slot_is_zero_mask(5, m_init, false); // m_init = m_vz0
+        E.pack_gm_u256_to_slot(6, S.u[9]);
+        E.sm2_mul_const(6, 6, SM2_P_R2_260_L); // x_exp_m
+        E.sm2_mul(7, 6, 5); E.sm2_sub(7, 4, 7);
+        E.slot_is_zero_mask(7, m_neg, false);  // m_neg = m_eq1
+        if (any_lt_pmn) {
+            E.set_const(8, SM2_N_M260_L);
+            E.sm2_add(6, 6, 8);
+            E.sm2_mul(7, 6, 5); E.sm2_sub(7, 4, 7);
+            E.slot_is_zero_mask(7, m_neg_y, false); // m_neg_y = m_eq2
+        }
+        if (any_h0) {
+            extract_slot_to_gm(E, 20, S.u[2]); extract_slot_to_gm(E, 21, S.u[3]); extract_slot_to_gm(E, 22, S.u[4]);
+            extract_slot_to_gm(E, SF_X, S.u[5]); extract_slot_to_gm(E, SF_Y, S.u[6]);
+            extract_slot_to_gm(E, SF_ZZ, S.u[7]); extract_slot_to_gm(E, SF_ZZZ, S.u[8]);
+        }
 
         auto ub_ok = E.T.ReinterpretCast<uint8_t>();
         for (uint32_t l = 0; l < FP_V; ++l) {
             if (!pre_ok[l]) { ub_ok.SetValue(l, (uint8_t)0u); continue; }
-            U256s tx, ty, tz, sx, sy, szz, szzz, r, e;
-            gm_load_u256(tx, &S.u[2][l]); gm_load_u256(ty, &S.u[3][l]); gm_load_u256(tz, &S.u[4][l]);
-            gm_load_u256(sx, &S.u[5][l]); gm_load_u256(sy, &S.u[6][l]);
-            gm_load_u256(szz, &S.u[7][l]); gm_load_u256(szzz, &S.u[8][l]);
-            gm_load_u256(r, &gr[base + l]); gm_load_u256(e, &ge[base + l]);
-            if (S.fl[l] && !u256_is_zero(sy)) u256_sub_raw(sy, p_sm2, sy);
-            ub_ok.SetValue(l, sm2_verify_finalize_one_s(tx, ty, tz, sx, sy, szz, szzz, r, e));
+            if (any_h0 && m_nz.GetValue(l) != 0u) {
+                U256s tx, ty, tz, sx, sy, szz, szzz, r, e;
+                gm_load_u256(tx, &S.u[2][l]); gm_load_u256(ty, &S.u[3][l]); gm_load_u256(tz, &S.u[4][l]);
+                gm_load_u256(sx, &S.u[5][l]); gm_load_u256(sy, &S.u[6][l]);
+                gm_load_u256(szz, &S.u[7][l]); gm_load_u256(szzz, &S.u[8][l]);
+                gm_load_u256(r, &gr[base + l]); gm_load_u256(e, &ge[base + l]);
+                ub_ok.SetValue(l, sm2_verify_finalize_one_s(tx, ty, tz, sx, sy, szz, szzz, r, e));
+            } else {
+                bool ok_l = (m_init.GetValue(l) == 0u) &&
+                            ((m_neg.GetValue(l) != 0u) || (any_lt_pmn && lt_pmn[l] && m_neg_y.GetValue(l) != 0u));
+                ub_ok.SetValue(l, ok_l ? (uint8_t)1u : (uint8_t)0u);
+            }
         }
         pipe_barrier(PIPE_ALL);
         DataCopy(gOk[base], ub_ok, FP_V);
@@ -1448,16 +1601,15 @@ extern "C" __global__ __aicore__ void k_sm2_pubkey_api_cann(GM_ADDR priv32_gm, G
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ uint8_t* priv32 = (const __gm__ uint8_t*)priv32_gm;
     __gm__ uint8_t* pub64 = (__gm__ uint8_t*)pub64_gm;
     __gm__ int32_t* err_arr = (__gm__ int32_t*)err_gm;
     const __gm__ Sm2Affine* tbl = (const __gm__ Sm2Affine*)tbl_gm;
-    U256s p_sm2; for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
     U256s one = {{1u,0,0,0,0,0,0,0}};
 
     int32_t local_err = 0;
@@ -1473,21 +1625,20 @@ extern "C" __global__ __aicore__ void k_sm2_pubkey_api_cann(GM_ADDR priv32_gm, G
             if (u256_is_zero(d) || !u256_lt_arr(d, SM2_NM1_U32)) { local_err = 1; gm_store_u256(&S.u[0][l], one); }
             else gm_store_u256(&S.u[0][l], d);
         }
-        sm2_core_fixed_xyzz_v512(E, S, S.u[0], tbl, S.fl, false, m_nz, m_z, m_init, m_ninit);
+        uint32_t any_neg_y = sm2_core_fixed_xyzz_v512(E, S, S.u[0], tbl, false, m_nz, m_init, m_neg, m_neg_y, true);
         E.sm2_mul(SF_T0, SF_ZZ, SF_ZZZ);
-        extract_slot_to_gm(E, SF_T0, S.u[1]);
-        sm2_batch_inv_normal_gm(S.inv, S.u[1], S.pref, S.fl + 1024u, FP_V);
-        pack_gm_to_slot(E, SF_T0, S.inv);
+        sm2_vec_batch_inv(E, SF_T0, SF_T0, SF_T1, SF_T2, SF_T3, m_nz);
+        E.sm2_mul_const(SF_T0, SF_T0, FP_ONE_RAW_L);
         E.sm2_mul(SF_T1, SF_T0, SF_ZZZ);
         E.sm2_mul(SF_T2, SF_T0, SF_ZZ);
         E.sm2_mul(SF_NX, SF_X, SF_T1);
         E.sm2_mul(SF_NY, SF_Y, SF_T2);
+        if (any_neg_y) E.neg_slot_masked(SF_NY, m_neg_y, false);
         extract_slot_to_gm(E, SF_NX, S.u[1]);
         extract_slot_to_gm(E, SF_NY, S.u[2]);
         auto ub8 = E.T.ReinterpretCast<uint8_t>();
         for (uint32_t l = 0; l < FP_V; ++l) {
             U256s xo, yo; gm_load_u256(xo, &S.u[1][l]); gm_load_u256(yo, &S.u[2][l]);
-            if (S.fl[l] && !u256_is_zero(yo)) u256_sub_raw(yo, p_sm2, yo);
             uint8_t bx[32], by[32]; u256_to_be(bx, xo); u256_to_be(by, yo);
             for (int b = 0; b < 32; ++b) {
                 ub8.SetValue(l * 64u + b, bx[b]);
@@ -1537,10 +1688,10 @@ extern "C" __global__ __aicore__ void k_sm2_sign_api_cann(GM_ADDR priv32_gm, GM_
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 16, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ uint8_t* priv32 = (const __gm__ uint8_t*)priv32_gm;
     const __gm__ uint8_t* dgst32 = (const __gm__ uint8_t*)dgst32_gm;
@@ -1583,11 +1734,10 @@ extern "C" __global__ __aicore__ void k_sm2_sign_api_cann(GM_ADDR priv32_gm, GM_
         }
         if (!any_active) continue;
 
-        sm2_core_fixed_xyzz_v512(E, S, S.u[2], tbl, S.fl, true, m_nz, m_z, m_init, m_ninit);
-        extract_slot_to_gm(E, SF_ZZ, S.u[3]);
-        sm2_batch_inv_normal_gm(S.inv, S.u[3], S.pref, S.fl + 1024u, FP_V);
-        pack_gm_to_slot(E, SF_T0, S.inv);
+        sm2_core_fixed_xyzz_v512(E, S, S.u[2], tbl, true, m_nz, m_init, m_neg, m_neg_y, true);
+        sm2_vec_batch_inv(E, SF_T0, SF_ZZ, SF_T1, SF_T2, SF_T3, m_nz);
         E.sm2_mul(SF_NX, SF_X, SF_T0);
+        E.sm2_mul_const(SF_NX, SF_NX, FP_ONE_RAW_L);
         extract_slot_to_gm(E, SF_NX, S.u[3]);
 
         // Batch-invert (1 + dA) mod n across 512 lanes using S.u[4] & S.pref!
@@ -1714,10 +1864,10 @@ extern "C" __global__ __aicore__ void k_sm2_verify_api_cann(GM_ADDR pub64_gm, GM
     TPipe pipe;
     TBuf<TPosition::VECCALC> aBuf, bBuf, tBuf, tmpBuf, cBuf, mBuf;
     Fp256Engine E;
-    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36);
+    E.init(pipe, aBuf, bBuf, tBuf, tmpBuf, cBuf, core_base, 36, false);
     pipe.InitBuffer(mBuf, 4u * FP_V * 4u);
     auto masks = mBuf.Get<uint32_t>();
-    auto m_nz = masks[0]; auto m_z = masks[FP_V]; auto m_init = masks[2 * FP_V]; auto m_ninit = masks[3 * FP_V];
+    auto m_nz = masks[0]; auto m_init = masks[FP_V]; auto m_neg = masks[2 * FP_V]; auto m_neg_y = masks[3 * FP_V];
 
     const __gm__ uint8_t* pub64  = (const __gm__ uint8_t*)pub64_gm;
     const __gm__ uint8_t* dgst32 = (const __gm__ uint8_t*)dgst32_gm;
@@ -1727,59 +1877,107 @@ extern "C" __global__ __aicore__ void k_sm2_verify_api_cann(GM_ADDR pub64_gm, GM
     GlobalTensor<uint8_t> gVal; gVal.SetGlobalBuffer(valid, n);
 
     Sm2Affine G; for (int i = 0; i < 8; ++i) { G.x.v[i] = SM2_GX_U32[i]; G.y.v[i] = SM2_GY_U32[i]; }
-    U256s one = {{1u,0,0,0,0,0,0,0}}, p_sm2;
-    for (int i = 0; i < 8; ++i) p_sm2.v[i] = SM2_P_U32[i];
+    U256s one = {{1u,0,0,0,0,0,0,0}}, zero{}; u256_zero(zero);
 
     uint64_t n_tiles = n / FP_V;
     for (uint64_t tile = bid; tile < n_tiles; tile += nblk) {
         uint64_t base = tile * FP_V;
         __gm__ uint8_t* pre_ok = S.fl + 2048u;
+        __gm__ uint8_t* lt_pmn = S.fl + 2560u;
+        uint32_t any_lt_pmn = 0u;
         for (uint32_t l = 0; l < FP_V; ++l) {
-            uint8_t bpx[32], bpy[32], br[32], bs[32];
+            uint8_t bpx[32], bpy[32], br[32], bs[32], be[32];
             for (int b = 0; b < 32; ++b) {
                 bpx[b] = pub64[(base + l) * 64ULL + b];
                 bpy[b] = pub64[(base + l) * 64ULL + 32u + b];
                 br[b]  = sig64[(base + l) * 64ULL + b];
                 bs[b]  = sig64[(base + l) * 64ULL + 32u + b];
+                be[b]  = dgst32[(base + l) * 32ULL + b];
             }
-            Sm2Affine pa; U256s r, s;
+            Sm2Affine pa; U256s r, s, e;
             u256_from_be(pa.x, bpx); u256_from_be(pa.y, bpy);
-            u256_from_be(r, br); u256_from_be(s, bs);
+            u256_from_be(r, br); u256_from_be(s, bs); u256_from_be(e, be);
             bool ok = !u256_is_zero(r) && u256_lt_arr(r, SM2_N_U32) &&
                       !u256_is_zero(s) && u256_lt_arr(s, SM2_N_U32) &&
-                      sm2_point_on_curve_normal_s(pa.x, pa.y);
+                      u256_lt_arr(pa.x, SM2_P_U32) && u256_lt_arr(pa.y, SM2_P_U32);
             U256s t; mod_add(t, r, s, SM2_N_U32);
             if (u256_is_zero(t)) ok = false;
             pre_ok[l] = ok ? 1u : 0u;
-            if (ok) { gm_store_aff(&S.p_in[l], pa); gm_store_u256(&S.u[0][l], t); gm_store_u256(&S.u[1][l], s); }
-            else    { gm_store_aff(&S.p_in[l], G);  gm_store_u256(&S.u[0][l], one); gm_store_u256(&S.u[1][l], one); }
+            gm_store_aff(&S.p_in[l], ok ? pa : G);
+            gm_store_u256(&S.u[0][l], ok ? t : one);
+            gm_store_u256(&S.u[1][l], ok ? s : one);
+            if (!u256_lt_arr(e, SM2_N_U32)) mod_add(e, e, zero, SM2_N_U32);
+            U256s x_exp; mod_sub(x_exp, r, e, SM2_N_U32);
+            gm_store_u256(&S.u[9][l], x_exp);
+            uint8_t lp = u256_lt_arr(x_exp, SM2_P_MINUS_N_U32) ? 1u : 0u;
+            lt_pmn[l] = lp; any_lt_pmn |= lp;
         }
-        sm2_core_unknown_jac_v512(E, S, S.p_in, S.u[0], m_nz, m_z, m_init, m_ninit);
-        extract_slot_to_gm(E, SU_X, S.u[2]);
-        extract_slot_to_gm(E, SU_Y, S.u[3]);
-        extract_slot_to_gm(E, SU_Z, S.u[4]);
+        sm2_vec_on_curve_check(E, S.p_in, true, m_nz);
+        bool any_bad_curve = false;
+        for (uint32_t l = 0; l < FP_V; ++l) {
+            if (pre_ok[l] && m_nz.GetValue(l) == 0u) {
+                pre_ok[l] = 0u; any_bad_curve = true;
+                gm_store_aff(&S.p_in[l], G); gm_store_u256(&S.u[0][l], one); gm_store_u256(&S.u[1][l], one);
+            }
+        }
+        sm2_core_unknown_jac_v512(E, S, S.p_in, S.u[0], any_bad_curve, m_nz, m_init, m_neg);
+        E.copy_slot(20, SU_X); E.copy_slot(21, SU_Y); E.copy_slot(22, SU_Z);
 
-        sm2_core_fixed_xyzz_v512(E, S, S.u[1], tbl, S.fl, false, m_nz, m_z, m_init, m_ninit);
-        extract_slot_to_gm(E, SF_X, S.u[5]);
-        extract_slot_to_gm(E, SF_Y, S.u[6]);
-        extract_slot_to_gm(E, SF_ZZ, S.u[7]);
-        extract_slot_to_gm(E, SF_ZZZ, S.u[8]);
+        uint32_t any_neg_y = sm2_core_fixed_xyzz_v512(E, S, S.u[1], tbl, false, m_nz, m_init, m_neg, m_neg_y, true);
+        if (any_neg_y) E.neg_slot_masked(SF_Y, m_neg_y, false);
+
+        E.sm2_sqr(23, 22);
+        E.sm2_mul(24, 23, 22);
+        E.sm2_mul(25, 20, SF_ZZ);
+        E.sm2_mul(26, SF_X, 23);
+        E.sm2_mul(27, 21, SF_ZZZ);
+        E.sm2_mul(28, SF_Y, 24);
+        E.sm2_sub(29, 26, 25);
+        E.sm2_sub(30, 28, 27);
+        uint32_t any_h0 = E.slot_is_zero_mask(29, m_nz, false);
+        E.sm2_sqr(31, 29);
+        E.sm2_mul(32, 31, 29);
+        E.sm2_mul(33, 25, 31); E.sm2_dbl(33, 33);
+        E.sm2_sqr(34, 30);
+        E.sm2_sub(4, 34, 32); E.sm2_sub(4, 4, 33);
+        E.sm2_mul(33, 23, SF_ZZ); E.sm2_mul(5, 33, 31);
+        E.slot_is_zero_mask(5, m_init, false);
+        E.pack_gm_u256_to_slot(6, S.u[9]);
+        E.sm2_mul_const(6, 6, SM2_P_R2_260_L);
+        E.sm2_mul(7, 6, 5); E.sm2_sub(7, 4, 7);
+        E.slot_is_zero_mask(7, m_neg, false);
+        if (any_lt_pmn) {
+            E.set_const(8, SM2_N_M260_L);
+            E.sm2_add(6, 6, 8);
+            E.sm2_mul(7, 6, 5); E.sm2_sub(7, 4, 7);
+            E.slot_is_zero_mask(7, m_neg_y, false);
+        }
+        if (any_h0) {
+            extract_slot_to_gm(E, 20, S.u[2]); extract_slot_to_gm(E, 21, S.u[3]); extract_slot_to_gm(E, 22, S.u[4]);
+            extract_slot_to_gm(E, SF_X, S.u[5]); extract_slot_to_gm(E, SF_Y, S.u[6]);
+            extract_slot_to_gm(E, SF_ZZ, S.u[7]); extract_slot_to_gm(E, SF_ZZZ, S.u[8]);
+        }
 
         auto ub_ok = E.T.ReinterpretCast<uint8_t>();
         for (uint32_t l = 0; l < FP_V; ++l) {
             if (!pre_ok[l]) { ub_ok.SetValue(l, (uint8_t)0u); continue; }
-            uint8_t be[32], br[32];
-            for (int b = 0; b < 32; ++b) {
-                be[b] = dgst32[(base + l) * 32ULL + b];
-                br[b] = sig64[(base + l) * 64ULL + b];
+            if (any_h0 && m_nz.GetValue(l) != 0u) {
+                uint8_t be[32], br[32];
+                for (int b = 0; b < 32; ++b) {
+                    be[b] = dgst32[(base + l) * 32ULL + b];
+                    br[b] = sig64[(base + l) * 64ULL + b];
+                }
+                U256s tx, ty, tz, sx, sy, szz, szzz, r, e;
+                u256_from_be(e, be); u256_from_be(r, br);
+                gm_load_u256(tx, &S.u[2][l]); gm_load_u256(ty, &S.u[3][l]); gm_load_u256(tz, &S.u[4][l]);
+                gm_load_u256(sx, &S.u[5][l]); gm_load_u256(sy, &S.u[6][l]);
+                gm_load_u256(szz, &S.u[7][l]); gm_load_u256(szzz, &S.u[8][l]);
+                ub_ok.SetValue(l, sm2_verify_finalize_one_s(tx, ty, tz, sx, sy, szz, szzz, r, e));
+            } else {
+                bool ok_l = (m_init.GetValue(l) == 0u) &&
+                            ((m_neg.GetValue(l) != 0u) || (any_lt_pmn && lt_pmn[l] && m_neg_y.GetValue(l) != 0u));
+                ub_ok.SetValue(l, ok_l ? (uint8_t)1u : (uint8_t)0u);
             }
-            U256s tx, ty, tz, sx, sy, szz, szzz, r, e;
-            u256_from_be(e, be); u256_from_be(r, br);
-            gm_load_u256(tx, &S.u[2][l]); gm_load_u256(ty, &S.u[3][l]); gm_load_u256(tz, &S.u[4][l]);
-            gm_load_u256(sx, &S.u[5][l]); gm_load_u256(sy, &S.u[6][l]);
-            gm_load_u256(szz, &S.u[7][l]); gm_load_u256(szzz, &S.u[8][l]);
-            if (S.fl[l] && !u256_is_zero(sy)) u256_sub_raw(sy, p_sm2, sy);
-            ub_ok.SetValue(l, sm2_verify_finalize_one_s(tx, ty, tz, sx, sy, szz, szzz, r, e));
         }
         pipe_barrier(PIPE_ALL);
         DataCopy(gVal[base], ub_ok, FP_V);

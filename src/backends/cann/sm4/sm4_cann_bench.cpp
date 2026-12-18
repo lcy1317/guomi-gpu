@@ -190,7 +190,7 @@ void run_sm4_benchmark(int runs) {
             if (std::memcmp(exp, got, 16) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM4"; rec.operation = "SM4-CTR"; rec.kernel_path = "AscendC-T4-Gather-4096";
+        rec.tier = "T1"; rec.family = "SM4"; rec.operation = "SM4-CTR"; rec.kernel_path = "AscendC-T4-Gather-5632";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)n_blocks; rec.n_unique = (size_t)n_blocks;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;
@@ -221,7 +221,7 @@ void run_sm4_benchmark(int runs) {
             if (std::memcmp(exp, got, 16) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T1"; rec.family = "SM4"; rec.operation = "SM4-ECB"; rec.kernel_path = "AscendC-T4-Gather-4096";
+        rec.tier = "T1"; rec.family = "SM4"; rec.operation = "SM4-ECB"; rec.kernel_path = "AscendC-T4-Gather-5632";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)n_blocks; rec.n_unique = (size_t)n_blocks;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;

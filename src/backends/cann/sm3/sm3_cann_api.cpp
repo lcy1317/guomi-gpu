@@ -59,8 +59,19 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
     if (max_end > 0) {
         if (aclrtMemcpyAsync(d_msgs.get(), d_msgs.bytes, msgs, max_end, ACL_MEMCPY_HOST_TO_DEVICE, stream) != ACL_SUCCESS) ok = false;
     }
-    if (ok && uniform_contig && (ulen % 64u == 0) && ulen > 0 && n_msgs >= 1024u) {
-        cann_impl::launch_sm3_uniform_msg(d_msgs.get(), d_dig.get(), (uint64_t)n_msgs, (uint64_t)ulen, n_cores, stream);
+    if (ok && uniform_contig && (ulen % 64u == 0) && ulen > 0 && n_msgs >= 256u) {
+        uint32_t blks = 1u, sl = 64u;
+        size_t ws_bytes = cann_impl::sm3_l2_ws_bytes(n_msgs, n_cores, blks, sl);
+        cann::CannBuffer<uint8_t> d_ws;
+        if (d_ws.alloc(ws_bytes) != ACL_SUCCESS) {
+            ok = false;
+        } else {
+            cann_impl::launch_sm3_uniform_msg(d_msgs.get(), d_dig.get(), d_ws.get(), (uint64_t)n_msgs, (uint64_t)ulen, n_cores, stream);
+            if (aclrtMemcpyAsync(digests32_out, n_msgs * 32u, d_dig.get(), n_msgs * 32u, ACL_MEMCPY_DEVICE_TO_HOST, stream) != ACL_SUCCESS) ok = false;
+            if (ok && aclrtSynchronizeStream(stream) != ACL_SUCCESS) ok = false;
+            (void)aclrtDestroyStream(stream);
+            return ok;
+        }
     } else if (ok) {
         cann::CannBuffer<uint64_t> d_offs, d_lens;
         std::vector<uint64_t> h_offs(n_msgs), h_lens(n_msgs);
@@ -100,14 +111,17 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
 
     auto* impl = ws.impl();
     const int n_cores = cann::aiv_core_count();
-    const bool use_uniform = uniform_contig && (ulen % 64u == 0) && ulen > 0 && n_msgs >= 1024u;
-    size_t dev_need = max_end + n_msgs * 32u + (use_uniform ? 0u : n_msgs * 16u) + 2048u;
+    const bool use_uniform = uniform_contig && (ulen % 64u == 0) && ulen > 0 && n_msgs >= 256u;
+    uint32_t ws_blks = 1u, ws_sl = 64u;
+    size_t ws_bytes = use_uniform ? cann_impl::sm3_l2_ws_bytes(n_msgs, n_cores, ws_blks, ws_sl) : 0u;
+    size_t dev_need = max_end + n_msgs * 32u + (use_uniform ? ws_bytes : n_msgs * 16u) + 2048u;
     Status st = impl->ensure_dev_arena(dev_need);
     if (st != Status::Ok) return st;
 
     impl->begin_dev_frame();
     uint8_t* d_msgs = (max_end > 0) ? impl->bump_dev<uint8_t>(max_end) : nullptr;
     uint8_t* d_dig  = impl->bump_dev<uint8_t>(n_msgs * 32u);
+    uint8_t* d_ws   = use_uniform ? impl->bump_dev<uint8_t>(ws_bytes) : nullptr;
 
     aclrtStream stream = impl->stream;
     if (max_end > 0) {
@@ -116,7 +130,7 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
     }
 
     if (use_uniform) {
-        cann_impl::launch_sm3_uniform_msg(d_msgs, d_dig, (uint64_t)n_msgs, (uint64_t)ulen, n_cores, stream);
+        cann_impl::launch_sm3_uniform_msg(d_msgs, d_dig, d_ws, (uint64_t)n_msgs, (uint64_t)ulen, n_cores, stream);
     } else {
         size_t host_need = n_msgs * 16u + 512u;
         st = impl->ensure_host_arena(host_need);

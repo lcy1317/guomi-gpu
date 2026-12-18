@@ -63,13 +63,13 @@ static constexpr size_t SM9_IBE_OFF_P1TBL  = 80896u; // 32,832 B (513 G1Affs M25
 
 // Per-core L2 vector register file sizing (40 KB per FpVec slot = 20 * 512 int32)
 static constexpr uint32_t SM9_CANN_FP_ELEMS   = 20u * 512u;
-static constexpr uint32_t SM9_L2_SLOTS_G1_FIX = 24u;  // 16 FpVec + 320 KB scratch
-static constexpr uint32_t SM9_L2_SLOTS_G1_UNK = 72u;  // 48 FpVec + 960 KB scratch
-static constexpr uint32_t SM9_L2_SLOTS_G2_FIX = 48u;  // 34 FpVec + 560 KB scratch
-static constexpr uint32_t SM9_L2_SLOTS_G2_UNK = 112u; // 72 FpVec + 1.6 MB scratch
-static constexpr uint32_t SM9_L2_SLOTS_PAIR   = 128u; // 116 FpVec + 480 KB scratch
-static constexpr uint32_t SM9_L2_SLOTS_GT_FIX = 96u;  // 80 FpVec + 640 KB scratch
-static constexpr uint32_t SM9_L2_SLOTS_GT_UNK = 168u; // 80 FpVec + 3.52 MB scratch (15*512 Fp12s)
+static constexpr uint32_t SM9_L2_SLOTS_G1_FIX = 20u;  // 16 FpVec + 160 KB scratch
+static constexpr uint32_t SM9_L2_SLOTS_G1_UNK = 70u;  // 48 FpVec + 880 KB scratch
+static constexpr uint32_t SM9_L2_SLOTS_G2_FIX = 34u;  // 32 FpVec +  80 KB scratch (fits 100% in L2!)
+static constexpr uint32_t SM9_L2_SLOTS_G2_UNK = 98u;  // 70 FpVec + 1.12 MB scratch (183.8 MiB < 192 MiB L2!)
+static constexpr uint32_t SM9_L2_SLOTS_PAIR   = 96u;  // 96 FpVec (180.0 MiB < 192 MiB L2 — ZERO L2 spill!)
+static constexpr uint32_t SM9_L2_SLOTS_GT_FIX = 74u;  // 72 FpVec + 80 KB scratch (138.8 + 49.6 = 188.3 MiB < 192 MiB L2!)
+static constexpr uint32_t SM9_L2_SLOTS_GT_UNK = 152u; // 72 FpVec + 3.20 MB scratch (16*512 Fp12s)
 
 // ============================================================================
 // Verified SM9_P256 Constants (Normal [0, Q), Mont-2^256, and Mont-2^260 L13)
@@ -165,10 +165,14 @@ static constexpr uint32_t SM9_NHALF_U32[8] = {
     0x6B4F6792u, 0x72B770CEu, 0x8C7545F7u, 0x24F949A5u,
     0xFAC763A2u, 0xEB01D5A7u, 0x0151D378u, 0x5B200000u
 };
-// 2^264 mod Q_SM9 (for zero-conversion scalar Mont-2^260 batch inversion!)
+// 2^264 mod Q_SM9 and 2^264 mod N_SM9 (for zero-conversion scalar Mont-2^260 batch inversion!)
 static constexpr uint32_t SM9_C264_U32[8] = {
     0x39078DB5u, 0x407D6B10u, 0xDD9B09A1u, 0x64D371ADu,
     0xA4C68E0Du, 0xE0DAC2DEu, 0x4C80E2DCu, 0x6C3FFFFCu
+};
+static constexpr uint32_t SM9_N_C264_U32[8] = {
+    0x074B831Du, 0x41819D0Fu, 0x0F15C3FCu, 0x4CD371B0u,
+    0xA4C68F3Cu, 0xE0DAC2DEu, 0x4C80E2DCu, 0x6C3FFFFCu
 };
 // 2^260 mod Q_SM9 (normal u256 -> *2^260 via scalar mont_mul_s with 2^516? Or 2^260 in Mont-2^256!)
 // Note: mont_mul_s(a_normal, 2^516 mod Q) = a * 2^260 mod Q!
@@ -222,16 +226,19 @@ void launch_sm9_fill_ids(void* d_ids32, uint32_t n, uint32_t party_b, uint32_t n
 void launch_sm9_h1_32_batch(void* d_out_u256, const void* d_ids32, uint8_t hid,
                             uint32_t n, uint32_t num_cores, aclrtStream stream);
 void launch_sm9_keygen_scalars(void* d_t2_out, const void* d_ids32, uint8_t hid,
-                               const void* d_master_k, uint32_t n, uint32_t num_cores, aclrtStream stream);
+                               const void* d_master_k, void* d_l2_ws,
+                               uint32_t n, uint32_t num_cores, aclrtStream stream);
 void launch_sm9_h1_plus_k_batch(void* d_out_u256, const void* d_ids32, uint8_t hid,
                                 const void* d_master_k, uint32_t n, uint32_t num_cores, aclrtStream stream);
-void launch_sm9_g1_add_const(void* d_pts_inout, const void* d_const_pt, uint32_t n, uint32_t num_cores, aclrtStream stream);
-void launch_sm9_g2_add_const(void* d_pts_inout, const void* d_const_pt, uint32_t n, uint32_t num_cores, aclrtStream stream);
+void launch_sm9_g1_add_const(void* d_pts_inout, const void* d_const_pt, void* d_l2_ws,
+                             uint32_t n, uint32_t num_cores, aclrtStream stream);
+void launch_sm9_g2_add_const(void* d_pts_inout, const void* d_const_pt, void* d_l2_ws,
+                             uint32_t n, uint32_t num_cores, aclrtStream stream);
 void launch_sm9_h2_32_and_s_scalar(void* d_h_out, void* d_l_out,
                                    const void* d_msgs32, const void* d_w_fp12, const void* d_r_u256,
                                    uint32_t n, uint32_t num_cores, aclrtStream stream);
 void launch_sm9_ibs_verify_finish(void* d_ok_u8, const void* d_u_fp12, const void* d_t_fp12,
-                                  const void* d_msgs32, const void* d_h_u256,
+                                  const void* d_msgs32, const void* d_h_u256, void* d_l2_ws,
                                   uint32_t n, uint32_t num_cores, aclrtStream stream);
 void launch_sm9_ibe_kdf_32(void* d_key32_out, const void* d_C_g1, const void* d_w_fp12,
                            const void* d_ids32, uint32_t n, uint32_t num_cores, aclrtStream stream);
