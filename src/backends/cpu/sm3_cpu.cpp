@@ -82,7 +82,7 @@ Status hash_messages_batch_cpu(const uint8_t* msgs, const size_t* offsets,
     return Status::Ok;
 }
 
-#ifndef GUOMI_ENABLE_CUDA
+#if !defined(GUOMI_ENABLE_CUDA) && !defined(GUOMI_ENABLE_MACA)
 bool hash_messages_batch_cuda(const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t n_msgs) {
     return n_msgs == 0;
 }

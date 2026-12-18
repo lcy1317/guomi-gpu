@@ -72,8 +72,10 @@ void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
     if (idx < hook_table().size() && hook_table()[idx].bench_fn) {
         int r = (runs > 0) ? runs : desc.default_bench_runs;
         if (algo == AlgorithmType::Sm3) {
-            auto dev = BackendSelector::query_device(BackendType::Cuda);
-            printf("\n=== SM3 CUDA Benchmarks on %s ===\n", dev.name.c_str());
+            auto dev = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
+            printf("\n=== SM3 %s Benchmarks on %s ===\n",
+                   BackendSelector::primary_gpu_backend() == BackendType::Maca ? "MACA" : "CUDA",
+                   dev.name.c_str());
         }
         hook_table()[idx].bench_fn(r);
         return;

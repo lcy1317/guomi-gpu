@@ -433,9 +433,9 @@ int main(int argc, char** argv) {
         return run_true_cold_single(cold_op);
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendSelector::primary_gpu_backend());
     if (!dev.available) {
-        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        fprintf(stderr, "ERROR: No GPU available!\n");
         return 1;
     }
     auto hw = guomi::query_gpu_hw_info(guomi::active_cuda_device());

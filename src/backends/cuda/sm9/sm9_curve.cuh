@@ -252,7 +252,11 @@ __device__ __forceinline__ void warp_batch_fp_inv(U256& out, const U256& a, bool
     int base = tid & ~31;
     U256 one; fp_set_one(one);
     s_v[tid] = (active && !u256_is_zero(a)) ? a : one;
+#if defined(__MACACC__)
+    __syncthreads();
+#else
     __syncwarp();
+#endif
     if (lane == 0) {
         s_p[base] = s_v[base];
         for (int k = 1; k < 32; ++k) fp_mul(s_p[base + k], s_p[base + k - 1], s_v[base + k]);
@@ -266,7 +270,11 @@ __device__ __forceinline__ void warp_batch_fp_inv(U256& out, const U256& a, bool
         }
         s_p[base] = inv;
     }
+#if defined(__MACACC__)
+    __syncthreads();
+#else
     __syncwarp();
+#endif
     out = s_p[tid];
 }
 
@@ -512,19 +520,32 @@ __device__ __forceinline__ void sm9_line_add_final(const G2Hom& T, const G2Affin
                                                    Fp2& l00, Fp2& l01, Fp2& l11,
                                                    const U256& neg_xP, const U256& yP) {
     Fp2 theta, lambda, t0;
+#if defined(__MACACC__)
+    fp2_mul_hot(t0, Q.y, T.Z); fp2_sub(theta, T.Y, t0);
+    fp2_mul_hot(t0, Q.x, T.Z); fp2_sub(lambda, T.X, t0);
+    fp2_mul_sub_hot(l00, theta, Q.x, lambda, Q.y);
+    fp2_mul_fp_hot(l01, theta, neg_xP);
+    fp2_mul_fp_hot(l11, lambda, yP);
+#else
     fp2_mul_in(t0, Q.y, T.Z); fp2_sub(theta, T.Y, t0);
     fp2_mul_in(t0, Q.x, T.Z); fp2_sub(lambda, T.X, t0);
     fp2_mul_sub_lazy(l00, theta, Q.x, lambda, Q.y);
     fp2_mul_fp(l01, theta, neg_xP);
     fp2_mul_fp(l11, lambda, yP);
+#endif
 }
 
 // Karabina Compressed Cyclotomic Squaring in G_{Phi_6}(Fp2):
 // Uses inlined fp4_sqr_in -> ZERO __noinline__ ABI overhead across 38-step loop!
 __device__ __forceinline__ void karabina_sqr_step(Fp2& g1, Fp2& g2, Fp2& g4, Fp2& g5) {
     Fp2 t10, t11, t20, t21, tmp;
+#if defined(__MACACC__)
+    fp4_sqr(t10, t11, g1, g4);
+    fp4_sqr(t20, t21, g2, g5);
+#else
     fp4_sqr_in(t10, t11, g1, g4);
     fp4_sqr_in(t20, t21, g2, g5);
+#endif
     fp2_sub(tmp, t10, g2); fp2_dbl(tmp, tmp); fp2_add(g2, t10, tmp);
     fp2_add(tmp, t11, g5); fp2_dbl(tmp, tmp); fp2_add(g5, t11, tmp);
     fp2_sub(tmp, t20, g4); fp2_dbl(tmp, tmp); fp2_add(g4, t20, tmp);
@@ -549,6 +570,147 @@ __device__ __forceinline__ bool karabina_decompress(Fp12& r, const Fp2& g1, cons
     return true;
 }
 
+#if defined(__MACACC__)
+// Isolate 38-step Karabina compressed squaring so g1,g2,g4,g5 (256 B) never overlap fp12_mul stack!
+static __device__ __noinline__ void karabina_pow38_maca(Fp12& r) {
+    Fp2 g1 = r.c1.c0, g2 = r.c0.c1, g4 = r.c0.c2, g5 = r.c1.c2;
+    #pragma unroll 1
+    for (int s = 0; s < 38; ++s) karabina_sqr_step(g1, g2, g4, g5);
+    if (!karabina_decompress(r, g1, g2, g4, g5)) {
+        #pragma unroll 1
+        for (int s = 0; s < 38; ++s) fp12_sqr_cyc(r, r);
+    }
+}
+
+// Low-stack MACA fp12_exp_t_cyc: ZERO local Fp12/Fp2 structs!
+static __device__ __noinline__ void fp12_exp_t_cyc(Fp12& r, const Fp12& a) {
+    fp12_copy(r, a);    // bit 63 = +1
+    fp12_sqr_cyc(r, r);
+    fp12_sqr_cyc(r, r);
+    fp12_conj(r, r); fp12_mul(r, r, a); fp12_conj(r, r); // bit 61 = -1
+
+    karabina_pow38_maca(r);
+    fp12_mul(r, r, a);  // bit 23 = +1
+
+    #pragma unroll 1
+    for (int bit = 22; bit >= 0; --bit) {
+        fp12_sqr_cyc(r, r);
+        if (bit == 16 || bit == 9 || bit == 3 || bit == 1) {
+            fp12_mul(r, r, a);
+        } else if (bit == 21 || bit == 19 || bit == 11 || bit == 7) {
+            fp12_conj(r, r); fp12_mul(r, r, a); fp12_conj(r, r);
+        }
+    }
+}
+
+static __device__ __noinline__ void sm9_miller_dev_maca(Fp12& f, const G1Affine& P, const G2Affine& Q) {
+    // Keep G2Hom T in LDS (6 KiB for blockDim<=32) & reuse negQ for Q_frob so private locals < 512 B!
+    __shared__ G2Hom s_T[32];
+    G2Hom& T = s_T[threadIdx.x];
+
+    U256 neg_xP, neg_yP, x3P;
+    fp_neg(neg_xP, P.x);
+    fp_neg(neg_yP, P.y);
+    fp_tpl(x3P, P.x);
+
+    G2Affine negQ;
+    fp2_copy(negQ.x, Q.x);
+    fp2_neg(negQ.y, Q.y);
+
+    fp2_copy(T.X, Q.x);
+    fp2_copy(T.Y, Q.y);
+    fp2_set_one(T.Z);
+
+    Fp2 l00, l01, l11;
+    sm9_line_dbl(T, l00, l01, l11, x3P, neg_yP);
+    fp6_zero(f.c0); fp6_zero(f.c1);
+    fp2_copy(f.c0.c0, l00); fp2_copy(f.c0.c1, l01); fp2_copy(f.c1.c1, l11);
+
+    #pragma unroll 1
+    for (int bit = 63; bit >= 0; --bit) {
+        fp12_sqr(f, f);
+        sm9_line_dbl(T, l00, l01, l11, x3P, neg_yP);
+        fp12_mul_sparse(f, f, l00, l01, l11);
+        if (bit == 62 || bit == 25 || bit == 21 || bit == 8 || bit == 6) {
+            sm9_line_add(T, Q, l00, l01, l11, neg_xP, P.y);
+            fp12_mul_sparse(f, f, l00, l01, l11);
+        } else if (bit == 19 || bit == 17 || bit == 13 || bit == 11 || bit == 1) {
+            sm9_line_add(T, negQ, l00, l01, l11, neg_xP, P.y);
+            fp12_mul_sparse(f, f, l00, l01, l11);
+        }
+    }
+
+    g2_frob1(negQ, Q);
+    sm9_line_add(T, negQ, l00, l01, l11, neg_xP, P.y);
+    fp12_mul_sparse(f, f, l00, l01, l11);
+
+    g2_frob2_neg(negQ, Q);
+    sm9_line_add(T, negQ, l00, l01, l11, neg_xP, P.y);
+    fp12_mul_sparse(f, f, l00, l01, l11);
+}
+
+static __device__ __noinline__ void sm9_fe_easy_maca(Fp12& f) {
+    // 1-Fp12 (384 B < 512 B!) in-place easy part: avoids xcore1002 >=512B all-CSR spill!
+    Fp12 T0;
+    fp12_inv(T0, f);
+    fp12_conj(f, f);
+    fp12_mul(f, f, T0);
+    fp12_frob2(T0, f);
+    fp12_mul(f, T0, f);
+}
+
+static __device__ __noinline__ void sm9_fe_hard_maca(Fp12& f) {
+    // LDS-backed 3-Fp12 workspace (36 KiB for blockDim <= 32, well inside C550's 64 KiB LDS)
+    // Eliminates ~3 KB of private stack per thread so ALL pairing callers stay safely < 4 KB!
+    __shared__ Fp12 s_fe[32][3];
+    Fp12& ft1 = s_fe[threadIdx.x][0];
+    Fp12& ft2 = s_fe[threadIdx.x][1];
+    Fp12& T0  = s_fe[threadIdx.x][2];
+    Fp12 tmp;
+
+    fp12_exp_t_cyc(ft1, f);
+    fp12_exp_t_cyc(ft2, ft1);
+    fp12_exp_t_cyc(T0, ft2);
+    fp12_frob1(tmp, T0); fp12_mul(T0, T0, tmp); fp12_conj(T0, T0);
+    fp12_sqr_cyc(T0, T0);
+
+    fp12_frob1(tmp, ft2); fp12_mul(tmp, ft1, tmp); fp12_conj(tmp, tmp);
+    fp12_mul(T0, T0, tmp);
+
+    fp12_conj(tmp, ft2);
+    fp12_mul(T0, T0, tmp);
+
+    // Reuse ft1 as T1 = T0 * y5 * y3
+    fp12_frob1(ft1, ft1); fp12_conj(ft1, ft1);
+    fp12_mul(ft1, ft1, tmp);
+    fp12_mul(ft1, ft1, T0);
+
+    fp12_frob2(tmp, ft2);
+    fp12_mul(T0, T0, tmp);
+
+    fp12_sqr_cyc(ft1, ft1);
+    fp12_mul(ft1, ft1, T0);
+    fp12_sqr_cyc(ft1, ft1);
+
+    fp12_conj(tmp, f);
+    fp12_mul(T0, ft1, tmp);
+    fp12_sqr_cyc(T0, T0);
+
+    fp12_frob1(ft2, f);
+    fp12_frob2(tmp, f);
+    fp12_mul(tmp, ft2, tmp);
+    fp12_frob3(ft2, f);
+    fp12_mul(tmp, tmp, ft2);
+    fp12_mul(ft1, ft1, tmp);
+    fp12_mul(f, T0, ft1);
+}
+
+static __device__ __forceinline__ void sm9_pairing_dev(Fp12& out, const G1Affine& P, const G2Affine& Q) {
+    sm9_miller_dev_maca(out, P, Q);
+    sm9_fe_easy_maca(out);
+    sm9_fe_hard_maca(out);
+}
+#else
 // Cyclotomic exponentiation by SM9 parameter t = 0x600000000058F98A using NAF(t) (weight 11!)
 // Uses Karabina Compressed Squaring across the 38-bit zero run (bits 60..23 -> saves 33.3% of 114 squarings!)
 static __device__ void fp12_exp_t_cyc(Fp12& r, const Fp12& a) {
@@ -679,6 +841,7 @@ static __device__ __noinline__ void sm9_pairing_dev(Fp12& out, const G1Affine& P
     fp12_mul(T1, T1, tmp);                                   // T1 = T1 * y0
     fp12_mul(out, T0, T1);
 }
+#endif
 
 // ============================================================================
 // Scalar Decomposition Helpers (GLV 2-dim for G1, GLS 4-dim for G2/GT)
@@ -716,50 +879,50 @@ __device__ __forceinline__ void glv_decompose_g1(
     u256_mul_hi(u1_u, k, g1);
     u256_mul_hi(u2_u, k, g2);
     // u1 < 2^65, u2 < 2^129
-    unsigned __int128 u1 = ((unsigned __int128)u1_u.v[1] << 32) | u1_u.v[0] | ((unsigned __int128)u1_u.v[2] << 64);
-    unsigned __int128 u2 = ((unsigned __int128)u2_u.v[0]) | ((unsigned __int128)u2_u.v[1] << 32) |
-                           ((unsigned __int128)u2_u.v[2] << 64) | ((unsigned __int128)u2_u.v[3] << 96);
-    const unsigned __int128 v10 = 0xC000000000B1F315ULL;
-    const unsigned __int128 v11_abs = ((unsigned __int128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
-    const unsigned __int128 v20 = ((unsigned __int128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
-    const unsigned __int128 v21 = 0xC000000000B1F315ULL;
+    opensmx_u128 u1 = ((opensmx_u128)u1_u.v[1] << 32) | u1_u.v[0] | ((opensmx_u128)u1_u.v[2] << 64);
+    opensmx_u128 u2 = ((opensmx_u128)u2_u.v[0]) | ((opensmx_u128)u2_u.v[1] << 32) |
+                           ((opensmx_u128)u2_u.v[2] << 64) | ((opensmx_u128)u2_u.v[3] << 96);
+    const opensmx_u128 v10 = 0xC000000000B1F315ULL;
+    const opensmx_u128 v11_abs = ((opensmx_u128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
+    const opensmx_u128 v20 = ((opensmx_u128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
+    const opensmx_u128 v21 = 0xC000000000B1F315ULL;
 
     // k2 = u1 * v11_abs - u2 * v21 (since v11 = -v11_abs, k2 = -(u1*v11 + u2*v21))
     // Use 128-bit arithmetic for low 128 bits + high carry check:
     // Actually k1 and k2 satisfy |k1|, |k2| < 2^129, so computing mod 2^128 is insufficient by 1 bit -> use 160-bit (3 x uint64)!
-    auto mul128x128_lo3 = [](unsigned __int128 x, unsigned __int128 y, uint64_t out[3]) {
+    auto mul128x128_lo3 = [](opensmx_u128 x, opensmx_u128 y, uint64_t out[3]) {
         uint64_t x0 = (uint64_t)x, x1 = (uint64_t)(x >> 64);
         uint64_t y0 = (uint64_t)y, y1 = (uint64_t)(y >> 64);
-        unsigned __int128 p00 = (unsigned __int128)x0 * y0;
-        unsigned __int128 p01 = (unsigned __int128)x0 * y1;
-        unsigned __int128 p10 = (unsigned __int128)x1 * y0;
-        unsigned __int128 p11 = (unsigned __int128)x1 * y1;
+        opensmx_u128 p00 = (opensmx_u128)x0 * y0;
+        opensmx_u128 p01 = (opensmx_u128)x0 * y1;
+        opensmx_u128 p10 = (opensmx_u128)x1 * y0;
+        opensmx_u128 p11 = (opensmx_u128)x1 * y1;
         out[0] = (uint64_t)p00;
-        unsigned __int128 mid = (p00 >> 64) + (uint64_t)p01 + (uint64_t)p10;
+        opensmx_u128 mid = (p00 >> 64) + (uint64_t)p01 + (uint64_t)p10;
         out[1] = (uint64_t)mid;
         out[2] = (uint64_t)(mid >> 64) + (uint64_t)(p01 >> 64) + (uint64_t)(p10 >> 64) + (uint64_t)p11;
     };
     auto sub3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t d[3]) {
-        unsigned __int128 t0 = (unsigned __int128)a[0] - b[0];
+        opensmx_u128 t0 = (opensmx_u128)a[0] - b[0];
         d[0] = (uint64_t)t0;
         uint64_t bw = (t0 >> 127) ? 1ULL : 0ULL;
-        unsigned __int128 t1 = (unsigned __int128)a[1] - b[1] - bw;
+        opensmx_u128 t1 = (opensmx_u128)a[1] - b[1] - bw;
         d[1] = (uint64_t)t1;
         bw = (t1 >> 127) ? 1ULL : 0ULL;
         d[2] = a[2] - b[2] - bw;
     };
     auto add3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t s[3]) {
-        unsigned __int128 t0 = (unsigned __int128)a[0] + b[0];
+        opensmx_u128 t0 = (opensmx_u128)a[0] + b[0];
         s[0] = (uint64_t)t0;
-        unsigned __int128 t1 = (unsigned __int128)a[1] + b[1] + (uint64_t)(t0 >> 64);
+        opensmx_u128 t1 = (opensmx_u128)a[1] + b[1] + (uint64_t)(t0 >> 64);
         s[1] = (uint64_t)t1;
         s[2] = a[2] + b[2] + (uint64_t)(t1 >> 64);
     };
     auto neg3 = [](uint64_t a[3]) {
-        unsigned __int128 t0 = (unsigned __int128)0 - a[0];
+        opensmx_u128 t0 = (opensmx_u128)0 - a[0];
         a[0] = (uint64_t)t0;
         uint64_t bw = (t0 >> 127) ? 1ULL : 0ULL;
-        unsigned __int128 t1 = (unsigned __int128)0 - a[1] - bw;
+        opensmx_u128 t1 = (opensmx_u128)0 - a[1] - bw;
         a[1] = (uint64_t)t1;
         bw = (t1 >> 127) ? 1ULL : 0ULL;
         a[2] = 0ULL - a[2] - bw;
@@ -805,37 +968,37 @@ static __device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Af
     U256 u1_u, u2_u;
     u256_mul_hi(u1_u, k, g1);
     u256_mul_hi(u2_u, k, g2);
-    unsigned __int128 u1 = ((unsigned __int128)u1_u.v[1] << 32) | u1_u.v[0] | ((unsigned __int128)u1_u.v[2] << 64);
-    unsigned __int128 u2 = ((unsigned __int128)u2_u.v[0]) | ((unsigned __int128)u2_u.v[1] << 32) |
-                           ((unsigned __int128)u2_u.v[2] << 64) | ((unsigned __int128)u2_u.v[3] << 96);
-    const unsigned __int128 v10 = 0xC000000000B1F315ULL;
-    const unsigned __int128 v11_abs = ((unsigned __int128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
-    const unsigned __int128 v20 = ((unsigned __int128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
-    const unsigned __int128 v21 = 0xC000000000B1F315ULL;
-    auto mul3 = [](unsigned __int128 x, unsigned __int128 y, uint64_t o[3]) {
+    opensmx_u128 u1 = ((opensmx_u128)u1_u.v[1] << 32) | u1_u.v[0] | ((opensmx_u128)u1_u.v[2] << 64);
+    opensmx_u128 u2 = ((opensmx_u128)u2_u.v[0]) | ((opensmx_u128)u2_u.v[1] << 32) |
+                           ((opensmx_u128)u2_u.v[2] << 64) | ((opensmx_u128)u2_u.v[3] << 96);
+    const opensmx_u128 v10 = 0xC000000000B1F315ULL;
+    const opensmx_u128 v11_abs = ((opensmx_u128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
+    const opensmx_u128 v20 = ((opensmx_u128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
+    const opensmx_u128 v21 = 0xC000000000B1F315ULL;
+    auto mul3 = [](opensmx_u128 x, opensmx_u128 y, uint64_t o[3]) {
         uint64_t x0=(uint64_t)x, x1=(uint64_t)(x>>64), y0=(uint64_t)y, y1=(uint64_t)(y>>64);
-        unsigned __int128 p00=(unsigned __int128)x0*y0, p01=(unsigned __int128)x0*y1, p10=(unsigned __int128)x1*y0, p11=(unsigned __int128)x1*y1;
+        opensmx_u128 p00=(opensmx_u128)x0*y0, p01=(opensmx_u128)x0*y1, p10=(opensmx_u128)x1*y0, p11=(opensmx_u128)x1*y1;
         o[0]=(uint64_t)p00;
-        unsigned __int128 m=(p00>>64)+(uint64_t)p01+(uint64_t)p10;
+        opensmx_u128 m=(p00>>64)+(uint64_t)p01+(uint64_t)p10;
         o[1]=(uint64_t)m;
         o[2]=(uint64_t)(m>>64)+(uint64_t)(p01>>64)+(uint64_t)(p10>>64)+(uint64_t)p11;
     };
     auto add3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t s[3]) {
-        unsigned __int128 t0=(unsigned __int128)a[0]+b[0]; s[0]=(uint64_t)t0;
-        unsigned __int128 t1=(unsigned __int128)a[1]+b[1]+(uint64_t)(t0>>64); s[1]=(uint64_t)t1;
+        opensmx_u128 t0=(opensmx_u128)a[0]+b[0]; s[0]=(uint64_t)t0;
+        opensmx_u128 t1=(opensmx_u128)a[1]+b[1]+(uint64_t)(t0>>64); s[1]=(uint64_t)t1;
         s[2]=a[2]+b[2]+(uint64_t)(t1>>64);
     };
     auto sub3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t d[3]) {
-        unsigned __int128 t0=(unsigned __int128)a[0]-b[0]; d[0]=(uint64_t)t0;
+        opensmx_u128 t0=(opensmx_u128)a[0]-b[0]; d[0]=(uint64_t)t0;
         uint64_t bw=(t0>>127)?1ULL:0ULL;
-        unsigned __int128 t1=(unsigned __int128)a[1]-b[1]-bw; d[1]=(uint64_t)t1;
+        opensmx_u128 t1=(opensmx_u128)a[1]-b[1]-bw; d[1]=(uint64_t)t1;
         bw=(t1>>127)?1ULL:0ULL;
         d[2]=a[2]-b[2]-bw;
     };
     auto neg3 = [](uint64_t a[3]) {
-        unsigned __int128 t0=(unsigned __int128)0-a[0]; a[0]=(uint64_t)t0;
+        opensmx_u128 t0=(opensmx_u128)0-a[0]; a[0]=(uint64_t)t0;
         uint64_t bw=(t0>>127)?1ULL:0ULL;
-        unsigned __int128 t1=(unsigned __int128)0-a[1]-bw; a[1]=(uint64_t)t1;
+        opensmx_u128 t1=(opensmx_u128)0-a[1]-bw; a[1]=(uint64_t)t1;
         bw=(t1>>127)?1ULL:0ULL;
         a[2]=0ULL-a[2]-bw;
     };
@@ -853,6 +1016,16 @@ static __device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Af
     u256_copy(Q2.y, P.y);
     if (neg2) fp_neg(Q2.y, Q2.y);
 
+#if defined(__MACACC__)
+    // Minimal-stack 2D Shamir for MACA (<4KB private stack limit): ZERO T[16]/Z[13]/j1..j12!
+    g1_set_inf(acc);
+    #pragma unroll 1
+    for (int bit = 129; bit >= 0; --bit) {
+        if (!acc.inf) g1_dbl(acc, acc);
+        if ((d1[bit >> 6] >> (bit & 63)) & 1ULL) g1_add_mixed(acc, acc, Q1);
+        if ((d2[bit >> 6] >> (bit & 63)) & 1ULL) g1_add_mixed(acc, acc, Q2);
+    }
+#else
     // Minimal-Stack In-Place 2-bit Joint Fixed-Window GLV (15-entry Affine Table, ONE fp_inv!)
     // Eliminates J[16] & non_aff[13] & aff13[13] -> cuts stack 4.7 KB -> 1.8 KB!
     G1Affine T[16];
@@ -910,6 +1083,7 @@ static __device__ __noinline__ void g1_scalar_mul_glv_jac(G1Jac& acc, const G1Af
         int idx = get2(d1, win) | (get2(d2, win) << 2);
         if (idx) g1_add_mixed(acc, acc, T[idx]);
     }
+#endif
 }
 
 // 4-dim GLS decomposition: k = k0 + k1*q + k2*q^2 + k3*q^3 (mod N), |k_j| < 2^65
@@ -931,28 +1105,28 @@ __device__ __forceinline__ void gls_decompose_4d(
     // Note: u0 = -floor(k*g0_abs / 2^256) - 1 (exact Python floor for negative product!)
     // Since k < N < 2^256 and g_i < 2^192, u_i < 2^192 -> actually wait:
     // B[i][j] * u_i mod 2^128 is enough because |k_j| < 2^65!!
-    // We ONLY need the low 128 bits of k_j (signed __int128)!!
-    __int128 u0 = -((__int128)(((unsigned __int128)u0_u.v[0]) | ((unsigned __int128)u0_u.v[1] << 32) |
-                               ((unsigned __int128)u0_u.v[2] << 64) | ((unsigned __int128)u0_u.v[3] << 96))) - 1;
-    __int128 u1 =  ((__int128)(((unsigned __int128)u1_u.v[0]) | ((unsigned __int128)u1_u.v[1] << 32) |
-                               ((unsigned __int128)u1_u.v[2] << 64) | ((unsigned __int128)u1_u.v[3] << 96)));
-    __int128 u2 =  ((__int128)(((unsigned __int128)u2_u.v[0]) | ((unsigned __int128)u2_u.v[1] << 32) |
-                               ((unsigned __int128)u2_u.v[2] << 64) | ((unsigned __int128)u2_u.v[3] << 96)));
-    __int128 u3 =  ((__int128)(((unsigned __int128)u3_u.v[0]) | ((unsigned __int128)u3_u.v[1] << 32) |
-                               ((unsigned __int128)u3_u.v[2] << 64) | ((unsigned __int128)u3_u.v[3] << 96)));
+    // We ONLY need the low 128 bits of k_j (signed opensmx_i128)!!
+    opensmx_i128 u0 = -((opensmx_i128)(((opensmx_u128)u0_u.v[0]) | ((opensmx_u128)u0_u.v[1] << 32) |
+                               ((opensmx_u128)u0_u.v[2] << 64) | ((opensmx_u128)u0_u.v[3] << 96))) - 1;
+    opensmx_i128 u1 =  ((opensmx_i128)(((opensmx_u128)u1_u.v[0]) | ((opensmx_u128)u1_u.v[1] << 32) |
+                               ((opensmx_u128)u1_u.v[2] << 64) | ((opensmx_u128)u1_u.v[3] << 96)));
+    opensmx_i128 u2 =  ((opensmx_i128)(((opensmx_u128)u2_u.v[0]) | ((opensmx_u128)u2_u.v[1] << 32) |
+                               ((opensmx_u128)u2_u.v[2] << 64) | ((opensmx_u128)u2_u.v[3] << 96)));
+    opensmx_i128 u3 =  ((opensmx_i128)(((opensmx_u128)u3_u.v[0]) | ((opensmx_u128)u3_u.v[1] << 32) |
+                               ((opensmx_u128)u3_u.v[2] << 64) | ((opensmx_u128)u3_u.v[3] << 96)));
 
-    const __int128 T   = 0x600000000058F98AULL;
-    const __int128 T1  = T + 1;
-    const __int128 T2  = 2 * T;
-    const __int128 T21 = 2 * T + 1;
+    const opensmx_i128 T   = 0x600000000058F98AULL;
+    const opensmx_i128 T1  = T + 1;
+    const opensmx_i128 T2  = 2 * T;
+    const opensmx_i128 T21 = 2 * T + 1;
 
-    __int128 k_lo128 = ((__int128)(((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32) |
-                                   ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96)));
+    opensmx_i128 k_lo128 = ((opensmx_i128)(((opensmx_u128)k.v[0]) | ((opensmx_u128)k.v[1] << 32) |
+                                   ((opensmx_u128)k.v[2] << 64) | ((opensmx_u128)k.v[3] << 96)));
     // B[0] = [-(2t+1), 0, -2t, -1]
     // B[1] = [2t, t+1, -t, t]
     // B[2] = [t+1, t, t, -2t]
     // B[3] = [2t+1, -t, -(t+1), -t]
-    __int128 ks[4];
+    opensmx_i128 ks[4];
     ks[0] = k_lo128 - (u0 * (-T21) + u1 * T2 + u2 * T1 + u3 * T21);
     ks[1] = -(u1 * T1 + u2 * T + u3 * (-T));
     ks[2] = -(u0 * (-T2) + u1 * (-T) + u2 * T + u3 * (-T1));
@@ -961,7 +1135,7 @@ __device__ __forceinline__ void gls_decompose_4d(
     #pragma unroll
     for (int j = 0; j < 4; ++j) {
         k_neg[j] = (ks[j] < 0);
-        unsigned __int128 av = k_neg[j] ? (unsigned __int128)(-ks[j]) : (unsigned __int128)ks[j];
+        opensmx_u128 av = k_neg[j] ? (opensmx_u128)(-ks[j]) : (opensmx_u128)ks[j];
         k_abs[j] = (uint64_t)av;
         k_top[j] = (uint64_t)(av >> 64); // 0 or 1 (max 65 bits!)
     }
@@ -976,26 +1150,26 @@ __device__ __forceinline__ void gls_decompose_4d_tight_u64(
     const U256 g2 = {{ 0xF0ABCA5Au, 0x40A22407u, 0x83CA9524u, 0x7A195F42u, 0xB7145757u, 0xE38EFC5Bu, 0x8D65FC58u, 0xE38E38E3u }};
     const U256 g3 = {{ 0x19E19311u, 0x4B859AF4u, 0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u, 0u, 0u }};
 
-    auto mul_round64 = [&](const U256& g) -> unsigned __int128 {
+    auto mul_round64 = [&](const U256& g) -> opensmx_u128 {
         U256 hi; u256_mul_hi(hi, k, g);
-        unsigned __int128 v = ((unsigned __int128)hi.v[2]) | ((unsigned __int128)hi.v[3] << 32)
-                            | ((unsigned __int128)hi.v[4] << 64) | ((unsigned __int128)hi.v[5] << 96);
-        return v + (unsigned __int128)(hi.v[1] >> 31);
+        opensmx_u128 v = ((opensmx_u128)hi.v[2]) | ((opensmx_u128)hi.v[3] << 32)
+                            | ((opensmx_u128)hi.v[4] << 64) | ((opensmx_u128)hi.v[5] << 96);
+        return v + (opensmx_u128)(hi.v[1] >> 31);
     };
 
-    __int128 u0 =  (__int128)mul_round64(g0);
-    __int128 u1 =  (__int128)mul_round64(g1);
-    __int128 u2 = -(__int128)mul_round64(g2);
-    __int128 u3 = -(__int128)mul_round64(g3);
+    opensmx_i128 u0 =  (opensmx_i128)mul_round64(g0);
+    opensmx_i128 u1 =  (opensmx_i128)mul_round64(g1);
+    opensmx_i128 u2 = -(opensmx_i128)mul_round64(g2);
+    opensmx_i128 u3 = -(opensmx_i128)mul_round64(g3);
 
-    const __int128 T   = 0x600000000058F98AULL;
-    const __int128 T1  = T + 1;
-    const __int128 T2  = 2 * T;
-    const __int128 T21 = 2 * T + 1;
+    const opensmx_i128 T   = 0x600000000058F98AULL;
+    const opensmx_i128 T1  = T + 1;
+    const opensmx_i128 T2  = 2 * T;
+    const opensmx_i128 T21 = 2 * T + 1;
 
-    __int128 k_lo128 = ((__int128)(((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32) |
-                                   ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96)));
-    __int128 ks[4];
+    opensmx_i128 k_lo128 = ((opensmx_i128)(((opensmx_u128)k.v[0]) | ((opensmx_u128)k.v[1] << 32) |
+                                   ((opensmx_u128)k.v[2] << 64) | ((opensmx_u128)k.v[3] << 96)));
+    opensmx_i128 ks[4];
     ks[0] = k_lo128 - (u0 * T21 + u1 - u2 * T2 - u3 * T1);
     ks[1] = u1 * T21 + u2 * T1 + u3 * T;
     ks[2] = -u0 * T2 + u1 - u2 * T + u3 * T;
@@ -1004,7 +1178,7 @@ __device__ __forceinline__ void gls_decompose_4d_tight_u64(
     #pragma unroll
     for (int j = 0; j < 4; ++j) {
         k_neg[j] = (ks[j] < 0);
-        k_abs[j] = (uint64_t)(k_neg[j] ? (unsigned __int128)(-ks[j]) : (unsigned __int128)ks[j]);
+        k_abs[j] = (uint64_t)(k_neg[j] ? (opensmx_u128)(-ks[j]) : (opensmx_u128)ks[j]);
     }
 }
 
@@ -1043,58 +1217,58 @@ __device__ __forceinline__ void gls_decompose_4d_cvp_u64(
     const U256 g2 = {{ 0xF0ABCA5Au, 0x40A22407u, 0x83CA9524u, 0x7A195F42u, 0xB7145757u, 0xE38EFC5Bu, 0x8D65FC58u, 0xE38E38E3u }};
     const U256 g3 = {{ 0x19E19311u, 0x4B859AF4u, 0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u, 0u, 0u }};
 
-    auto mul_round64 = [&](const U256& g) -> unsigned __int128 {
+    auto mul_round64 = [&](const U256& g) -> opensmx_u128 {
         U256 hi; u256_mul_hi(hi, k, g);
-        unsigned __int128 v = ((unsigned __int128)hi.v[2]) | ((unsigned __int128)hi.v[3] << 32)
-                            | ((unsigned __int128)hi.v[4] << 64) | ((unsigned __int128)hi.v[5] << 96);
-        return v + (unsigned __int128)(hi.v[1] >> 31);
+        opensmx_u128 v = ((opensmx_u128)hi.v[2]) | ((opensmx_u128)hi.v[3] << 32)
+                            | ((opensmx_u128)hi.v[4] << 64) | ((opensmx_u128)hi.v[5] << 96);
+        return v + (opensmx_u128)(hi.v[1] >> 31);
     };
 
-    __int128 u0 =  (__int128)mul_round64(g0);
-    __int128 u1 =  (__int128)mul_round64(g1);
-    __int128 u2 = -(__int128)mul_round64(g2);
-    __int128 u3 = -(__int128)mul_round64(g3);
+    opensmx_i128 u0 =  (opensmx_i128)mul_round64(g0);
+    opensmx_i128 u1 =  (opensmx_i128)mul_round64(g1);
+    opensmx_i128 u2 = -(opensmx_i128)mul_round64(g2);
+    opensmx_i128 u3 = -(opensmx_i128)mul_round64(g3);
 
-    const __int128 T   = 0x600000000058F98AULL;
-    const __int128 T1  = T + 1;
-    const __int128 T2  = 2 * T;
-    const __int128 T21 = 2 * T + 1;
+    const opensmx_i128 T   = 0x600000000058F98AULL;
+    const opensmx_i128 T1  = T + 1;
+    const opensmx_i128 T2  = 2 * T;
+    const opensmx_i128 T21 = 2 * T + 1;
 
-    __int128 k_lo128 = ((__int128)(((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32) |
-                                   ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96)));
-    __int128 ks[4];
+    opensmx_i128 k_lo128 = ((opensmx_i128)(((opensmx_u128)k.v[0]) | ((opensmx_u128)k.v[1] << 32) |
+                                   ((opensmx_u128)k.v[2] << 64) | ((opensmx_u128)k.v[3] << 96)));
+    opensmx_i128 ks[4];
     ks[0] = k_lo128 - (u0 * T21 + u1 - u2 * T2 - u3 * T1);
     ks[1] = u1 * T21 + u2 * T1 + u3 * T;
     ks[2] = -u0 * T2 + u1 - u2 * T + u3 * T;
     ks[3] = -u0 + u1 * T2 + u2 * T - u3 * T2;
 
-    auto abs128 = [](__int128 x) -> unsigned __int128 {
-        return (x < 0) ? (unsigned __int128)(-x) : (unsigned __int128)x;
+    auto abs128 = [](opensmx_i128 x) -> opensmx_u128 {
+        return (x < 0) ? (opensmx_u128)(-x) : (opensmx_u128)x;
     };
-    unsigned __int128 a0 = abs128(ks[0]), a1 = abs128(ks[1]), a2 = abs128(ks[2]), a3 = abs128(ks[3]);
-    unsigned __int128 bm = a0 > a1 ? a0 : a1;
+    opensmx_u128 a0 = abs128(ks[0]), a1 = abs128(ks[1]), a2 = abs128(ks[2]), a3 = abs128(ks[3]);
+    opensmx_u128 bm = a0 > a1 ? a0 : a1;
     if (a2 > bm) bm = a2;
     if (a3 > bm) bm = a3;
-    if (bm > (unsigned __int128)0x9003000000000000ULL) {
-        __int128 b0 = ks[0], b1 = ks[1], b2 = ks[2], b3 = ks[3];
+    if (bm > (opensmx_u128)0x9003000000000000ULL) {
+        opensmx_i128 b0 = ks[0], b1 = ks[1], b2 = ks[2], b3 = ks[3];
         #pragma unroll 1
         for (int idx = 0; idx < 20; ++idx) {
-            __int128 v0 = (__int128)DC_GLS_CVP[idx][0] * T + (__int128)DC_GLS_CVP[idx][4];
-            __int128 v1 = (__int128)DC_GLS_CVP[idx][1] * T + (__int128)DC_GLS_CVP[idx][5];
-            __int128 v2 = (__int128)DC_GLS_CVP[idx][2] * T + (__int128)DC_GLS_CVP[idx][6];
-            __int128 v3 = (__int128)DC_GLS_CVP[idx][3] * T + (__int128)DC_GLS_CVP[idx][7];
+            opensmx_i128 v0 = (opensmx_i128)DC_GLS_CVP[idx][0] * T + (opensmx_i128)DC_GLS_CVP[idx][4];
+            opensmx_i128 v1 = (opensmx_i128)DC_GLS_CVP[idx][1] * T + (opensmx_i128)DC_GLS_CVP[idx][5];
+            opensmx_i128 v2 = (opensmx_i128)DC_GLS_CVP[idx][2] * T + (opensmx_i128)DC_GLS_CVP[idx][6];
+            opensmx_i128 v3 = (opensmx_i128)DC_GLS_CVP[idx][3] * T + (opensmx_i128)DC_GLS_CVP[idx][7];
             for (int sgn = 0; sgn < 2; ++sgn) {
-                __int128 c0 = sgn ? (ks[0] + v0) : (ks[0] - v0);
-                __int128 c1 = sgn ? (ks[1] + v1) : (ks[1] - v1);
-                __int128 c2 = sgn ? (ks[2] + v2) : (ks[2] - v2);
-                __int128 c3 = sgn ? (ks[3] + v3) : (ks[3] - v3);
-                unsigned __int128 m0 = abs128(c0), m1 = abs128(c1), m2 = abs128(c2), m3 = abs128(c3);
-                unsigned __int128 cm = m0 > m1 ? m0 : m1;
+                opensmx_i128 c0 = sgn ? (ks[0] + v0) : (ks[0] - v0);
+                opensmx_i128 c1 = sgn ? (ks[1] + v1) : (ks[1] - v1);
+                opensmx_i128 c2 = sgn ? (ks[2] + v2) : (ks[2] - v2);
+                opensmx_i128 c3 = sgn ? (ks[3] + v3) : (ks[3] - v3);
+                opensmx_u128 m0 = abs128(c0), m1 = abs128(c1), m2 = abs128(c2), m3 = abs128(c3);
+                opensmx_u128 cm = m0 > m1 ? m0 : m1;
                 if (m2 > cm) cm = m2;
                 if (m3 > cm) cm = m3;
                 if (cm < bm) { bm = cm; b0 = c0; b1 = c1; b2 = c2; b3 = c3; }
             }
-            if (bm <= (unsigned __int128)0x9003000000000000ULL) break; // early exit!
+            if (bm <= (opensmx_u128)0x9003000000000000ULL) break; // early exit!
         }
         ks[0] = b0; ks[1] = b1; ks[2] = b2; ks[3] = b3;
     }
@@ -1114,26 +1288,26 @@ __device__ __forceinline__ void gls_decompose_4d_tight_w5(uint32_t digits[13], c
     const U256 g2 = {{ 0xF0ABCA5Au, 0x40A22407u, 0x83CA9524u, 0x7A195F42u, 0xB7145757u, 0xE38EFC5Bu, 0x8D65FC58u, 0xE38E38E3u }};
     const U256 g3 = {{ 0x19E19311u, 0x4B859AF4u, 0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u, 0u, 0u }};
 
-    auto mul_round64 = [&](const U256& g) -> unsigned __int128 {
+    auto mul_round64 = [&](const U256& g) -> opensmx_u128 {
         U256 hi; u256_mul_hi(hi, k, g);
-        unsigned __int128 v = ((unsigned __int128)hi.v[2]) | ((unsigned __int128)hi.v[3] << 32)
-                            | ((unsigned __int128)hi.v[4] << 64) | ((unsigned __int128)hi.v[5] << 96);
-        return v + (unsigned __int128)(hi.v[1] >> 31);
+        opensmx_u128 v = ((opensmx_u128)hi.v[2]) | ((opensmx_u128)hi.v[3] << 32)
+                            | ((opensmx_u128)hi.v[4] << 64) | ((opensmx_u128)hi.v[5] << 96);
+        return v + (opensmx_u128)(hi.v[1] >> 31);
     };
 
-    __int128 u0 =  (__int128)mul_round64(g0);
-    __int128 u1 =  (__int128)mul_round64(g1);
-    __int128 u2 = -(__int128)mul_round64(g2);
-    __int128 u3 = -(__int128)mul_round64(g3);
+    opensmx_i128 u0 =  (opensmx_i128)mul_round64(g0);
+    opensmx_i128 u1 =  (opensmx_i128)mul_round64(g1);
+    opensmx_i128 u2 = -(opensmx_i128)mul_round64(g2);
+    opensmx_i128 u3 = -(opensmx_i128)mul_round64(g3);
 
-    const __int128 T   = 0x600000000058F98AULL;
-    const __int128 T1  = T + 1;
-    const __int128 T2  = 2 * T;
-    const __int128 T21 = 2 * T + 1;
+    const opensmx_i128 T   = 0x600000000058F98AULL;
+    const opensmx_i128 T1  = T + 1;
+    const opensmx_i128 T2  = 2 * T;
+    const opensmx_i128 T21 = 2 * T + 1;
 
-    __int128 k_lo128 = ((__int128)(((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32) |
-                                   ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96)));
-    __int128 rem[4];
+    opensmx_i128 k_lo128 = ((opensmx_i128)(((opensmx_u128)k.v[0]) | ((opensmx_u128)k.v[1] << 32) |
+                                   ((opensmx_u128)k.v[2] << 64) | ((opensmx_u128)k.v[3] << 96)));
+    opensmx_i128 rem[4];
     rem[0] = k_lo128 - (u0 * T21 + u1 - u2 * T2 - u3 * T1);
     rem[1] = u1 * T21 + u2 * T1 + u3 * T;
     rem[2] = -u0 * T2 + u1 - u2 * T + u3 * T;
@@ -1174,6 +1348,22 @@ static __device__ __noinline__ void g2_scalar_mul_gls_jac(G2Jac& acc, const G2Af
         if (k_neg[j]) fp2_neg(Qb[j].y, Qb[j].y);
     }
 
+#if defined(__MACACC__)
+    // Minimal-stack 4D Shamir for MACA (<4KB private stack limit): ZERO T[16]/Zs[11]/j1..j7!
+    g2_set_inf(acc);
+    #pragma unroll 1
+    for (int j = 0; j < 4; ++j) {
+        if (k_top[j] & 1ULL) g2_add_mixed(acc, acc, Qb[j]);
+    }
+    #pragma unroll 1
+    for (int bit = 63; bit >= 0; --bit) {
+        if (!acc.inf) g2_dbl(acc, acc);
+        #pragma unroll 1
+        for (int j = 0; j < 4; ++j) {
+            if ((k_abs[j] >> bit) & 1ULL) g2_add_mixed(acc, acc, Qb[j]);
+        }
+    }
+#else
     // Minimal-Stack In-Place 4-dim 15-entry Affine Subset-Sum Table (ONE fp_inv!)
     // Eliminates J[16] & non_aff[11] & aff11[11] -> cuts stack 9.4 KB -> 3.0 KB!
     G2Affine T[16];
@@ -1234,6 +1424,7 @@ static __device__ __noinline__ void g2_scalar_mul_gls_jac(G2Jac& acc, const G2Af
                 ((int)((k_abs[2] >> bit) & 1) << 2) | ((int)((k_abs[3] >> bit) & 1) << 3);
         if (m) g2_add_mixed(acc, acc, T[m]);
     }
+#endif
 }
 
 static __device__ void g2_scalar_mul_gls(G2Affine& out, const G2Affine& Q, const U256& k) {
@@ -1242,6 +1433,39 @@ static __device__ void g2_scalar_mul_gls(G2Affine& out, const G2Affine& Q, const
     g2_to_affine(out, acc);
 }
 
+#if defined(__MACACC__)
+static __device__ __noinline__ void gt_mul_frob_j_maca(Fp12& acc, const Fp12& g, int j, bool neg) {
+    Fp12 tmp;
+    if (j == 0) fp12_copy(tmp, g);
+    else if (j == 1) fp12_frob1(tmp, g);
+    else if (j == 2) fp12_frob2(tmp, g);
+    else fp12_frob3(tmp, g);
+    if (neg) fp12_conj(tmp, tmp);
+    fp12_mul(acc, acc, tmp);
+}
+
+static __device__ __noinline__ void gt_exp_gls(Fp12& out, const Fp12& g, const U256& k) {
+    uint64_t k_abs[4], k_top[4];
+    bool k_neg[4];
+    gls_decompose_4d(k_abs, k_top, k_neg, k);
+
+    Fp12 acc;
+    fp12_set_one(acc);
+    #pragma unroll 1
+    for (int j = 0; j < 4; ++j) {
+        if (k_top[j] & 1ULL) gt_mul_frob_j_maca(acc, g, j, k_neg[j]);
+    }
+    #pragma unroll 1
+    for (int bit = 63; bit >= 0; --bit) {
+        fp12_sqr_cyc(acc, acc);
+        #pragma unroll 1
+        for (int j = 0; j < 4; ++j) {
+            if ((k_abs[j] >> bit) & 1ULL) gt_mul_frob_j_maca(acc, g, j, k_neg[j]);
+        }
+    }
+    fp12_copy(out, acc);
+}
+#else
 // Unknown-scalar GT Exponentiation using 4-dim GLS + Lazy Granger-Scott + Minimal-Stack 6-Fp12 Table!
 // Halves stack local memory (4.6 KB -> 2.3 KB) -> doubles SM_Thru & >2x speedup!
 static __device__ __noinline__ void gt_exp_gls(Fp12& out, const Fp12& g, const U256& k) {
@@ -1279,6 +1503,7 @@ static __device__ __noinline__ void gt_exp_gls(Fp12& out, const Fp12& g, const U
     }
     fp12_copy(out, acc);
 }
+#endif
 
 // ============================================================================
 // Signed-Window L2-Persisting Fixed-Base Multiplications (Exploiting Full 20MB Persisting L2!)
@@ -1409,16 +1634,18 @@ __device__ __forceinline__ uint32_t sm3_rotl(uint32_t x, int n) {
 }
 template<int LUT>
 __device__ __forceinline__ uint32_t sm9_lop3(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r;
-    asm("lop3.b32 %0, %1, %2, %3, %4;" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT));
-    return r;
+    return opensmx_lop3<LUT>(a, b, c);
 }
 
 __device__ __constant__ uint32_t DC_SM9_SM3_ONE = 1u;
 __device__ __forceinline__ uint32_t sm9_fma_add(uint32_t a, uint32_t b) {
+#if defined(__MACACC__)
+    return a + b;
+#else
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM9_SM3_ONE), "r"(b));
     return r;
+#endif
 }
 
 // Pure-register dual-pipe (FMA-TT + IADD3-SS1 + LOP3.LUT) SM3 compression (matches 2,768 Gbps sm3_cuda.cu!)
@@ -1479,10 +1706,10 @@ __device__ __forceinline__ void sm9_ha_to_scalar(U256& out, const uint32_t Ha[10
     uint64_t ha_hi64 = ((uint64_t)Ha[0] << 32) | Ha[1];
     uint64_t ha_md64 = ((uint64_t)Ha[2] << 32) | Ha[3];
     const uint64_t MU_LO = 0x67980E0BEB5759A6ULL;
-    unsigned __int128 p_hi = (unsigned __int128)ha_hi64 * MU_LO;
-    unsigned __int128 p_md = (unsigned __int128)ha_md64 * MU_LO;
-    unsigned __int128 mid_sum = (unsigned __int128)ha_md64 + (uint64_t)p_hi + (uint64_t)(p_md >> 64);
-    unsigned __int128 q_est = (unsigned __int128)ha_hi64 + (uint64_t)(p_hi >> 64) + (uint64_t)(mid_sum >> 64);
+    opensmx_u128 p_hi = (opensmx_u128)ha_hi64 * MU_LO;
+    opensmx_u128 p_md = (opensmx_u128)ha_md64 * MU_LO;
+    opensmx_u128 mid_sum = (opensmx_u128)ha_md64 + (uint64_t)p_hi + (uint64_t)(p_md >> 64);
+    opensmx_u128 q_est = (opensmx_u128)ha_hi64 + (uint64_t)(p_hi >> 64) + (uint64_t)(mid_sum >> 64);
     uint32_t q0 = (uint32_t)q_est, q1 = (uint32_t)(q_est >> 32), q2 = (uint32_t)(q_est >> 64);
 
     uint32_t prod[9] = {0,0,0,0,0,0,0,0,0};
@@ -2232,37 +2459,37 @@ __device__ __forceinline__ void glv_decompose_g1_full(
     U256 u1_u, u2_u;
     u256_mul_hi(u1_u, k, g1);
     u256_mul_hi(u2_u, k, g2);
-    unsigned __int128 u1 = ((unsigned __int128)u1_u.v[1] << 32) | u1_u.v[0] | ((unsigned __int128)u1_u.v[2] << 64);
-    unsigned __int128 u2 = ((unsigned __int128)u2_u.v[0]) | ((unsigned __int128)u2_u.v[1] << 32) |
-                           ((unsigned __int128)u2_u.v[2] << 64) | ((unsigned __int128)u2_u.v[3] << 96);
-    const unsigned __int128 v10 = 0xC000000000B1F315ULL;
-    const unsigned __int128 v11_abs = ((unsigned __int128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
-    const unsigned __int128 v20 = ((unsigned __int128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
-    const unsigned __int128 v21 = 0xC000000000B1F315ULL;
-    auto mul3 = [](unsigned __int128 x, unsigned __int128 y, uint64_t o[3]) {
+    opensmx_u128 u1 = ((opensmx_u128)u1_u.v[1] << 32) | u1_u.v[0] | ((opensmx_u128)u1_u.v[2] << 64);
+    opensmx_u128 u2 = ((opensmx_u128)u2_u.v[0]) | ((opensmx_u128)u2_u.v[1] << 32) |
+                           ((opensmx_u128)u2_u.v[2] << 64) | ((opensmx_u128)u2_u.v[3] << 96);
+    const opensmx_u128 v10 = 0xC000000000B1F315ULL;
+    const opensmx_u128 v11_abs = ((opensmx_u128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
+    const opensmx_u128 v20 = ((opensmx_u128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
+    const opensmx_u128 v21 = 0xC000000000B1F315ULL;
+    auto mul3 = [](opensmx_u128 x, opensmx_u128 y, uint64_t o[3]) {
         uint64_t x0=(uint64_t)x, x1=(uint64_t)(x>>64), y0=(uint64_t)y, y1=(uint64_t)(y>>64);
-        unsigned __int128 p00=(unsigned __int128)x0*y0, p01=(unsigned __int128)x0*y1, p10=(unsigned __int128)x1*y0, p11=(unsigned __int128)x1*y1;
+        opensmx_u128 p00=(opensmx_u128)x0*y0, p01=(opensmx_u128)x0*y1, p10=(opensmx_u128)x1*y0, p11=(opensmx_u128)x1*y1;
         o[0]=(uint64_t)p00;
-        unsigned __int128 m=(p00>>64)+(uint64_t)p01+(uint64_t)p10;
+        opensmx_u128 m=(p00>>64)+(uint64_t)p01+(uint64_t)p10;
         o[1]=(uint64_t)m;
         o[2]=(uint64_t)(m>>64)+(uint64_t)(p01>>64)+(uint64_t)(p10>>64)+(uint64_t)p11;
     };
     auto add3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t s[3]) {
-        unsigned __int128 t0=(unsigned __int128)a[0]+b[0]; s[0]=(uint64_t)t0;
-        unsigned __int128 t1=(unsigned __int128)a[1]+b[1]+(uint64_t)(t0>>64); s[1]=(uint64_t)t1;
+        opensmx_u128 t0=(opensmx_u128)a[0]+b[0]; s[0]=(uint64_t)t0;
+        opensmx_u128 t1=(opensmx_u128)a[1]+b[1]+(uint64_t)(t0>>64); s[1]=(uint64_t)t1;
         s[2]=a[2]+b[2]+(uint64_t)(t1>>64);
     };
     auto sub3 = [](const uint64_t a[3], const uint64_t b[3], uint64_t d[3]) {
-        unsigned __int128 t0=(unsigned __int128)a[0]-b[0]; d[0]=(uint64_t)t0;
+        opensmx_u128 t0=(opensmx_u128)a[0]-b[0]; d[0]=(uint64_t)t0;
         uint64_t bw=(t0>>127)?1ULL:0ULL;
-        unsigned __int128 t1=(unsigned __int128)a[1]-b[1]-bw; d[1]=(uint64_t)t1;
+        opensmx_u128 t1=(opensmx_u128)a[1]-b[1]-bw; d[1]=(uint64_t)t1;
         bw=(t1>>127)?1ULL:0ULL;
         d[2]=a[2]-b[2]-bw;
     };
     auto neg3 = [](uint64_t a[3]) {
-        unsigned __int128 t0=(unsigned __int128)0-a[0]; a[0]=(uint64_t)t0;
+        opensmx_u128 t0=(opensmx_u128)0-a[0]; a[0]=(uint64_t)t0;
         uint64_t bw=(t0>>127)?1ULL:0ULL;
-        unsigned __int128 t1=(unsigned __int128)0-a[1]-bw; a[1]=(uint64_t)t1;
+        opensmx_u128 t1=(opensmx_u128)0-a[1]-bw; a[1]=(uint64_t)t1;
         bw=(t1>>127)?1ULL:0ULL;
         a[2]=0ULL-a[2]-bw;
     };
@@ -2276,29 +2503,29 @@ __device__ __forceinline__ void glv_decompose_g1_full(
 
 // v8.0 Tight Round-to-Nearest G1 GLV Decomposition (provable |d1|, |d2| < 0.844*2^127 -> 26 Booth w=5 windows!)
 __device__ __forceinline__ void glv_decompose_g1_tight(
-    unsigned __int128& d1, bool& neg1, unsigned __int128& d2, bool& neg2, const U256& k)
+    opensmx_u128& d1, bool& neg1, opensmx_u128& d2, bool& neg2, const U256& k)
 {
     const U256 g1 = {{ 0xC5FEFBAAu, 0xECB9C6DDu, 0x19E1930Fu, 0x4B859AF4u, 0xF17B78D1u, 0x0DB20A88u, 0x00000001u, 0u }};
     const U256 g2 = {{ 0x22D12982u, 0xC14BC82Cu, 0x8B6E04A8u, 0x7600F27Cu, 0x10C41C30u, 0x2F684BDAu, 0x00000001u, 0u }};
     U256 h1, h2;
     u256_mul_hi(h1, k, g1);
     u256_mul_hi(h2, k, g2);
-    unsigned __int128 u1 = (((unsigned __int128)h1.v[4]) | ((unsigned __int128)h1.v[5] << 32)
-                         | ((unsigned __int128)h1.v[6] << 64) | ((unsigned __int128)h1.v[7] << 96))
-                         + (unsigned __int128)(h1.v[3] >> 31);
-    unsigned __int128 u2 = (((unsigned __int128)h2.v[2]) | ((unsigned __int128)h2.v[3] << 32)
-                         | ((unsigned __int128)h2.v[4] << 64) | ((unsigned __int128)h2.v[5] << 96))
-                         + (unsigned __int128)(h2.v[1] >> 31);
-    const unsigned __int128 v10     = 0xC000000000B1F315ULL;
-    const unsigned __int128 v11_abs = ((unsigned __int128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
-    const unsigned __int128 v20     = ((unsigned __int128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
-    const unsigned __int128 v21     = 0xC000000000B1F315ULL;
-    unsigned __int128 k_lo = ((unsigned __int128)k.v[0]) | ((unsigned __int128)k.v[1] << 32)
-                           | ((unsigned __int128)k.v[2] << 64) | ((unsigned __int128)k.v[3] << 96);
-    __int128 s1 = (__int128)(k_lo - u1 * v10 - u2 * v20);
-    __int128 s2 = (__int128)(u1 * v11_abs - u2 * v21);
-    neg1 = (s1 < 0); d1 = neg1 ? (unsigned __int128)(-s1) : (unsigned __int128)s1;
-    neg2 = (s2 < 0); d2 = neg2 ? (unsigned __int128)(-s2) : (unsigned __int128)s2;
+    opensmx_u128 u1 = (((opensmx_u128)h1.v[4]) | ((opensmx_u128)h1.v[5] << 32)
+                         | ((opensmx_u128)h1.v[6] << 64) | ((opensmx_u128)h1.v[7] << 96))
+                         + (opensmx_u128)(h1.v[3] >> 31);
+    opensmx_u128 u2 = (((opensmx_u128)h2.v[2]) | ((opensmx_u128)h2.v[3] << 32)
+                         | ((opensmx_u128)h2.v[4] << 64) | ((opensmx_u128)h2.v[5] << 96))
+                         + (opensmx_u128)(h2.v[1] >> 31);
+    const opensmx_u128 v10     = 0xC000000000B1F315ULL;
+    const opensmx_u128 v11_abs = ((opensmx_u128)0xD8000000019062EDULL << 64) | 0xC000B98B0D64696CULL;
+    const opensmx_u128 v20     = ((opensmx_u128)0xD8000000019062EEULL << 64) | 0x8000B98B0E165C81ULL;
+    const opensmx_u128 v21     = 0xC000000000B1F315ULL;
+    opensmx_u128 k_lo = ((opensmx_u128)k.v[0]) | ((opensmx_u128)k.v[1] << 32)
+                           | ((opensmx_u128)k.v[2] << 64) | ((opensmx_u128)k.v[3] << 96);
+    opensmx_i128 s1 = (opensmx_i128)(k_lo - u1 * v10 - u2 * v20);
+    opensmx_i128 s2 = (opensmx_i128)(u1 * v11_abs - u2 * v21);
+    neg1 = (s1 < 0); d1 = neg1 ? (opensmx_u128)(-s1) : (opensmx_u128)s1;
+    neg2 = (s2 < 0); d2 = neg2 ? (opensmx_u128)(-s2) : (opensmx_u128)s2;
 }
 
 // Comba 9x29 Unknown-Base G1 GLV Scalar Mul (7.55M op/s = +43.9% vs v2.0!)
@@ -2401,7 +2628,7 @@ struct G2XYZZ   { Fp2  X, Y, ZZ, ZZZ; bool inf; };
 struct KaraComp { Fp2  g1, g2, g4, g5; };
 
 __device__ __forceinline__ void prefetch_l1(const void* p) {
-    asm volatile("prefetch.global.L1 [%0];" :: "l"(p));
+    opensmx_prefetch_l1(p);
 }
 __device__ __forceinline__ G1Affine ldg_g1(const G1Affine* p) {
     const uint4* q = reinterpret_cast<const uint4*>(p);
@@ -2411,7 +2638,7 @@ __device__ __forceinline__ G1Affine ldg_g1(const G1Affine* p) {
 }
 __device__ __forceinline__ U256 ldcs_u256_sm9(const U256* p) {
     U256 r;
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if !defined(__MACACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     uint64_t a0, a1, a2, a3;
     asm volatile("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4];"
                  : "=l"(a0), "=l"(a1), "=l"(a2), "=l"(a3) : "l"(p));
@@ -2428,7 +2655,7 @@ __device__ __forceinline__ U256 ldcs_u256_sm9(const U256* p) {
     return r;
 }
 __device__ __forceinline__ void stcs_u256_sm9(U256* p, const U256& v) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+#if !defined(__MACACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     uint64_t a0 = (uint64_t)v.v[0] | ((uint64_t)v.v[1] << 32);
     uint64_t a1 = (uint64_t)v.v[2] | ((uint64_t)v.v[3] << 32);
     uint64_t a2 = (uint64_t)v.v[4] | ((uint64_t)v.v[5] << 32);
@@ -2527,7 +2754,11 @@ __device__ __forceinline__ void g1w_dbl_nz(G1JacW& R, const G1JacW& P) {
     fp_sqr_x2(A, P.X, B, P.W);              // X^2 & 4*Y^2
     fp_mul_x2(S, P.X, B, Z3, P.W, P.Z);     // 4*X*Y^2 & 2*Y*Z
     fp_tpl(E, A);                           // 3*X^2
+#if defined(__MACACC__)
+    fp_sqr_hot(F, E);                       // 9*X^4
+#else
     fp_sqr(F, E);                           // 9*X^4
+#endif
     fp_dbl(t, S); fp_sub(X3, F, t);         // X3 = 9*X^4 - 8*X*Y^2
     fp_sub(t, S, X3);
     fp_dbl(E2, E);
@@ -2541,16 +2772,26 @@ __device__ __forceinline__ void g1w_dbl_in(G1JacW& R, const G1JacW& P) {
 __device__ __forceinline__ void g1w_add_mixed_in(G1JacW& R, const G1JacW& P, const G1Affine& Qw) {
     if (P.inf) { g1w_from_affw(R, Qw); return; }
     U256 Z1Z1, U2, S2, H, HH, I, J, r, V, X3, W3, Z3, t, tz;
+#if defined(__MACACC__)
+    fp_sqr_hot(Z1Z1, P.Z);
+    fp_mul_x2(U2, Qw.x, Z1Z1, t, P.Z, Z1Z1); // Qw.x*Z1^2 & Z1^3 (ILP=2!)
+    fp_mul_hot(S2, Qw.y, t);                 // 2*y2*Z1^3
+#else
     fp_sqr(Z1Z1, P.Z);
     fp_mul_x2(U2, Qw.x, Z1Z1, t, P.Z, Z1Z1); // Qw.x*Z1^2 & Z1^3 (ILP=2!)
     fp_mul(S2, Qw.y, t);                     // 2*y2*Z1^3
+#endif
     fp_sub(H, U2, P.X);
     fp_sub(r, S2, P.W);                      // 2*(y2*Z1^3 - Y1) (0 dbl!)
     if (u256_is_zero(H)) {
         if (u256_is_zero(r)) { g1w_dbl_in(R, P); return; }
         g1w_set_inf(R); return;
     }
+#if defined(__MACACC__)
+    fp_sqr_hot(HH, H);
+#else
     fp_sqr(HH, H);
+#endif
     fp_dbl(I, HH); fp_dbl(I, I);
     fp_mul_x2(J, H, I, V, P.X, I);           // H*I & P.X*I (ILP=2!)
     fp_add(tz, P.Z, H);
@@ -2570,11 +2811,19 @@ __device__ __forceinline__ void g1w_add_aff_aff_in(G1JacW& R, const G1Affine& Pw
         if (u256_is_zero(r)) { G1JacW tmp; g1w_from_affw(tmp, Pw); g1w_dbl_in(R, tmp); return; }
         g1w_set_inf(R); return;
     }
+#if defined(__MACACC__)
+    fp_sqr_hot(HH, H);
+    fp_dbl(I, HH); fp_dbl(I, I);
+    fp_mul_hot(J, H, I);
+    fp_mul_hot(V, Pw.x, I);
+    fp_sqr_hot(X3, r); fp_sub(X3, X3, J); fp_dbl(t, V); fp_sub(X3, X3, t);
+#else
     fp_sqr(HH, H);
     fp_dbl(I, HH); fp_dbl(I, I);
     fp_mul(J, H, I);
     fp_mul(V, Pw.x, I);
     fp_sqr(X3, r); fp_sub(X3, X3, J); fp_dbl(t, V); fp_sub(X3, X3, t);
+#endif
     fp_sub(t, V, X3);
     fp_mul_sub_dbl_lazy(W3, r, t, Pw.y, J);
     fp_dbl(Z3, H);
@@ -2629,8 +2878,13 @@ __device__ __forceinline__ void g1_xyzz_add_in(G1XYZZ& R, const G1XYZZ& P, const
 __device__ __forceinline__ void g1_xyzz_add_aff_aff_fast(G1XYZZ& R, const G1Affine& P, const G1Affine& Q) {
     U256 H, r, PP, PPP, Q1, X3, Y3, t;
     fp_sub(H, Q.x, P.x); fp_sub(r, Q.y, P.y);
+#if defined(__MACACC__)
+    fp_sqr_hot(PP, H); fp_mul_hot(PPP, H, PP); fp_mul_hot(Q1, P.x, PP);
+    fp_sqr_hot(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
+#else
     fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.x, PP);
     fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
+#endif
     fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.y, PPP);
     R.X = X3; R.Y = Y3; R.ZZ = PP; R.ZZZ = PPP; R.inf = false;
 }
@@ -2638,12 +2892,21 @@ __device__ __forceinline__ void g1_xyzz_add_aff_aff_fast(G1XYZZ& R, const G1Affi
 __device__ __forceinline__ void g1_xyzz_add_in_fast(G1XYZZ& R, const G1XYZZ& P, const G1Affine& Q) {
     if (P.inf) { R.X = Q.x; R.Y = Q.y; fp_set_one(R.ZZ); fp_set_one(R.ZZZ); R.inf = false; return; }
     U256 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
+#if defined(__MACACC__)
+    fp_mul_hot(U2, Q.x, P.ZZ); fp_mul_hot(S2, Q.y, P.ZZZ);
+    fp_sub(H, U2, P.X); fp_sub(r, S2, P.Y);
+    fp_sqr_hot(PP, H); fp_mul_hot(PPP, H, PP); fp_mul_hot(Q1, P.X, PP);
+    fp_sqr_hot(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
+    fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.Y, PPP);
+    fp_mul_hot(ZZ3, P.ZZ, PP); fp_mul_hot(ZZZ3, P.ZZZ, PPP);
+#else
     fp_mul(U2, Q.x, P.ZZ); fp_mul(S2, Q.y, P.ZZZ);
     fp_sub(H, U2, P.X); fp_sub(r, S2, P.Y);
     fp_sqr(PP, H); fp_mul(PPP, H, PP); fp_mul(Q1, P.X, PP);
     fp_sqr(X3, r); fp_sub(X3, X3, PPP); fp_dbl(t, Q1); fp_sub(X3, X3, t);
     fp_sub(t, Q1, X3); fp_mul_sub_lazy(Y3, r, t, P.Y, PPP);
     fp_mul(ZZ3, P.ZZ, PP); fp_mul(ZZZ3, P.ZZZ, PPP);
+#endif
     R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
 }
 
@@ -2724,21 +2987,36 @@ __device__ __forceinline__ void g2_xyzz_add_in(G2XYZZ& R, const G2XYZZ& P, const
 __device__ __forceinline__ void g2_xyzz_add_aff_aff_fast(G2XYZZ& R, const G2Affine& P, const G2Affine& Q) {
     Fp2 H, r, PP, PPP, Q1, X3, Y3, t;
     fp2_sub(H, Q.x, P.x); fp2_sub(r, Q.y, P.y);
+#if defined(__MACACC__)
+    fp2_sqr_hot(PP, H); fp2_mul_hot(PPP, H, PP); fp2_mul_hot(Q1, P.x, PP);
+    fp2_sqr_hot(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
+    fp2_sub(t, Q1, X3); fp2_mul_sub_hot(Y3, r, t, P.y, PPP);
+#else
     fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.x, PP);
     fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
     fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.y, PPP);
+#endif
     R.X = X3; R.Y = Y3; R.ZZ = PP; R.ZZZ = PPP; R.inf = false;
 }
 
 __device__ __forceinline__ void g2_xyzz_add_in_fast(G2XYZZ& R, const G2XYZZ& P, const G2Affine& Q) {
     if (P.inf) { R.X = Q.x; R.Y = Q.y; fp2_set_one(R.ZZ); fp2_set_one(R.ZZZ); R.inf = false; return; }
     Fp2 U2, S2, H, r, PP, PPP, Q1, X3, Y3, ZZ3, ZZZ3, t;
+#if defined(__MACACC__)
+    fp2_mul_hot(U2, Q.x, P.ZZ); fp2_mul_hot(S2, Q.y, P.ZZZ);
+    fp2_sub(H, U2, P.X); fp2_sub(r, S2, P.Y);
+    fp2_sqr_hot(PP, H); fp2_mul_hot(PPP, H, PP); fp2_mul_hot(Q1, P.X, PP);
+    fp2_sqr_hot(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
+    fp2_sub(t, Q1, X3); fp2_mul_sub_hot(Y3, r, t, P.Y, PPP);
+    fp2_mul_hot(ZZ3, P.ZZ, PP); fp2_mul_hot(ZZZ3, P.ZZZ, PPP);
+#else
     fp2_mul_in(U2, Q.x, P.ZZ); fp2_mul_in(S2, Q.y, P.ZZZ);
     fp2_sub(H, U2, P.X); fp2_sub(r, S2, P.Y);
     fp2_sqr_in(PP, H); fp2_mul_in(PPP, H, PP); fp2_mul_in(Q1, P.X, PP);
     fp2_sqr_in(X3, r); fp2_sub(X3, X3, PPP); fp2_dbl(t, Q1); fp2_sub(X3, X3, t);
     fp2_sub(t, Q1, X3); fp2_mul_sub_lazy(Y3, r, t, P.Y, PPP);
     fp2_mul_in(ZZ3, P.ZZ, PP); fp2_mul_in(ZZZ3, P.ZZZ, PPP);
+#endif
     R.X = X3; R.Y = Y3; R.ZZ = ZZ3; R.ZZZ = ZZZ3; R.inf = false;
 }
 
@@ -2746,8 +3024,13 @@ __device__ __forceinline__ void g2_xyzz_frob1(G2XYZZ& P) {
     if (P.inf) return;
     U256 iv1, iw3; u256_load_const(iv1, DC_INV_FROB_V1); u256_load_const(iw3, DC_INV_FROB_W3);
     Fp2 t;
+#if defined(__MACACC__)
+    fp2_conj(t, P.X); fp2_mul_fp_hot(P.X, t, iv1);
+    fp2_conj(t, P.Y); fp2_mul_fp_hot(P.Y, t, iw3);
+#else
     fp2_conj(t, P.X); fp2_mul_fp(P.X, t, iv1);
     fp2_conj(t, P.Y); fp2_mul_fp(P.Y, t, iw3);
+#endif
     fp2_conj(P.ZZ, P.ZZ); fp2_conj(P.ZZZ, P.ZZZ);
 }
 

@@ -53,6 +53,21 @@ template<bool FULL128>
 __global__ __launch_bounds__(256, 3)
 void k_sm4_api_ctr_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4ApiRk rk_arg,
                           uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
+#if defined(__MACACC__)
+    __shared__ uint32_t sT[256][16];
+    int tid = threadIdx.x;
+    #pragma unroll 4
+    for (int i = tid; i < 256 * 16; i += 256) sT[i >> 4][i & 15] = DC_SM4_API_T0[i >> 4];
+    __syncthreads();
+    int lane = tid & 15;
+    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
+    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
+    #define T0BC(t) ( \
+        sT[(t) >> 24][lane] ^ \
+        __funnelshift_r(sT[((t) >> 16) & 255u][lane], sT[((t) >> 16) & 255u][lane], 8) ^ \
+        __funnelshift_r(sT[((t) >> 8)  & 255u][lane], sT[((t) >> 8)  & 255u][lane], 16) ^ \
+        __funnelshift_r(sT[(t) & 255u][lane],         sT[(t) & 255u][lane],         24) )
+#else
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
@@ -66,6 +81,7 @@ void k_sm4_api_ctr_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
         __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
         __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
         __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+#endif
 
     const uint64_t lo_init = ((uint64_t)c2 << 32) | (uint64_t)c3;
     const uint64_t hi_init = ((uint64_t)c0 << 32) | (uint64_t)c1;
@@ -107,6 +123,21 @@ void k_sm4_api_ctr_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
 
 __global__ __launch_bounds__(256, 3)
 void k_sm4_api_ecb_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4ApiRk rk_arg, uint64_t n_blocks) {
+#if defined(__MACACC__)
+    __shared__ uint32_t sT[256][16];
+    int tid = threadIdx.x;
+    #pragma unroll 4
+    for (int i = tid; i < 256 * 16; i += 256) sT[i >> 4][i & 15] = DC_SM4_API_T0[i >> 4];
+    __syncthreads();
+    int lane = tid & 15;
+    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
+    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
+    #define T0BC(t) ( \
+        sT[(t) >> 24][lane] ^ \
+        __funnelshift_r(sT[((t) >> 16) & 255u][lane], sT[((t) >> 16) & 255u][lane], 8) ^ \
+        __funnelshift_r(sT[((t) >> 8)  & 255u][lane], sT[((t) >> 8)  & 255u][lane], 16) ^ \
+        __funnelshift_r(sT[(t) & 255u][lane],         sT[(t) & 255u][lane],         24) )
+#else
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
@@ -120,6 +151,7 @@ void k_sm4_api_ecb_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
         __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
         __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
         __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+#endif
 
     for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
         uint64_t base2 = base + stride;

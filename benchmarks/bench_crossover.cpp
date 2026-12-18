@@ -84,7 +84,7 @@ static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header,
         CHECK(omp_get_num_threads() == threads);
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendSelector::primary_gpu_backend());
     CHECK(dev.available);
 
     if (write_header) {
@@ -149,7 +149,7 @@ static int run_paired_sm3(int threads, int reps, int proc_id, bool write_header,
 }
 
 static int run_batch_sweep(int reps, bool write_header, FILE* csv_fp, FILE* raw_fp) {
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendSelector::primary_gpu_backend());
     CHECK(dev.available);
     std::mt19937_64 rng(2026121799ULL);
 

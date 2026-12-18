@@ -3,7 +3,7 @@
 namespace guomi {
 namespace sm9 {
 
-#ifndef GUOMI_ENABLE_CUDA
+#if !defined(GUOMI_ENABLE_CUDA) && !defined(GUOMI_ENABLE_MACA)
 bool sm9_h1_batch_cuda(const uint8_t*, const size_t*, const size_t*, uint8_t, uint8_t*, size_t n) { return n == 0; }
 bool sm9_ibs_master_pubkey_cuda(const uint8_t[32], uint8_t[129]) { return false; }
 bool sm9_ibs_keygen_batch_cuda(const uint8_t[32], const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t n) { return n == 0; }

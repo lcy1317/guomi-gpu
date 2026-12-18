@@ -56,7 +56,7 @@ static bool test_version_and_status() {
     GpuWorkspace w2(std::move(w1));
     GpuWorkspace w3;
     w3 = std::move(w2);
-    if (BackendSelector::is_available(BackendType::Cuda)) {
+    if (BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         CHECK(w3.is_valid(), "workspace must be valid when CUDA available");
         CHECK(w3.synchronize() == Status::Ok, "empty workspace sync must succeed");
         CHECK(w3.query_ready() == Status::Ok, "empty workspace query_ready must be Ok");
@@ -131,7 +131,7 @@ static bool test_dispatcher_csv_json_budget() {
             }
         }
         CHECK(checked_256, "missing N=256 point in fixture");
-        const auto dev = BackendSelector::query_device(BackendType::Cuda);
+        const auto dev = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
         if (dev.available && dev.name != disp.profile().gpu_name) {
             CHECK(d70.estimated_p95_us == 0.0 && !d70.meets_budget,
                   "foreign GPU profile must not supply a local tail estimate");
@@ -150,7 +150,7 @@ static bool test_dispatcher_csv_json_budget() {
     // (b2) Legacy CUDA curve MUST NOT claim budget met for built-in workspace CUDA path!
     {
         DispatchConstraints c_leg_ws{};
-        c_leg_ws.force_backend = BackendType::Cuda;
+        c_leg_ws.force_backend = BackendSelector::primary_gpu_backend();
         c_leg_ws.max_p95_us = 5000.0;
         c_leg_ws.expected_cpu_backend = "builtin_cpu_1t";
         auto d_lw = disp.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_leg_ws);
@@ -183,7 +183,7 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(!du.meets_budget, "uncalibrated dispatcher cannot claim p95 budget is satisfied");
     }
 
-    const auto local_dev = BackendSelector::query_device(BackendType::Cuda);
+    const auto local_dev = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
     if (local_dev.available && local_dev.name == disp.profile().gpu_name) {
         DispatchConstraints ext{};
         ext.expected_cpu_backend = "external_evp8";
@@ -191,12 +191,12 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(d_small.backend == BackendType::Cpu, "batch 64 must select CPU");
 
         auto d_large = disp.select(OpKind::Sm3Hash, 2048, 2048 * 1024, ext);
-        CHECK(d_large.backend == BackendType::Cuda && d_large.meets_budget, "batch 2048 must select CUDA");
+        CHECK(BackendSelector::is_gpu_backend(d_large.backend) && d_large.meets_budget, "batch 2048 must select GPU");
 
         DispatchConstraints tight = ext;
         tight.max_p95_us = 1000.0;
         auto d_fit = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, tight);
-        CHECK(d_fit.backend == BackendType::Cuda && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
+        CHECK(BackendSelector::is_gpu_backend(d_fit.backend) && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
 
         auto d_over = disp.select(OpKind::Sm3Hash, 16384, 16384 * 1024, tight);
         CHECK(!d_over.meets_budget, "batch 16384 must flag meets_budget=false under 1ms p95 budget");
@@ -256,7 +256,7 @@ static bool test_dispatcher_csv_json_budget() {
         DynamicDispatcher ng;
         CHECK(ng.load_profile(p) == Status::Ok, "missing gpu_name JSON may load for inspection");
         DispatchConstraints c_ng{};
-        c_ng.force_backend = BackendType::Cuda;
+        c_ng.force_backend = BackendSelector::primary_gpu_backend();
         c_ng.max_p95_us = 300.0;
         c_ng.expected_cpu_backend = "builtin_cpu_1t";
         auto d_ng = ng.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_ng);
@@ -355,7 +355,7 @@ static bool test_sm3_workspace_and_dispatch() {
           "SM3 CPU batch must succeed");
 
     DynamicDispatcher disp;
-    if (!BackendSelector::is_available(BackendType::Cuda)) {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         DispatchDecision dec{};
         CHECK(disp.sm3_hash_batch(nullptr, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec) == Status::Ok,
               "SM3 dispatcher CPU-only must succeed");
@@ -409,7 +409,7 @@ static bool test_sm3_workspace_and_dispatch() {
 
     CHECK(disp.sm3_hash_batch(&ws, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec_large) == Status::Ok,
           "dispatcher SM3 N=1024");
-    CHECK(dec_large.backend == BackendType::Cuda, "N=1024 SM3 must route to CUDA");
+    CHECK(BackendSelector::is_gpu_backend(dec_large.backend), "N=1024 SM3 must route to GPU");
     CHECK(std::memcmp(d_cpu.data(), d_disp.data(), N * 32) == 0, "N=1024 SM3 digest mismatch");
 
     std::printf("[v13 Test] SM3 Workspace reuse, async & dispatch : PASS (allocs=%zu, reuse_hits=%zu)\n",
@@ -430,7 +430,7 @@ static bool test_sm4_workspace_and_dispatch() {
     sm4::sm4_ctr_init(st_cpu, key, iv, sm4::CtrMode::CTR128);
     CHECK(sm4::sm4_ctr_crypt_cpu(st_cpu, pt.data(), ct_cpu.data(), N_BYTES) == Status::Ok, "SM4-CTR CPU");
 
-    if (!BackendSelector::is_available(BackendType::Cuda)) {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         DynamicDispatcher disp;
         sm4::Sm4CtrState st_d{};
         sm4::sm4_ctr_init(st_d, key, iv, sm4::CtrMode::CTR128);
@@ -471,7 +471,7 @@ static bool test_sm4_workspace_and_dispatch() {
     CHECK(std::memcmp(ct_cpu.data(), rt.data(), 256) == 0, "disp SM4 small mismatch");
 
     CHECK(disp.sm4_ctr_crypt(&ws, s2, pt.data(), rt.data(), N_BYTES, false, {}, &dec_l) == Status::Ok, "disp SM4 large");
-    CHECK(dec_l.backend == BackendType::Cuda, "128KiB SM4-CTR must route to CUDA");
+    CHECK(BackendSelector::is_gpu_backend(dec_l.backend), "128KiB SM4-CTR must route to GPU");
     CHECK(std::memcmp(ct_cpu.data(), rt.data(), N_BYTES) == 0, "disp SM4 large mismatch");
 
     std::printf("[v13 Test] SM4 Workspace, async ECB & dispatch   : PASS\n");
@@ -479,9 +479,9 @@ static bool test_sm4_workspace_and_dispatch() {
 }
 #endif
 
-#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM2) && (defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA))
 static bool test_sm2_der_bitmap_and_async() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     const size_t N = 16;
     std::vector<uint8_t> priv(N * 32, 0u), pub(N * 64, 0u), sigs(N * 64, 0u);
@@ -594,9 +594,9 @@ static bool test_sm2_der_bitmap_and_async() {
 }
 #endif
 
-#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM9) && (defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA))
 static bool test_sm9_workspace_mpk_cache() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     const uint8_t ksA[32] = {
         0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
@@ -704,9 +704,9 @@ static bool test_sm9_workspace_mpk_cache() {
 }
 #endif
 
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
 static bool test_multistream_concurrency() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     std::atomic<bool> ok{true};
     std::vector<std::thread> workers;
@@ -858,13 +858,13 @@ int main() {
 #ifdef GUOMI_ENABLE_SM4
     all_ok &= test_sm4_workspace_and_dispatch();
 #endif
-#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM2) && (defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA))
     all_ok &= test_sm2_der_bitmap_and_async();
 #endif
-#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM9) && (defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA))
     all_ok &= test_sm9_workspace_mpk_cache();
 #endif
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     all_ok &= test_multistream_concurrency();
 #endif
 #ifdef GUOMI_BUILD_C_API

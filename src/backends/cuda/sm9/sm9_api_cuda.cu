@@ -41,7 +41,21 @@ __device__ __forceinline__ bool sm9_u256_lt_const(const U256& a, const uint32_t 
     return false;
 }
 
-__device__ __forceinline__ void g1_to_affine_ct(G1Affine& out, const G1Jac& P) {
+#if defined(__MACACC__)
+#define SM9_API_INLINE __noinline__
+#define SM9_API_G1_DBL g1_dbl
+#define SM9_API_G1_ADD_MIXED g1_add_mixed
+#define SM9_API_G2_DBL g2_dbl
+#define SM9_API_G2_ADD_MIXED g2_add_mixed
+#else
+#define SM9_API_INLINE __forceinline__
+#define SM9_API_G1_DBL g1_dbl_in
+#define SM9_API_G1_ADD_MIXED g1_add_mixed_in
+#define SM9_API_G2_DBL g2_dbl_in
+#define SM9_API_G2_ADD_MIXED g2_add_mixed_in
+#endif
+
+__device__ SM9_API_INLINE void g1_to_affine_ct(G1Affine& out, const G1Jac& P) {
     if (P.inf) { u256_zero(out.x); u256_zero(out.y); return; }
     U256 zinv, zinv2, zinv3;
     fp_inv_ct(zinv, P.Z);
@@ -51,7 +65,7 @@ __device__ __forceinline__ void g1_to_affine_ct(G1Affine& out, const G1Jac& P) {
     fp_mul(out.y, P.Y, zinv3);
 }
 
-__device__ __forceinline__ void g2_to_affine_ct(G2Affine& out, const G2Jac& P) {
+__device__ SM9_API_INLINE void g2_to_affine_ct(G2Affine& out, const G2Jac& P) {
     if (P.inf) { fp2_zero(out.x); fp2_zero(out.y); return; }
     U256 t0, t1, norm, ninv;
     fp_sqr(t0, P.Z.c0);
@@ -76,7 +90,7 @@ __device__ __forceinline__ void g1_to_bytes65(uint8_t out[65], const G1Affine& P
     sm9_u256_to_be(out + 33, y);
 }
 
-__device__ __forceinline__ bool g1_from_bytes65_checked(G1Affine& P_m, const uint8_t in[65]) {
+__device__ SM9_API_INLINE bool g1_from_bytes65_checked(G1Affine& P_m, const uint8_t in[65]) {
     if (in[0] != 0x04u) return false;
     U256 x, y;
     sm9_u256_from_be(x, in + 1);
@@ -110,13 +124,38 @@ __device__ __forceinline__ void g2_to_bytes129(uint8_t out[129], const G2Affine&
 //   [2t](Q + psi^2(Q)) + Q + psi^3(Q) == O   (2t = 0xC000000000B1F314, HW = 14)
 // Proven exact kernel: Norm(R(psi)) = 0 (mod N) and gcd(Norm(R(psi)) / N, h2) == 1.
 __device__ __noinline__ bool g2_is_in_subgroup(const G2Affine& Q) {
+#if defined(__MACACC__)
+    // Ultra-low-stack MACA path: keep G2Jac acc in LDS (6.4 KiB for blockDim<=32), only 128 B local!
+    __shared__ G2Jac s_sub[32];
+    G2Jac& acc = s_sub[threadIdx.x];
+    G2Affine tmp;
+    g2_frob2(tmp, Q);
+    g2_from_affine(acc, Q);
+    g2_add_mixed(acc, acc, tmp);
+    if (!acc.inf) {
+        g2_to_affine(tmp, acc);
+        constexpr uint64_t TWO_T = 0xC000000000B1F314ULL; // bit 63 is 1
+        g2_from_affine(acc, tmp);
+        #pragma unroll 1
+        for (int bit = 62; bit >= 0; --bit) {
+            g2_dbl(acc, acc);
+            if ((TWO_T >> bit) & 1ULL) {
+                g2_add_mixed(acc, acc, tmp);
+            }
+        }
+    }
+    g2_add_mixed(acc, acc, Q);
+    g2_frob3(tmp, Q);
+    g2_add_mixed(acc, acc, tmp);
+    return acc.inf;
+#else
     G2Affine Q2, Q3;
     g2_frob2(Q2, Q);
     g2_frob3(Q3, Q);
 
     G2Jac s0;
     g2_from_affine(s0, Q);
-    g2_add_mixed_in(s0, s0, Q2);
+    SM9_API_G2_ADD_MIXED(s0, s0, Q2);
 
     G2Jac acc;
     if (s0.inf) {
@@ -128,18 +167,46 @@ __device__ __noinline__ bool g2_is_in_subgroup(const G2Affine& Q) {
         g2_from_affine(acc, s0a);
         #pragma unroll 1
         for (int bit = 62; bit >= 0; --bit) {
-            g2_dbl_in(acc, acc);
+            SM9_API_G2_DBL(acc, acc);
             if ((TWO_T >> bit) & 1ULL) {
-                g2_add_mixed_in(acc, acc, s0a);
+                SM9_API_G2_ADD_MIXED(acc, acc, s0a);
             }
         }
     }
-    g2_add_mixed_in(acc, acc, Q);
-    g2_add_mixed_in(acc, acc, Q3);
+    SM9_API_G2_ADD_MIXED(acc, acc, Q);
+    SM9_API_G2_ADD_MIXED(acc, acc, Q3);
     return acc.inf;
+#endif
 }
 
-__device__ __forceinline__ bool g2_from_bytes129_checked(G2Affine& Q_m, const uint8_t in[129]) {
+#if defined(__MACACC__)
+static __device__ __noinline__ bool g2_decode_and_on_curve_maca(G2Affine& Q_m, const uint8_t in[129]) {
+    if (in[0] != 0x04u) return false;
+    U256 x1, x0, y1, y0;
+    sm9_u256_from_be(x1, in + 1);  sm9_u256_from_be(x0, in + 33);
+    sm9_u256_from_be(y1, in + 65); sm9_u256_from_be(y0, in + 97);
+    if (!sm9_u256_lt_const(x1, DC_Q) || !sm9_u256_lt_const(x0, DC_Q) ||
+        !sm9_u256_lt_const(y1, DC_Q) || !sm9_u256_lt_const(y0, DC_Q)) return false;
+    fp_to_mont(Q_m.x.c1, x1); fp_to_mont(Q_m.x.c0, x0);
+    fp_to_mont(Q_m.y.c1, y1); fp_to_mont(Q_m.y.c0, y0);
+    Fp2 y2, x2, x3, b2, rhs, diff;
+    fp2_sqr(y2, Q_m.y);
+    fp2_sqr(x2, Q_m.x);
+    fp2_mul(x3, x2, Q_m.x);
+    U256 five_n = {{5u,0,0,0,0,0,0,0}}, five_m;
+    fp_to_mont(five_m, five_n);
+    u256_zero(b2.c0); b2.c1 = five_m;
+    fp2_add(rhs, x3, b2);
+    fp2_sub(diff, y2, rhs);
+    return u256_is_zero(diff.c0) && u256_is_zero(diff.c1);
+}
+#endif
+
+__device__ SM9_API_INLINE bool g2_from_bytes129_checked(G2Affine& Q_m, const uint8_t in[129]) {
+#if defined(__MACACC__)
+    if (!g2_decode_and_on_curve_maca(Q_m, in)) return false;
+    return g2_is_in_subgroup(Q_m);
+#else
     if (in[0] != 0x04u) return false;
     U256 x1, x0, y1, y0;
     sm9_u256_from_be(x1, in + 1);  sm9_u256_from_be(x0, in + 33);
@@ -161,6 +228,7 @@ __device__ __forceinline__ bool g2_from_bytes129_checked(G2Affine& Q_m, const ui
     if (!u256_is_zero(diff.c0) || !u256_is_zero(diff.c1)) return false;
     // Exact order-N subgroup check (rejects small-subgroup / cofactor twist points)
     return g2_is_in_subgroup(Q_m);
+#endif
 }
 
 __device__ __forceinline__ void g2_jac_frob1(G2Jac& P) {
@@ -221,7 +289,7 @@ __device__ __noinline__ void g2_mul_p2_gls_w5_tbl(G2Jac& out, const G2Affine* __
                 int ad = (d < 0) ? -d : d;
                 G2Affine pt = tbl[w * 16 + (ad - 1)];
                 if (d < 0) fp2_neg(pt.y, pt.y);
-                g2_add_mixed_in(acc, acc, pt);
+                SM9_API_G2_ADD_MIXED(acc, acc, pt);
             }
         }
     }
@@ -240,10 +308,10 @@ __device__ __noinline__ void g1_mul_p1_w4_tbl(G1Jac& out, const G1Affine* __rest
             int an = (nib < 0) ? -nib : nib;
             G1Affine pt = tbl[w * 8 + (an - 1)];
             if (nib < 0) fp_neg(pt.y, pt.y);
-            g1_add_mixed_in(acc, acc, pt);
+            SM9_API_G1_ADD_MIXED(acc, acc, pt);
         }
     }
-    if (carry) g1_add_mixed_in(acc, acc, tbl[512]);
+    if (carry) SM9_API_G1_ADD_MIXED(acc, acc, tbl[512]);
     out = acc;
 }
 
@@ -279,7 +347,13 @@ __device__ __forceinline__ void fill_gt_w5_tbl_block(Fp12* __restrict__ d_tbl, c
     row[15] = e;
 }
 
-__global__ void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
+#if defined(__MACACC__)
+#define SM9_API_LB32 __launch_bounds__(32, 16)
+#else
+#define SM9_API_LB32
+#endif
+
+__global__ SM9_API_LB32 void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
                                    G2Affine* __restrict__ ppubs_aff_out,
                                    Fp12* __restrict__ g_out,
                                    Fp12* __restrict__ d_gt_tbl,
@@ -305,7 +379,7 @@ __global__ void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
     fill_gt_w5_tbl_block(d_gt_tbl, s_g, s_ok);
 }
 
-__global__ void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
+__global__ SM9_API_LB32 void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
                                    G1Affine* __restrict__ ppube_aff_out,
                                    Fp12* __restrict__ g_out,
                                    Fp12* __restrict__ d_gt_tbl,
@@ -342,6 +416,15 @@ __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
         u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
         s_base[0] = P2;
         G2Jac cur; g2_from_affine(cur, P2);
+#if defined(__MACACC__)
+        #pragma unroll 1
+        for (int w = 0; w < 12; ++w) {
+            #pragma unroll
+            for (int s = 0; s < 5; ++s) g2_dbl(cur, cur);
+            G2Affine a; g2_to_affine(a, cur);
+            s_base[w + 1] = a;
+        }
+#else
         G2Jac jb[12];
         #pragma unroll 1
         for (int w = 0; w < 12; ++w) {
@@ -352,11 +435,23 @@ __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
         G2Affine ab[12];
         g2_to_affine_local_batch<12>(ab, jb);
         for (int w = 0; w < 12; ++w) s_base[w + 1] = ab[w];
+#endif
     }
     __syncthreads();
     int w = threadIdx.x;
     if (w >= 13) return;
     G2Affine bw = s_base[w];
+    G2Affine* dst = d_tbl + w * 16;
+#if defined(__MACACC__)
+    G2Jac cur; g2_from_affine(cur, bw);
+    dst[0] = bw;
+    #pragma unroll 1
+    for (int k = 1; k < 16; ++k) {
+        g2_add_mixed(cur, cur, bw);
+        G2Affine a; g2_to_affine(a, cur);
+        dst[k] = a;
+    }
+#else
     G2Jac J[16];
     g2_from_affine(J[0], bw);
     #pragma unroll 1
@@ -367,8 +462,8 @@ __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
     g2_dbl_in(J[15], J[7]);
     G2Affine out16[16];
     g2_to_affine_local_batch<16>(out16, J);
-    G2Affine* dst = d_tbl + w * 16;
     for (int k = 0; k < 16; ++k) dst[k] = out16[k];
+#endif
 }
 
 // Build 64 x 8 + 1 G1Affine table for P1 (launched <<<1, 64>>>)
@@ -378,6 +473,16 @@ __global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
         G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
         s_base[0] = P1;
         G1Jac cur; g1_from_affine(cur, P1);
+#if defined(__MACACC__)
+        #pragma unroll 1
+        for (int idx = 1; idx <= 64; ++idx) {
+            #pragma unroll
+            for (int s = 0; s < 4; ++s) g1_dbl(cur, cur);
+            G1Affine a; g1_to_affine(a, cur);
+            if (idx < 64) s_base[idx] = a;
+            else d_tbl[512] = a;
+        }
+#else
         for (int blk = 0; blk < 4; ++blk) {
             G1Jac jb[16];
             #pragma unroll 1
@@ -394,11 +499,23 @@ __global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
                 else d_tbl[512] = ab[k]; // [2^256]P1
             }
         }
+#endif
     }
     __syncthreads();
     int w = threadIdx.x;
     if (w >= 64) return;
     G1Affine bw = s_base[w];
+    G1Affine* dst = d_tbl + w * 8;
+#if defined(__MACACC__)
+    G1Jac cur; g1_from_affine(cur, bw);
+    dst[0] = bw;
+    #pragma unroll 1
+    for (int k = 1; k < 8; ++k) {
+        g1_add_mixed(cur, cur, bw);
+        G1Affine a; g1_to_affine(a, cur);
+        dst[k] = a;
+    }
+#else
     G1Jac J[8];
     g1_from_affine(J[0], bw);
     g1_dbl_in(J[1], J[0]);
@@ -410,8 +527,8 @@ __global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
     g1_dbl_in(J[7], J[3]);
     G1Affine out8[8];
     g1_to_affine_local_batch<8>(out8, J);
-    G1Affine* dst = d_tbl + w * 8;
     for (int k = 0; k < 8; ++k) dst[k] = out8[k];
+#endif
 }
 
 // ============================================================================
@@ -515,7 +632,7 @@ __global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hi
     }
 }
 
-__global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
+__global__ SM9_API_LB32 void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
                                    const Fp12* __restrict__ gt_tbl,
                                    const uint8_t* __restrict__ dsa65_list,
                                    const uint8_t* __restrict__ msgs,
@@ -547,7 +664,28 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
     }
 }
 
-__global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
+#if defined(__MACACC__)
+static __device__ __noinline__ bool ibs_verify_compute_P_maca(
+    G2Affine& P_out, const G2Affine* __restrict__ ppubs_aff,
+    const G2Affine* __restrict__ p2_tbl, const U256& h1)
+{
+    G2Jac jP;
+    if (p2_tbl) {
+        g2_mul_p2_gls_w5_tbl(jP, p2_tbl, h1);
+    } else {
+        G2Affine P2;
+        u256_load_const(P2.x.c0, DC_P2_X0); u256_load_const(P2.x.c1, DC_P2_X1);
+        u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
+        g2_scalar_mul_gls_jac(jP, P2, h1);
+    }
+    g2_add_mixed(jP, jP, *ppubs_aff);
+    if (jP.inf) return false;
+    g2_to_affine(P_out, jP);
+    return true;
+}
+#endif
+
+__global__ SM9_API_LB32 void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
                                      const Fp12* __restrict__ g_base,
                                      const Fp12* __restrict__ gt_tbl,
                                      const G2Affine* __restrict__ p2_tbl,
@@ -559,10 +697,26 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
                                      const uint8_t* __restrict__ s65_list,
                                      uint8_t* __restrict__ valid_out, size_t n) {
     size_t stride = (size_t)gridDim.x * blockDim.x;
+#if !defined(__MACACC__)
     G2Affine Ppubs = *ppubs_aff;
+#endif
     for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         U256 h; sm9_u256_from_be(h, h32_list + i * 32);
         if (u256_is_zero(h) || !sm9_u256_lt_const(h, DC_N)) { valid_out[i] = 0u; continue; }
+#if defined(__MACACC__)
+        __shared__ G1Affine s_S[32];
+        __shared__ G2Affine s_P[32];
+        __shared__ Fp12 s_t[32];
+        G1Affine& S = s_S[threadIdx.x];
+        G2Affine& P = s_P[threadIdx.x];
+        Fp12& t     = s_t[threadIdx.x];
+        if (!g1_from_bytes65_checked(S, s65_list + i * 65)) { valid_out[i] = 0u; continue; }
+        if (gt_tbl) fp12_pow_gls_w5_tbl(t, gt_tbl, h);
+        else        gt_exp_gls(t, *g_base, h);
+        const uint8_t* id_ptr = (id_lens[i] > 0) ? (ids + id_offs[i]) : nullptr;
+        U256 h1; sm9_h1_generic(h1, id_ptr, (int)id_lens[i], HID_SIGN);
+        if (!ibs_verify_compute_P_maca(P, ppubs_aff, p2_tbl, h1)) { valid_out[i] = 0u; continue; }
+#else
         G1Affine S;
         if (!g1_from_bytes65_checked(S, s65_list + i * 65)) { valid_out[i] = 0u; continue; }
 
@@ -581,16 +735,17 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
             u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
             g2_scalar_mul_gls_jac(jP, P2, h1);
         }
-        g2_add_mixed_in(jP, jP, Ppubs);
+        SM9_API_G2_ADD_MIXED(jP, jP, Ppubs);
         if (jP.inf) { valid_out[i] = 0u; continue; }
         G2Affine P; g2_to_affine(P, jP);
+#endif
 
-        Fp12 u, w;
+        Fp12 u;
         sm9_pairing_dev(u, S, P);
-        fp12_mul(w, u, t);
+        fp12_mul(t, u, t);
         U256 h2;
         const uint8_t* msg_ptr = (msg_lens[i] > 0) ? (msgs + msg_offs[i]) : nullptr;
-        sm9_h2_full(h2, msg_ptr, (int)msg_lens[i], w);
+        sm9_h2_full(h2, msg_ptr, (int)msg_lens[i], t);
         uint32_t diff = 0;
         #pragma unroll
         for (int k = 0; k < 8; ++k) diff |= (h2.v[k] ^ h.v[k]);
@@ -598,7 +753,7 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
     }
 }
 
-__global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
+__global__ SM9_API_LB32 void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
                                         const Fp12* __restrict__ g_base,
                                         const Fp12* __restrict__ gt_tbl,
                                         const G1Affine* __restrict__ p1_tbl,
@@ -623,7 +778,7 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
             G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
             g1_scalar_mul_glv_jac(jQ, P1, h1);
         }
-        g1_add_mixed_in(jQ, jQ, Ppube);
+        SM9_API_G1_ADD_MIXED(jQ, jQ, Ppube);
         if (jQ.inf) { retry_out[i] = 2u; continue; }
         G1Affine QB; g1_to_affine(QB, jQ);
         G1Jac jC; g1_scalar_mul_glv_jac(jC, QB, r);
@@ -649,12 +804,15 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
     }
 }
 
-__global__ void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
+__global__ SM9_API_LB32 void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
                                         const uint8_t* __restrict__ ids,
                                         const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                         const uint8_t* __restrict__ c65_list,
                                         int klen, uint8_t* __restrict__ key_out,
                                         uint8_t* __restrict__ ok_out, size_t n) {
+#if defined(__MACACC__)
+    __shared__ Fp12 s_w[32];
+#endif
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         G2Affine deB;
@@ -663,7 +821,11 @@ __global__ void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
             !g1_from_bytes65_checked(C, c65_list + i * 65)) {
             ok_out[i] = 0u; continue;
         }
+#if defined(__MACACC__)
+        Fp12& w = s_w[threadIdx.x];
+#else
         Fp12 w;
+#endif
         sm9_pairing_dev(w, C, deB);
         Sm3StreamDev st;
         st.init();
@@ -703,7 +865,7 @@ __global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
             G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
             g1_scalar_mul_glv_jac(jQ, P1, h1);
         }
-        g1_add_mixed_in(jQ, jQ, Ppube);
+        SM9_API_G1_ADD_MIXED(jQ, jQ, Ppube);
         if (jQ.inf) { ok_out[i] = 0u; continue; }
         G1Affine Q; g1_to_affine(Q, jQ);
         G1Jac jR; g1_scalar_mul_glv_jac(jR, Q, r);
@@ -714,7 +876,7 @@ __global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
     }
 }
 
-__global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_base,
+__global__ SM9_API_LB32 void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_base,
                                   const Fp12* __restrict__ gt_tbl,
                                   const uint8_t* __restrict__ self_de129,
                                   const uint8_t* __restrict__ self_r32,
@@ -725,10 +887,18 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
                                   const uint8_t* __restrict__ peer_ids,
                                   const size_t* __restrict__ peer_id_offs, const size_t* __restrict__ peer_id_lens,
                                   int klen, uint8_t* __restrict__ sk_out,
-                                  uint8_t* __restrict__ ok_out, size_t n) {
+                                  uint8_t* __restrict__ ok_out, size_t n
+#if defined(__MACACC__)
+                                  , Fp12* __restrict__ g1_tmp
+#endif
+                                  ) {
+#if defined(__MACACC__)
+    __shared__ Fp12 s_gx[32];
+#endif
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        G2Affine de; G1Affine sR, pR;
+        G2Affine de;
+        G1Affine sR, pR;
         if (!g2_from_bytes129_checked(de, self_de129 + i * 129) ||
             !g1_from_bytes65_checked(sR, self_R65 + i * 65) ||
             !g1_from_bytes65_checked(pR, peer_R65 + i * 65)) {
@@ -736,19 +906,6 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
         }
         U256 r; sm9_u256_from_be(r, self_r32 + i * 32);
         if (u256_is_zero(r) || !sm9_u256_lt_const(r, DC_N)) { ok_out[i] = 0u; continue; }
-
-        Fp12 g1, g2, g3;
-        if (is_initiator) {
-            if (gt_tbl) fp12_pow_gls_w5_tbl(g1, gt_tbl, r);
-            else        gt_exp_gls(g1, *g_base, r);
-            sm9_pairing_dev(g2, pR, de);
-            gt_exp_gls(g3, g2, r);
-        } else {
-            sm9_pairing_dev(g1, pR, de);
-            if (gt_tbl) fp12_pow_gls_w5_tbl(g2, gt_tbl, r);
-            else        gt_exp_gls(g2, *g_base, r);
-            gt_exp_gls(g3, g1, r);
-        }
 
         const uint8_t* s_ptr = (self_id_lens[i] > 0) ? (self_ids + self_id_offs[i]) : nullptr;
         const uint8_t* p_ptr = (peer_id_lens[i] > 0) ? (peer_ids + peer_id_offs[i]) : nullptr;
@@ -765,9 +922,35 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
         st.update(idB, idB_len);
         st.update_u256_mont_be(RA.x); st.update_u256_mont_be(RA.y);
         st.update_u256_mont_be(RB.x); st.update_u256_mont_be(RB.y);
-        st.update_fp12_mont_be(g1);
-        st.update_fp12_mont_be(g2);
-        st.update_fp12_mont_be(g3);
+
+        // Stream g1, g2, g3 sequentially into SM3 to avoid keeping 3 Fp12s live across sm9_pairing_dev!
+#if defined(__MACACC__)
+        Fp12& gx = s_gx[threadIdx.x];
+#else
+        Fp12 gx;
+#endif
+        if (is_initiator) {
+            if (gt_tbl) fp12_pow_gls_w5_tbl(gx, gt_tbl, r);
+            else        gt_exp_gls(gx, *g_base, r);
+            st.update_fp12_mont_be(gx);   // g1
+            sm9_pairing_dev(gx, pR, de);
+            st.update_fp12_mont_be(gx);   // g2
+            gt_exp_gls(gx, gx, r);
+            st.update_fp12_mont_be(gx);   // g3 = g2^r
+        } else {
+#if defined(__MACACC__)
+            Fp12& g1 = g1_tmp[i];
+#else
+            Fp12 g1;
+#endif
+            sm9_pairing_dev(g1, pR, de);
+            st.update_fp12_mont_be(g1);   // g1
+            if (gt_tbl) fp12_pow_gls_w5_tbl(gx, gt_tbl, r);
+            else        gt_exp_gls(gx, *g_base, r);
+            st.update_fp12_mont_be(gx);   // g2
+            gt_exp_gls(gx, g1, r);
+            st.update_fp12_mont_be(gx);   // g3 = g1^r
+        }
         uint8_t* dst = sk_out + i * (size_t)klen;
         st.finish_kdf(dst, klen);
         uint8_t nz = 0;
@@ -1349,10 +1532,19 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_poff.get(), peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_plen.get(), peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
 
+#if defined(__MACACC__)
+    CudaBuffer<Fp12> d_g1_tmp(true);
+    if (!is_initiator && (d_g1_tmp.alloc(n) != cudaSuccess)) return false;
+    k_api_sm9_ka_skey<<<sm9_grid_dim(n, 32), 32>>>(
+        is_initiator ? 1 : 0, d_g.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
+        d_sids.get(), d_soff.get(), d_slen.get(), d_pids.get(), d_poff.get(), d_plen.get(),
+        (int)klen, d_sk.get(), d_res.get(), n, d_g1_tmp.get());
+#else
     k_api_sm9_ka_skey<<<sm9_grid_dim(n, 32), 32>>>(
         is_initiator ? 1 : 0, d_g.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
         d_sids.get(), d_soff.get(), d_slen.get(), d_pids.get(), d_poff.get(), d_plen.get(),
         (int)klen, d_sk.get(), d_res.get(), n);
+#endif
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     std::vector<uint8_t> h_res(n);

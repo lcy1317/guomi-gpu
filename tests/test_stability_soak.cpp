@@ -15,7 +15,7 @@
 #include "guomi_gpu/sm9.h"
 #endif
 
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
 #include <cuda_runtime.h>
 #endif
 
@@ -67,8 +67,8 @@ int main(int argc, char** argv) {
     if (num_streams < 1) num_streams = 1;
     if (num_streams > 16) num_streams = 16;
 
-    if (!BackendSelector::is_available(BackendType::Cuda)) {
-        std::fprintf(stderr, "[Soak] SKIP: No CUDA device available (returning CTest skip code 77).\n");
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
+        std::fprintf(stderr, "[Soak] SKIP: No GPU device available (returning CTest skip code 77).\n");
         return 77;
     }
 
@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
     }
 
     size_t vram_free_start = 0, vram_total = 0;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     cudaMemGetInfo(&vram_free_start, &vram_total);
 #endif
 
@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
     }
 
     size_t vram_free_end = 0;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     cudaMemGetInfo(&vram_free_end, &vram_total);
 #endif
     long long vram_leak_bytes = (vram_free_start > vram_free_end)
@@ -260,7 +260,7 @@ int main(int argc, char** argv) {
     // Release workspaces and run workspace create/destroy churn check
     for (int k = 0; k < num_streams; ++k) workspaces[k].release();
     size_t vram_after_release = 0;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     cudaMemGetInfo(&vram_after_release, &vram_total);
 #endif
     for (int c = 0; c < 16; ++c) {
@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
         }
     }
     size_t vram_after_churn = 0;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     cudaMemGetInfo(&vram_after_churn, &vram_total);
 #endif
     long long churn_drop_bytes = (vram_after_release > vram_after_churn)

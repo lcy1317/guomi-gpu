@@ -202,6 +202,10 @@ inline GpuHwInfo query_gpu_hw_info(int dev = -1) {
 }
 
 inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_t bytes) {
+#ifdef GUOMI_ENABLE_MACA
+    (void)stream; (void)ptr; (void)bytes;
+    return;
+#else
     int dev = active_cuda_device();
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) { (void)cudaGetLastError(); return; }
@@ -220,9 +224,14 @@ inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_
     if (cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr) != cudaSuccess) {
         (void)cudaGetLastError();
     }
+#endif
 }
 
 inline void reset_l2_persisting_window(cudaStream_t stream) {
+#ifdef GUOMI_ENABLE_MACA
+    (void)stream;
+    return;
+#else
     cudaStreamAttrValue attr = {};
     attr.accessPolicyWindow.base_ptr = nullptr;
     attr.accessPolicyWindow.num_bytes = 0;
@@ -235,6 +244,7 @@ inline void reset_l2_persisting_window(cudaStream_t stream) {
         (void)cudaGetLastError();
     if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, 0) != cudaSuccess)
         (void)cudaGetLastError();
+#endif
 }
 
 // Compute median and nearest-rank p95 from a non-empty vector of timings (milliseconds).

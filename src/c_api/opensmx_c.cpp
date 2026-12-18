@@ -43,6 +43,8 @@ inline guomi::BackendType from_c_backend(opensmx_backend_t b) noexcept {
         case OPENSMX_BACKEND_OPENCL: return guomi::BackendType::OpenCL;
         case OPENSMX_BACKEND_KUDA:   return guomi::BackendType::Kuda;
         case OPENSMX_BACKEND_CPU:    return guomi::BackendType::Cpu;
+        case OPENSMX_BACKEND_CANN:   return guomi::BackendType::Cann;
+        case OPENSMX_BACKEND_MACA:   return guomi::BackendType::Maca;
         default:                     return guomi::BackendType::Auto;
     }
 }
@@ -53,6 +55,8 @@ inline opensmx_backend_t to_c_backend(guomi::BackendType b) noexcept {
         case guomi::BackendType::OpenCL: return OPENSMX_BACKEND_OPENCL;
         case guomi::BackendType::Kuda:   return OPENSMX_BACKEND_KUDA;
         case guomi::BackendType::Cpu:    return OPENSMX_BACKEND_CPU;
+        case guomi::BackendType::Cann:   return OPENSMX_BACKEND_CANN;
+        case guomi::BackendType::Maca:   return OPENSMX_BACKEND_MACA;
         default:                         return OPENSMX_BACKEND_AUTO;
     }
 }
@@ -151,6 +155,9 @@ int32_t opensmx_has_component(const char* component_name) {
 #ifdef GUOMI_ENABLE_CUDA
     if (std::strcmp(component_name, "cuda") == 0) return 1;
 #endif
+#ifdef GUOMI_ENABLE_MACA
+    if (std::strcmp(component_name, "maca") == 0) return 1;
+#endif
 #ifdef GUOMI_ENABLE_SM2
     if (std::strcmp(component_name, "sm2") == 0) return 1;
 #endif
@@ -170,7 +177,7 @@ opensmx_status_t opensmx_query_cuda_device(opensmx_device_info_t* out_info) {
     if (!out_info) return OPENSMX_ERR_INVALID_ARG;
     OPENSMX_C_GUARD_BEGIN
     std::memset(out_info, 0, sizeof(*out_info));
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendSelector::primary_gpu_backend());
     std::snprintf(out_info->name, sizeof(out_info->name), "%s", dev.name.c_str());
     out_info->compute_major = dev.compute_major;
     out_info->compute_minor = dev.compute_minor;
@@ -812,7 +819,7 @@ opensmx_status_t opensmx_sm9_ibs_master_pubkey(const uint8_t ks32[32],
 #ifdef GUOMI_ENABLE_SM9
     if (!ks32 || !ppubs129_out) return OPENSMX_ERR_INVALID_ARG;
     OPENSMX_C_GUARD_BEGIN
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ibs_master_pubkey_cuda(ks32, ppubs129_out) ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
     OPENSMX_C_GUARD_END
 #else
@@ -831,7 +838,7 @@ opensmx_status_t opensmx_sm9_ibs_keygen_batch(const uint8_t ks32[32],
     OPENSMX_C_GUARD_BEGIN
     if (n == 0) return OPENSMX_OK;
     if (!ks32 || !id_offsets || !id_lengths || !dsa65_out) return OPENSMX_ERR_INVALID_ARG;
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ibs_keygen_batch_cuda(ks32, ids, id_offsets, id_lengths, dsa65_out, n)
            ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
     OPENSMX_C_GUARD_END
@@ -936,7 +943,7 @@ opensmx_status_t opensmx_sm9_ibe_master_pubkey(const uint8_t ke32[32],
 #ifdef GUOMI_ENABLE_SM9
     if (!ke32 || !ppube65_out) return OPENSMX_ERR_INVALID_ARG;
     OPENSMX_C_GUARD_BEGIN
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ibe_master_pubkey_cuda(ke32, ppube65_out) ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
     OPENSMX_C_GUARD_END
 #else
@@ -955,7 +962,7 @@ opensmx_status_t opensmx_sm9_ibe_keygen_batch(const uint8_t ke32[32],
     OPENSMX_C_GUARD_BEGIN
     if (n == 0) return OPENSMX_OK;
     if (!ke32 || !id_offsets || !id_lengths || !deb129_out) return OPENSMX_ERR_INVALID_ARG;
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ibe_keygen_batch_cuda(ke32, ids, id_offsets, id_lengths, deb129_out, n)
            ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
     OPENSMX_C_GUARD_END
@@ -1027,7 +1034,7 @@ opensmx_status_t opensmx_sm9_ka_keygen_batch(const uint8_t ke32[32],
     OPENSMX_C_GUARD_BEGIN
     if (n == 0) return OPENSMX_OK;
     if (!ke32 || !id_offsets || !id_lengths || !de129_out) return OPENSMX_ERR_INVALID_ARG;
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ka_keygen_batch_cuda(ke32, ids, id_offsets, id_lengths, de129_out, n)
            ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
     OPENSMX_C_GUARD_END
@@ -1050,7 +1057,7 @@ opensmx_status_t opensmx_sm9_ka_msg_exchange_batch(const uint8_t ppube65[65],
     if (!ppube65 || !peer_id_offsets || !peer_id_lengths || !r32_list || !r_pt65_out) {
         return OPENSMX_ERR_INVALID_ARG;
     }
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ka_msg_exchange_batch_cuda(ppube65, peer_ids, peer_id_offsets, peer_id_lengths,
                                                      r32_list, r_pt65_out, n)
            ? OPENSMX_OK : OPENSMX_ERR_CUDA_RUNTIME;
@@ -1085,7 +1092,7 @@ opensmx_status_t opensmx_sm9_ka_session_key_batch(int32_t is_initiator,
         klen == 0 || !sk_out) {
         return OPENSMX_ERR_INVALID_ARG;
     }
-    if (!guomi::BackendSelector::is_available(guomi::BackendType::Cuda)) return OPENSMX_ERR_NOT_AVAILABLE;
+    if (!guomi::BackendSelector::is_available(guomi::BackendSelector::primary_gpu_backend())) return OPENSMX_ERR_NOT_AVAILABLE;
     return guomi::sm9::sm9_ka_session_key_batch_cuda(is_initiator != 0, ppube65,
                                                      self_de129_list, self_r32_list,
                                                      self_R65_list, peer_R65_list,

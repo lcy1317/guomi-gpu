@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
         std::printf("[opensmx_calibrate] Imported paired SM3 CSV: %s\n", csv_path.c_str());
     }
 
-    if (!no_live && BackendSelector::is_available(BackendType::Cuda)) {
+    if (!no_live && BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         bool do_sm3 = ops_arg.empty();
         bool do_ctr = ops_arg.empty();
         bool do_ecb = ops_arg.empty();

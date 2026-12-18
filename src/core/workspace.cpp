@@ -12,7 +12,7 @@ static inline void host_secure_zero_bytes(void* p, size_t len) noexcept {
 }
 
 Status GpuWorkspace::Impl::ensure_dev_arena(size_t total_bytes) {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!valid) { last_st = Status::NotAvailable; return last_st; }
     size_t need = align256(total_bytes);
     if (need == 0) return Status::Ok;
@@ -49,7 +49,7 @@ Status GpuWorkspace::Impl::ensure_dev_arena(size_t total_bytes) {
 }
 
 Status GpuWorkspace::Impl::ensure_secret_arena(size_t total_bytes) {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!valid) { last_st = Status::NotAvailable; return last_st; }
     size_t need = align256(total_bytes);
     if (need == 0) return Status::Ok;
@@ -86,7 +86,7 @@ Status GpuWorkspace::Impl::ensure_secret_arena(size_t total_bytes) {
 }
 
 Status GpuWorkspace::Impl::ensure_host_arena(size_t total_bytes) {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!valid) { last_st = Status::NotAvailable; return last_st; }
     size_t need = align256(total_bytes);
     if (need == 0) return Status::Ok;
@@ -123,7 +123,7 @@ Status GpuWorkspace::Impl::ensure_host_arena(size_t total_bytes) {
 }
 
 Status GpuWorkspace::Impl::ensure_sm9_ibs_slab(size_t total_bytes) {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!valid) { last_st = Status::NotAvailable; return last_st; }
     size_t need = align256(total_bytes);
     if (sm9_ibs_dev && sm9_ibs_cap >= need) return Status::Ok;
@@ -153,7 +153,7 @@ Status GpuWorkspace::Impl::ensure_sm9_ibs_slab(size_t total_bytes) {
 }
 
 Status GpuWorkspace::Impl::ensure_sm9_ibe_slab(size_t total_bytes) {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!valid) { last_st = Status::NotAvailable; return last_st; }
     size_t need = align256(total_bytes);
     if (sm9_ibe_dev && sm9_ibe_cap >= need) return Status::Ok;
@@ -183,7 +183,7 @@ Status GpuWorkspace::Impl::ensure_sm9_ibe_slab(size_t total_bytes) {
 }
 
 void GpuWorkspace::Impl::scrub_secret_async() noexcept {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (valid && secret_ptr && secret_used > 0) {
         (void)cudaMemsetAsync(secret_ptr, 0, secret_used, stream);
     }
@@ -203,7 +203,7 @@ void GpuWorkspace::Impl::invalidate_sm9_caches() noexcept {
 }
 
 void GpuWorkspace::Impl::release_all() noexcept {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (valid) {
         if (secret_ptr && secret_cap > 0) {
             (void)cudaMemsetAsync(secret_ptr, 0, secret_cap, stream);
@@ -232,7 +232,7 @@ void GpuWorkspace::Impl::release_all() noexcept {
 GpuWorkspace::GpuWorkspace(void* external_cuda_stream) {
     impl_ = new (std::nothrow) Impl();
     if (!impl_) return;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     int count = 0;
     cudaError_t derr = cudaGetDeviceCount(&count);
     if (derr != cudaSuccess || count <= 0) {
@@ -268,7 +268,7 @@ GpuWorkspace::GpuWorkspace(void* external_cuda_stream) {
 GpuWorkspace::~GpuWorkspace() {
     if (!impl_) return;
     impl_->release_all();
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (impl_->valid && impl_->owns_stream && impl_->stream != nullptr) {
         (void)cudaStreamDestroy(impl_->stream);
         impl_->stream = nullptr;
@@ -308,7 +308,7 @@ bool GpuWorkspace::owns_stream() const noexcept {
 }
 
 Status GpuWorkspace::synchronize() {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!impl_ || !impl_->valid) return Status::NotAvailable;
     cudaError_t err = cudaStreamSynchronize(impl_->stream);
     if (err != cudaSuccess) {
@@ -324,7 +324,7 @@ Status GpuWorkspace::synchronize() {
 }
 
 Status GpuWorkspace::query_ready() const {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (!impl_ || !impl_->valid) return Status::NotAvailable;
     cudaError_t err = cudaStreamQuery(impl_->stream);
     if (err == cudaSuccess) return Status::Ok;

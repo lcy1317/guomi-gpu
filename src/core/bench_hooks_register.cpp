@@ -5,7 +5,7 @@ namespace guomi {
 
 // Automatically registers verification and benchmark driver hooks when opensmx_bench_drivers is linked.
 void register_builtin_bench_hooks() {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
 #ifdef GUOMI_ENABLE_SM2
     AlgorithmRegistry::register_hooks(AlgorithmType::Sm2, &sm2::verify_sm2_cuda, &sm2::run_sm2_benchmark);
 #endif

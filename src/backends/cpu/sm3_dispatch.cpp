@@ -25,7 +25,7 @@ void sm3_med_p95(std::vector<double> v, double& med, double& p95) {
 
 Status DynamicDispatcher::calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes, int reps,
                                         OpCalibration* out) {
-    const auto device = BackendSelector::query_device(BackendType::Cuda);
+    const auto device = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
     if (!device.available) return Status::NotAvailable;
     if (!profile_.ops.empty() && profile_.gpu_name != device.name) return Status::InvalidArg;
     if (msg_bytes == 0) msg_bytes = 1024;
@@ -56,7 +56,7 @@ Status DynamicDispatcher::calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes, int 
     cal.msg_bytes_ref = msg_bytes;
     cal.crossover_batch = 0;
     cal.cpu_backend = "builtin_cpu_1t";
-    cal.gpu_path = "workspace_cuda";
+    cal.gpu_path = (BackendSelector::primary_gpu_backend() == BackendType::Maca) ? "workspace_maca" : "workspace_cuda";
     cal.cpu_threads = 1;
 
     bool verified_once = false;
@@ -134,7 +134,7 @@ Status DynamicDispatcher::sm3_hash_batch(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm3Hash, n_msgs, total_bytes, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (BackendSelector::is_gpu_backend(dec.backend)) {
         if (ws) {
             return sm3::hash_messages_batch(*ws, msgs, offsets, lengths, digests32_out, n_msgs);
         }

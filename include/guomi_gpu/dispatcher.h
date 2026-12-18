@@ -140,7 +140,7 @@ public:
                            DispatchDecision* decision_out = nullptr) const {
         DispatchDecision dec = select(op, batch_size, total_payload_bytes, constraints);
         if (decision_out) *decision_out = dec;
-        if (dec.backend == BackendType::Cuda) {
+        if (BackendSelector::is_gpu_backend(dec.backend)) {
             return gpu_fn();
         }
         return cpu_fn();

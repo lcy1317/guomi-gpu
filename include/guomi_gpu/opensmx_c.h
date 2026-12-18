@@ -53,7 +53,9 @@ typedef enum opensmx_backend_t {
     OPENSMX_BACKEND_CUDA   = 1,
     OPENSMX_BACKEND_OPENCL = 2,
     OPENSMX_BACKEND_KUDA   = 3,
-    OPENSMX_BACKEND_CPU    = 4
+    OPENSMX_BACKEND_CPU    = 4,
+    OPENSMX_BACKEND_CANN   = 5,
+    OPENSMX_BACKEND_MACA   = 6
 } opensmx_backend_t;
 
 typedef enum opensmx_op_kind_t {

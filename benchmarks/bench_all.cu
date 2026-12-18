@@ -78,9 +78,9 @@ int main(int argc, char** argv) {
         selected.push_back(a);
     }
 
-    auto dev = guomi::BackendSelector::query_device(guomi::BackendType::Cuda);
+    auto dev = guomi::BackendSelector::query_device(guomi::BackendSelector::primary_gpu_backend());
     if (!dev.available) {
-        fprintf(stderr, "ERROR: No CUDA GPU available!\n");
+        fprintf(stderr, "ERROR: No GPU available!\n");
         return 1;
     }
     printf("===========================================================================\n");

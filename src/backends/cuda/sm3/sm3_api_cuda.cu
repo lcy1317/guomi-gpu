@@ -1,6 +1,7 @@
 #include "guomi_gpu/sm3.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
+#include "backends/cuda/maca_compat.cuh"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -17,23 +18,33 @@ __device__ __forceinline__ uint32_t api_rotl32(uint32_t x, int n) {
     return __funnelshift_l(x, x, n);
 }
 __device__ __forceinline__ uint32_t api_bswap32(uint32_t x) {
+#if defined(__MACACC__)
+    return __builtin_bswap32(x);
+#else
     return __byte_perm(x, 0u, 0x0123u);
+#endif
 }
 __device__ __forceinline__ uint32_t api_fma_add(uint32_t a, uint32_t b) {
+#if defined(__MACACC__)
+    return a + b;
+#else
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_API_ONE), "r"(b));
     return r;
+#endif
 }
 __device__ __forceinline__ uint32_t api_fma_add_imm(uint32_t a, uint32_t imm) {
+#if defined(__MACACC__)
+    return a + imm;
+#else
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_API_ONE_IMM), "r"(imm));
     return r;
+#endif
 }
 template<uint32_t LUT>
 __device__ __forceinline__ uint32_t api_sm3_lop3(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r;
-    asm("lop3.b32 %0, %1, %2, %3, %4;" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT));
-    return r;
+    return opensmx_lop3<(int)LUT>(a, b, c);
 }
 
 __device__ __forceinline__ void api_sm3_compress_reg(
@@ -41,6 +52,34 @@ __device__ __forceinline__ void api_sm3_compress_reg(
     uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
     uint32_t W[16])
 {
+#if defined(__MACACC__)
+    uint32_t A = V0, B = V1, C = V2, D = V3;
+    uint32_t E = V4, F = V5, G = V6, H = V7;
+    constexpr uint32_t T0 = 0x79cc4519u, T1 = 0x7a879d8au;
+    #pragma unroll
+    for (int j = 0; j < 64; ++j) {
+        uint32_t wj = W[j & 15], wj4 = W[(j + 4) & 15];
+        if (j >= 12) {
+            uint32_t x = W[(j - 12) & 15] ^ W[(j - 5) & 15] ^ api_rotl32(W[(j + 1) & 15], 15);
+            uint32_t wn = (x ^ api_rotl32(x, 15) ^ api_rotl32(x, 23)) ^ api_rotl32(W[(j - 9) & 15], 7) ^ W[(j - 2) & 15];
+            W[(j + 4) & 15] = wn;
+            wj4 = wn;
+        }
+        uint32_t wp = wj ^ wj4;
+        uint32_t T = (j < 16) ? api_rotl32(T0, j) : api_rotl32(T1, j & 31);
+        uint32_t a12 = api_rotl32(A, 12);
+        uint32_t ss1 = api_rotl32(a12 + E + T, 7);
+        uint32_t ss2 = ss1 ^ a12;
+        uint32_t ff = (j < 16) ? (A ^ B ^ C) : ((A & B) | (A & C) | (B & C));
+        uint32_t gg = (j < 16) ? (E ^ F ^ G) : ((E & F) | ((~E) & G));
+        uint32_t tt1 = ff + D + ss2 + wp;
+        uint32_t tt2 = gg + H + ss1 + wj;
+        D = C; C = api_rotl32(B, 9); B = A; A = tt1;
+        H = G; G = api_rotl32(F, 19); F = E; E = tt2 ^ api_rotl32(tt2, 9) ^ api_rotl32(tt2, 17);
+    }
+    V0 ^= A; V1 ^= B; V2 ^= C; V3 ^= D;
+    V4 ^= E; V5 ^= F; V6 ^= G; V7 ^= H;
+#else
     uint32_t A = V0, B = V1, C = V2, D = V3;
     uint32_t E = V4, F = V5, G = V6, H = V7;
 
@@ -146,6 +185,7 @@ __device__ __forceinline__ void api_sm3_compress_reg(
     #undef SM3_EXPAND
     #undef SM3_ROUND_0_15
     #undef SM3_ROUND_16_63
+#endif
 }
 
 __global__ __launch_bounds__(256, 4)
@@ -216,21 +256,69 @@ void k_sm3_api_full_msg_batch(const uint8_t* __restrict__ msgs,
     }
 }
 
+#if defined(__MACACC__)
+__global__ __launch_bounds__(256, 4)
+void k_sm3_api_full_msg_aligned64_batch(const uint8_t* __restrict__ msgs,
+                                        const size_t* __restrict__ offsets,
+                                        const size_t* __restrict__ lengths,
+                                        uint8_t* __restrict__ out_digests,
+                                        size_t n_msgs) {
+    size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+    for (size_t idx = tid; idx < n_msgs; idx += stride) {
+        size_t len = lengths[idx];
+        const uint4* q = (len > 0) ? reinterpret_cast<const uint4*>(msgs + offsets[idx]) : nullptr;
+        size_t nblk = len >> 6;
+        uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+        uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+        #pragma unroll 1
+        for (size_t b = 0; b <= nblk; ++b) {
+            uint32_t W[16];
+            if (b < nblk) {
+                uint4 v0 = __ldg(q + b * 4 + 0);
+                uint4 v1 = __ldg(q + b * 4 + 1);
+                uint4 v2 = __ldg(q + b * 4 + 2);
+                uint4 v3 = __ldg(q + b * 4 + 3);
+                W[0]=api_bswap32(v0.x); W[1]=api_bswap32(v0.y); W[2]=api_bswap32(v0.z); W[3]=api_bswap32(v0.w);
+                W[4]=api_bswap32(v1.x); W[5]=api_bswap32(v1.y); W[6]=api_bswap32(v1.z); W[7]=api_bswap32(v1.w);
+                W[8]=api_bswap32(v2.x); W[9]=api_bswap32(v2.y); W[10]=api_bswap32(v2.z); W[11]=api_bswap32(v2.w);
+                W[12]=api_bswap32(v3.x); W[13]=api_bswap32(v3.y); W[14]=api_bswap32(v3.z); W[15]=api_bswap32(v3.w);
+            } else {
+                uint64_t bitlen = (uint64_t)len * 8ULL;
+                W[0] = 0x80000000u;
+                #pragma unroll
+                for (int i = 1; i < 14; ++i) W[i] = 0u;
+                W[14] = (uint32_t)(bitlen >> 32);
+                W[15] = (uint32_t)bitlen;
+            }
+            api_sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+        }
+        uint4* dst4 = reinterpret_cast<uint4*>(out_digests) + idx * 2;
+        dst4[0] = make_uint4(api_bswap32(V0), api_bswap32(V1), api_bswap32(V2), api_bswap32(V3));
+        dst4[1] = make_uint4(api_bswap32(V4), api_bswap32(V5), api_bswap32(V6), api_bswap32(V7));
+    }
+}
+#endif
+
 Status validate_sm3_spans(const uint8_t* msgs, const size_t* offsets,
                           const size_t* lengths, uint8_t* digests32_out,
-                          size_t n_msgs, size_t& max_end_out) {
+                          size_t n_msgs, size_t& max_end_out, bool* all_aligned64_out = nullptr) {
     max_end_out = 0;
+    bool aligned64 = true;
     if (!offsets || !lengths || !digests32_out) return Status::InvalidArg;
     if (n_msgs > SIZE_MAX / 32u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
     for (size_t i = 0; i < n_msgs; ++i) {
         if (lengths[i] >= (1ULL << 61)) return Status::Overflow;
+        if ((lengths[i] & 63u) != 0u) aligned64 = false;
         if (lengths[i] > 0) {
             if (!msgs) return Status::InvalidArg;
+            if ((offsets[i] & 15u) != 0u) aligned64 = false;
             if (offsets[i] > SIZE_MAX - lengths[i]) return Status::Overflow;
             size_t end = offsets[i] + lengths[i];
             if (end > max_end_out) max_end_out = end;
         }
     }
+    if (all_aligned64_out) *all_aligned64_out = aligned64;
     return Status::Ok;
 }
 
@@ -241,7 +329,8 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
     if (n_msgs == 0) return Status::Ok;
     if (!ws.is_valid()) return Status::NotAvailable;
     size_t max_end = 0;
-    Status vst = validate_sm3_spans(msgs, offsets, lengths, digests32_out, n_msgs, max_end);
+    bool all_aligned64 = false;
+    Status vst = validate_sm3_spans(msgs, offsets, lengths, digests32_out, n_msgs, max_end, &all_aligned64);
     if (vst != Status::Ok) return vst;
 
     auto* impl = ws.impl();
@@ -273,7 +362,15 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n_msgs + 255u) / 256u, (size_t)sms * 32u);
     if (grid == 0) grid = 1;
+#if defined(__MACACC__)
+    if (all_aligned64 && (max_end == 0 || (((uintptr_t)d_msgs & 15u) == 0u))) {
+        k_sm3_api_full_msg_aligned64_batch<<<(unsigned)grid, 256, 0, st>>>(d_msgs, d_off, d_len, d_out, n_msgs);
+    } else {
+        k_sm3_api_full_msg_batch<<<(unsigned)grid, 256, 0, st>>>(d_msgs, d_off, d_len, d_out, n_msgs);
+    }
+#else
     k_sm3_api_full_msg_batch<<<(unsigned)grid, 256, 0, st>>>(d_msgs, d_off, d_len, d_out, n_msgs);
+#endif
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
@@ -295,7 +392,8 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
                               const size_t* lengths, uint8_t* digests32_out, size_t n_msgs) {
     if (n_msgs == 0) return true;
     size_t max_end = 0;
-    if (validate_sm3_spans(msgs, offsets, lengths, digests32_out, n_msgs, max_end) != Status::Ok) return false;
+    bool all_aligned64 = false;
+    if (validate_sm3_spans(msgs, offsets, lengths, digests32_out, n_msgs, max_end, &all_aligned64) != Status::Ok) return false;
     CudaBuffer<uint8_t> d_msgs, d_out;
     CudaBuffer<size_t> d_off, d_len;
     if (max_end > 0) {
@@ -310,7 +408,15 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
     int sms = query_gpu_hw_info().num_sms;
     size_t grid = std::min<size_t>((n_msgs + 255u) / 256u, (size_t)sms * 32u);
     if (grid == 0) grid = 1;
+#if defined(__MACACC__)
+    if (all_aligned64 && (max_end == 0 || (((uintptr_t)d_msgs.get() & 15u) == 0u))) {
+        k_sm3_api_full_msg_aligned64_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
+    } else {
+        k_sm3_api_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
+    }
+#else
     k_sm3_api_full_msg_batch<<<(unsigned)grid, 256>>>(d_msgs.get(), d_off.get(), d_len.get(), d_out.get(), n_msgs);
+#endif
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(digests32_out, d_out.get(), n_msgs * 32u, cudaMemcpyDeviceToHost));

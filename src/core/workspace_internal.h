@@ -4,14 +4,14 @@
 #include <cstring>
 #include "guomi_gpu/workspace.h"
 
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
 #include <cuda_runtime.h>
 #endif
 
 namespace guomi {
 
 struct GpuWorkspace::Impl {
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     cudaStream_t stream = nullptr;
 #else
     void* stream = nullptr;
@@ -110,7 +110,7 @@ struct GpuWorkspace::Impl {
     void release_all() noexcept;
 };
 
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
 inline Status cuda_err_to_status(cudaError_t err) noexcept {
     if (err == cudaSuccess) return Status::Ok;
     if (err == cudaErrorMemoryAllocation) return Status::OutOfMemory;

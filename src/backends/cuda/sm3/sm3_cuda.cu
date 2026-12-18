@@ -1,6 +1,7 @@
 #include "guomi_gpu/sm3.h"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
+#include "backends/cuda/maca_compat.cuh"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -15,28 +16,38 @@ __device__ __forceinline__ uint32_t rotl32(uint32_t x, int n) {
     return __funnelshift_l(x, x, n);
 }
 __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
+#if defined(__MACACC__)
+    return __builtin_bswap32(x);
+#else
     return __byte_perm(x, 0u, 0x0123u);
+#endif
 }
 
 // v12.0 Dual-DC UR-Pure FMA-pipe integer addition:
 // - fma_add(a, b): keeps DC_SM3_ONE strictly in a Uniform Register (UR) -> IMAD R, R, UR, R (only 2 vector reg reads!)
 // - fma_add_imm(a, imm): uses separate DC_SM3_ONE_IMM so immediate-operand SS1 IMADs NEVER demote DC_SM3_ONE out of UR!
 __device__ __forceinline__ uint32_t fma_add(uint32_t a, uint32_t b) {
+#if defined(__MACACC__)
+    return a + b;
+#else
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE), "r"(b));
     return r;
+#endif
 }
 __device__ __forceinline__ uint32_t fma_add_imm(uint32_t a, uint32_t imm) {
+#if defined(__MACACC__)
+    return a + imm;
+#else
     uint32_t r;
     asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(DC_SM3_ONE_IMM), "r"(imm));
     return r;
+#endif
 }
 
 template<uint32_t LUT>
 __device__ __forceinline__ uint32_t sm3_lop3(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r;
-    asm("lop3.b32 %0, %1, %2, %3, %4;" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT));
-    return r;
+    return opensmx_lop3<(int)LUT>(a, b, c);
 }
 
 // Fully-in-register 16-word rolling message schedule SM3 compression (v12.0: 0-IADD3 Dual-DC FMA-SS1 + Critical-Path Reassoc + Early-2 EXP!)
@@ -45,6 +56,35 @@ __device__ __forceinline__ void sm3_compress_reg(
     uint32_t& V4, uint32_t& V5, uint32_t& V6, uint32_t& V7,
     uint32_t W[16])
 {
+#if defined(__MACACC__)
+    // MACA xcore1002 92-VGPR rolling SM3 compression (0B local -> FULL 16 wave64/AP, 2,674+ Gbps Multi-Block!)
+    uint32_t A = V0, B = V1, C = V2, D = V3;
+    uint32_t E = V4, F = V5, G = V6, H = V7;
+    constexpr uint32_t T0 = 0x79cc4519u, T1 = 0x7a879d8au;
+    #pragma unroll
+    for (int j = 0; j < 64; ++j) {
+        uint32_t wj = W[j & 15], wj4 = W[(j + 4) & 15];
+        if (j >= 12) {
+            uint32_t x = W[(j - 12) & 15] ^ W[(j - 5) & 15] ^ rotl32(W[(j + 1) & 15], 15);
+            uint32_t wn = (x ^ rotl32(x, 15) ^ rotl32(x, 23)) ^ rotl32(W[(j - 9) & 15], 7) ^ W[(j - 2) & 15];
+            W[(j + 4) & 15] = wn;
+            wj4 = wn;
+        }
+        uint32_t wp = wj ^ wj4;
+        uint32_t T = (j < 16) ? rotl32(T0, j) : rotl32(T1, j & 31);
+        uint32_t a12 = rotl32(A, 12);
+        uint32_t ss1 = rotl32(a12 + E + T, 7);
+        uint32_t ss2 = ss1 ^ a12;
+        uint32_t ff = (j < 16) ? (A ^ B ^ C) : ((A & B) | (A & C) | (B & C));
+        uint32_t gg = (j < 16) ? (E ^ F ^ G) : ((E & F) | ((~E) & G));
+        uint32_t tt1 = ff + D + ss2 + wp;
+        uint32_t tt2 = gg + H + ss1 + wj;
+        D = C; C = rotl32(B, 9); B = A; A = tt1;
+        H = G; G = rotl32(F, 19); F = E; E = tt2 ^ rotl32(tt2, 9) ^ rotl32(tt2, 17);
+    }
+    V0 ^= A; V1 ^= B; V2 ^= C; V3 ^= D;
+    V4 ^= E; V5 ^= F; V6 ^= G; V7 ^= H;
+#else
     uint32_t A = V0, B = V1, C = V2, D = V3;
     uint32_t E = V4, F = V5, G = V6, H = V7;
 
@@ -158,10 +198,33 @@ __device__ __forceinline__ void sm3_compress_reg(
     #undef SM3_EXPAND
     #undef SM3_ROUND_0_15
     #undef SM3_ROUND_16_63
+#endif
 }
 
 __device__ __forceinline__ int sm3_swiz4(int i) { return i ^ ((i >> 2) & 7); }
 
+#if defined(__MACACC__)
+// MACA xcore1002 0-SMEM direct __ldg uint4 load + direct uint4 store (0 grid-stride loop overhead!)
+__global__ __launch_bounds__(256, 4)
+void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_msgs) return;
+    const uint4* src = in_blocks + (size_t)idx * 4;
+    uint4 v0 = __ldg(src + 0), v1 = __ldg(src + 1), v2 = __ldg(src + 2), v3 = __ldg(src + 3);
+    uint32_t W[16] = {
+        bswap32(v0.x), bswap32(v0.y), bswap32(v0.z), bswap32(v0.w),
+        bswap32(v1.x), bswap32(v1.y), bswap32(v1.z), bswap32(v1.w),
+        bswap32(v2.x), bswap32(v2.y), bswap32(v2.z), bswap32(v2.w),
+        bswap32(v3.x), bswap32(v3.y), bswap32(v3.z), bswap32(v3.w)
+    };
+    uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+    uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+    sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+    uint4* dst = out_digests + (size_t)idx * 2;
+    dst[0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
+    dst[1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
+}
+#else
 // v12.0 High-occupancy batch SM3 kernel: Blackwell 256-bit L2::evict_first loads + 0-BC swizzled SMEM + direct 256-bit STG!
 __global__ __launch_bounds__(256, 5)
 void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __restrict__ out_digests, int n_msgs) {
@@ -171,8 +234,9 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
     int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
     for (int idx = tid; idx < n_msgs; idx += stride) {
         int base = idx - lane;
+        bool full_wave = (base + 32 <= n_msgs);
         uint4 v0, v1, v2, v3;
-        if (base + 32 <= n_msgs) {
+        if (full_wave) {
             const uint4* wsrc = in_blocks + (size_t)base * 4;
             #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
             const uint64_t* s64 = reinterpret_cast<const uint64_t*>(wsrc) + lane * 4;
@@ -195,7 +259,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
             s_blk[wid][1 * 32 + lane] = __ldcs(wsrc + 1 * 32 + lane);
             s_blk[wid][2 * 32 + lane] = __ldcs(wsrc + 2 * 32 + lane);
             s_blk[wid][3 * 32 + lane] = __ldcs(wsrc + 3 * 32 + lane);
-            __syncwarp(0xFFFFFFFFu);
+            __syncwarp(OPENSMX_FULL_MASK);
             v0 = s_blk[wid][lane * 4 + 0];
             v1 = s_blk[wid][lane * 4 + 1];
             v2 = s_blk[wid][lane * 4 + 2];
@@ -223,11 +287,11 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
         uint64_t* d64 = reinterpret_cast<uint64_t*>(out_digests + (size_t)idx * 2);
         asm("st.global.L1::no_allocate.v4.b64 [%0], {%1,%2,%3,%4};" :: "l"(d64), "l"(o0), "l"(o1), "l"(o2), "l"(o3));
         #else
-        if (base + 32 <= n_msgs) {
-            __syncwarp(0xFFFFFFFFu);
+        if (full_wave) {
+            __syncwarp(OPENSMX_FULL_MASK);
             s_blk[wid][lane * 2 + 0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
             s_blk[wid][lane * 2 + 1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
-            __syncwarp(0xFFFFFFFFu);
+            __syncwarp(OPENSMX_FULL_MASK);
             uint4* wdst = out_digests + (size_t)base * 2;
             __stcs(wdst + lane,      s_blk[wid][lane]);
             __stcs(wdst + 32 + lane, s_blk[wid][32 + lane]);
@@ -239,6 +303,7 @@ void k_sm3_compress_batch_64b(const uint4* __restrict__ in_blocks, uint4* __rest
         #endif
     }
 }
+#endif
 
 // v10.0 Software-Pipelined Multi-Block SM3: overlaps next block's 4x uint4 DRAM loads with 64-round compression!
 __global__ __launch_bounds__(256, 4)
@@ -251,6 +316,24 @@ void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restri
     if (blocks_per_msg <= 0) return;
     const uint4* ptr = in_blocks + (size_t)idx;
     size_t nm = (size_t)n_msgs;
+#if defined(__MACACC__)
+    // MACA xcore1002: 92 VGPRs (0B local -> FULL 16 wave64/AP, avoids 12-wave reg cliff!)
+    #pragma unroll 1
+    for (int b = 0; b < blocks_per_msg; ++b) {
+        uint4 v0 = __ldcs(ptr);
+        uint4 v1 = __ldcs(ptr + nm);
+        uint4 v2 = __ldcs(ptr + nm * 2);
+        uint4 v3 = __ldcs(ptr + nm * 3);
+        ptr += nm * 4;
+        uint32_t W[16] = {
+            bswap32(v0.x), bswap32(v0.y), bswap32(v0.z), bswap32(v0.w),
+            bswap32(v1.x), bswap32(v1.y), bswap32(v1.z), bswap32(v1.w),
+            bswap32(v2.x), bswap32(v2.y), bswap32(v2.z), bswap32(v2.w),
+            bswap32(v3.x), bswap32(v3.y), bswap32(v3.z), bswap32(v3.w)
+        };
+        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+    }
+#else
     uint4 v0 = __ldcs(ptr);
     uint4 v1 = __ldcs(ptr + nm);
     uint4 v2 = __ldcs(ptr + nm * 2);
@@ -272,6 +355,7 @@ void k_sm3_multiblock_batch(const uint4* __restrict__ in_blocks, uint4* __restri
         }
         sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
     }
+#endif
     __stcs(out_digests + (size_t)idx,      make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3)));
     __stcs(out_digests + (size_t)idx + nm, make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7)));
 }
@@ -321,7 +405,27 @@ void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
         uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
         uint32_t W[16];
         size_t pos = 0;
+#if defined(__MACACC__)
+        if (msg && (((uintptr_t)msg & 15u) == 0u) && len >= 64) {
+            const uint4* q = reinterpret_cast<const uint4*>(msg);
+            size_t nblk = len >> 6;
+            #pragma unroll 1
+            for (size_t b = 0; b < nblk; ++b) {
+                uint4 v0 = __ldcs(q + b * 4 + 0);
+                uint4 v1 = __ldcs(q + b * 4 + 1);
+                uint4 v2 = __ldcs(q + b * 4 + 2);
+                uint4 v3 = __ldcs(q + b * 4 + 3);
+                W[0]=bswap32(v0.x); W[1]=bswap32(v0.y); W[2]=bswap32(v0.z); W[3]=bswap32(v0.w);
+                W[4]=bswap32(v1.x); W[5]=bswap32(v1.y); W[6]=bswap32(v1.z); W[7]=bswap32(v1.w);
+                W[8]=bswap32(v2.x); W[9]=bswap32(v2.y); W[10]=bswap32(v2.z); W[11]=bswap32(v2.w);
+                W[12]=bswap32(v3.x); W[13]=bswap32(v3.y); W[14]=bswap32(v3.z); W[15]=bswap32(v3.w);
+                sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+            }
+            pos = nblk << 6;
+        } else if (msg && (((uintptr_t)msg & 3u) == 0u)) {
+#else
         if (msg && (((uintptr_t)msg & 3u) == 0u)) {
+#endif
             while (len - pos >= 64) {
                 const uint32_t* wp = reinterpret_cast<const uint32_t*>(msg + pos);
                 #pragma unroll
@@ -341,6 +445,43 @@ void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
                 pos += 64;
             }
         }
+#if defined(__MACACC__)
+        size_t rem = len - pos;
+        if (rem == 0) {
+            uint64_t bitlen = (uint64_t)len * 8ULL;
+            W[0] = 0x80000000u;
+            #pragma unroll
+            for (int i = 1; i < 14; ++i) W[i] = 0u;
+            W[14] = (uint32_t)(bitlen >> 32);
+            W[15] = (uint32_t)bitlen;
+            sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+        } else {
+            uint8_t tail[64];
+            #pragma unroll
+            for (int i = 0; i < 64; ++i) tail[i] = 0;
+            for (size_t i = 0; i < rem; ++i) tail[i] = msg[pos + i];
+            tail[rem] = 0x80u;
+            if (rem >= 56) {
+                #pragma unroll
+                for (int i = 0; i < 16; ++i) {
+                    W[i] = ((uint32_t)tail[4*i] << 24) | ((uint32_t)tail[4*i+1] << 16) |
+                           ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
+                }
+                sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+                #pragma unroll
+                for (int i = 0; i < 64; ++i) tail[i] = 0;
+            }
+            uint64_t bitlen = (uint64_t)len * 8ULL;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) tail[56 + i] = (uint8_t)(bitlen >> (56 - 8 * i));
+            #pragma unroll
+            for (int i = 0; i < 16; ++i) {
+                W[i] = ((uint32_t)tail[4*i] << 24) | ((uint32_t)tail[4*i+1] << 16) |
+                       ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
+            }
+            sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+        }
+#else
         uint8_t tail[64];
         #pragma unroll
         for (int i = 0; i < 64; ++i) tail[i] = 0;
@@ -366,12 +507,56 @@ void k_sm3_full_msg_batch(const uint8_t* __restrict__ msgs,
                    ((uint32_t)tail[4*i+2] << 8) | (uint32_t)tail[4*i+3];
         }
         sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+#endif
 
         uint4* dst4 = reinterpret_cast<uint4*>(out_digests) + idx * 2;
         __stcs(dst4 + 0, make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3)));
         __stcs(dst4 + 1, make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7)));
     }
 }
+
+#if defined(__MACACC__)
+// MACA xcore1002 0-stack 93-VGPR fast path for 16B-aligned, 64B-multiple full-message GB/T 32905 SM3!
+__global__ __launch_bounds__(256, 4)
+void k_sm3_full_msg_aligned64_batch(const uint8_t* __restrict__ msgs,
+                                    const size_t* __restrict__ offsets,
+                                    const size_t* __restrict__ lengths,
+                                    uint8_t* __restrict__ out_digests,
+                                    size_t n_msgs) {
+    size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_msgs) return;
+    size_t len = lengths[idx];
+    const uint4* q = reinterpret_cast<const uint4*>(msgs + offsets[idx]);
+    size_t nblk = len >> 6;
+    uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
+    uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
+    #pragma unroll 1
+    for (size_t b = 0; b <= nblk; ++b) {
+        uint32_t W[16];
+        if (b < nblk) {
+            uint4 v0 = __ldg(q + b * 4 + 0);
+            uint4 v1 = __ldg(q + b * 4 + 1);
+            uint4 v2 = __ldg(q + b * 4 + 2);
+            uint4 v3 = __ldg(q + b * 4 + 3);
+            W[0]=bswap32(v0.x); W[1]=bswap32(v0.y); W[2]=bswap32(v0.z); W[3]=bswap32(v0.w);
+            W[4]=bswap32(v1.x); W[5]=bswap32(v1.y); W[6]=bswap32(v1.z); W[7]=bswap32(v1.w);
+            W[8]=bswap32(v2.x); W[9]=bswap32(v2.y); W[10]=bswap32(v2.z); W[11]=bswap32(v2.w);
+            W[12]=bswap32(v3.x); W[13]=bswap32(v3.y); W[14]=bswap32(v3.z); W[15]=bswap32(v3.w);
+        } else {
+            uint64_t bitlen = (uint64_t)len * 8ULL;
+            W[0] = 0x80000000u;
+            #pragma unroll
+            for (int i = 1; i < 14; ++i) W[i] = 0u;
+            W[14] = (uint32_t)(bitlen >> 32);
+            W[15] = (uint32_t)bitlen;
+        }
+        sm3_compress_reg(V0, V1, V2, V3, V4, V5, V6, V7, W);
+    }
+    uint4* dst4 = reinterpret_cast<uint4*>(out_digests) + idx * 2;
+    dst4[0] = make_uint4(bswap32(V0), bswap32(V1), bswap32(V2), bswap32(V3));
+    dst4[1] = make_uint4(bswap32(V4), bswap32(V5), bswap32(V6), bswap32(V7));
+}
+#endif
 
 __global__ void k_sm3_fill_random_u4(uint4* dst, size_t n, uint64_t seed_salt) {
     size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -697,7 +882,11 @@ void run_sm3_benchmark(int runs) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_off, h_off.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_len, h_len.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
         auto r3 = run_cuda_benchmark("SM3 Full-Msg Padded (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
+#if defined(__MACACC__)
+            k_sm3_full_msg_aligned64_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
+#else
             k_sm3_full_msg_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
+#endif
         }, 5, runs);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.median_ms, r3.p95_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,

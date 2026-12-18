@@ -1,6 +1,7 @@
 #include "guomi_gpu/sm4.h"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
+#include "backends/cuda/maca_compat.cuh"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -57,9 +58,7 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) { return __byte_perm(x, 
 
 template<int LUT>
 __device__ __forceinline__ uint32_t lop3(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r;
-    asm("lop3.b32 %0, %1, %2, %3, %4;" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT));
-    return r;
+    return opensmx_lop3<LUT>(a, b, c);
 }
 
 // ============================================================================
@@ -432,6 +431,100 @@ void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, in
 //    - Exploits L1(S[b] << 24-8k) == rotl32(T0[b], 32-8k) via single-cycle PRMT (__byte_perm)!
 //    - Reaches ~1,507 Gbps (97.5% of raw GDDR7 memcpy speed-of-light on RTX 5060 Ti)!
 // ============================================================================
+#if defined(__MACACC__)
+static __device__ __forceinline__ uint32_t sm4_rotr32(uint32_t x, int s) {
+    return __funnelshift_r(x, x, s);
+}
+
+struct alignas(32) U4x2 {
+    uint4 a, b;
+};
+
+__device__ __forceinline__ U4x2 ldcs_u4x2(const U4x2* p) {
+    U4x2 r;
+    const uint4* q = reinterpret_cast<const uint4*>(p);
+    r.a = __ldcs(q);
+    r.b = __ldcs(q + 1);
+    return r;
+}
+
+__device__ __forceinline__ void stcs_u4x2(U4x2* p, const U4x2& v) {
+    uint4* q = reinterpret_cast<uint4*>(p);
+    __stcs(q, v.a);
+    __stcs(q + 1, v.b);
+}
+
+__global__ __launch_bounds__(512, 3)
+void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
+                   uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
+{
+    __shared__ uint32_t sT[256][16];
+    int tid = threadIdx.x;
+    uint4* sT4 = reinterpret_cast<uint4*>(sT);
+    for (int i = tid; i < 256 * 4; i += blockDim.x) {
+        uint32_t v = DC_SM4_T0[i >> 2];
+        sT4[i] = make_uint4(v, v, v, v);
+    }
+    __syncthreads();
+    int lane = tid & 15;
+    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
+    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
+    uint64_t n_pairs = n_blocks >> 1;
+    const U4x2* in2  = reinterpret_cast<const U4x2*>(in);
+    U4x2*       out2 = reinterpret_cast<U4x2*>(out);
+    #define T0BC(t) ( \
+        sT[(t) >> 24][lane] ^ \
+        sm4_rotr32(sT[((t) >> 16) & 255u][lane], 8) ^ \
+        sm4_rotr32(sT[((t) >> 8)  & 255u][lane], 16) ^ \
+        sm4_rotr32(sT[(t) & 255u][lane],         24) )
+
+    if (gid < n_pairs) {
+        U4x2 cur = ldcs_u4x2(in2 + gid);
+        for (uint64_t idx = gid; idx < n_pairs; idx += stride) {
+            uint64_t nxt_idx = idx + stride;
+            uint32_t base_c3 = c3 + (uint32_t)(idx << 1);
+            uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = base_c3;
+            uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = base_c3 + 1u;
+            #pragma unroll
+            for (int r = 0; r < 16; r += 4) {
+                uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+                a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
+                a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
+                a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
+                a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
+            }
+            U4x2 pt = cur;
+            if (nxt_idx < n_pairs) cur = ldcs_u4x2(in2 + nxt_idx);
+            #pragma unroll
+            for (int r = 16; r < 32; r += 4) {
+                uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+                a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
+                a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
+                a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
+                a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
+            }
+            U4x2 res;
+            res.a = make_uint4(bswap32(a3) ^ pt.a.x, bswap32(a2) ^ pt.a.y, bswap32(a1) ^ pt.a.z, bswap32(a0) ^ pt.a.w);
+            res.b = make_uint4(bswap32(b3) ^ pt.b.x, bswap32(b2) ^ pt.b.y, bswap32(b1) ^ pt.b.z, bswap32(b0) ^ pt.b.w);
+            stcs_u4x2(out2 + idx, res);
+        }
+    }
+    if ((n_blocks & 1ULL) && gid == 0) {
+        uint64_t last = n_blocks - 1ULL;
+        uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = c3 + (uint32_t)last;
+        #pragma unroll
+        for (int r = 0; r < 32; r += 4) {
+            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ DC_SM4_RK[r]);
+            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ DC_SM4_RK[r+1]);
+            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ DC_SM4_RK[r+2]);
+            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ DC_SM4_RK[r+3]);
+        }
+        uint4 p0 = __ldcs(in + last);
+        __stcs(out + last, make_uint4(bswap32(a3) ^ p0.x, bswap32(a2) ^ p0.y, bswap32(a1) ^ p0.z, bswap32(a0) ^ p0.w));
+    }
+    #undef T0BC
+}
+#else
 __global__ __launch_bounds__(256, 3)
 void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
                    uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
@@ -505,10 +598,34 @@ __device__ __forceinline__ void stcs_u4x2(U4x2* p, const U4x2& v) {
     __stcs(q + 1, v.b);
 #endif
 }
+#endif
 
 __global__ __launch_bounds__(512, 3)
 void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks)
 {
+#if defined(__MACACC__)
+    __shared__ uint32_t sT[256][16];
+    int tid = threadIdx.x;
+    uint4* sT4 = reinterpret_cast<uint4*>(sT);
+    #pragma unroll
+    for (int i = tid; i < 256 * 4; i += 512) {
+        uint32_t v = DC_SM4_T0[i >> 2];
+        sT4[i] = make_uint4(v, v, v, v);
+    }
+    __syncthreads();
+    int lane = tid & 15;
+    int gid = blockIdx.x * blockDim.x + tid;
+    int stride = gridDim.x * blockDim.x;
+    int n_pairs = n_blocks >> 1;
+    const U4x2* in2  = reinterpret_cast<const U4x2*>(in);
+    U4x2*       out2 = reinterpret_cast<U4x2*>(out);
+
+    #define T0BC(t) ( \
+        sT[(t) >> 24][lane] ^ \
+        sm4_rotr32(sT[((t) >> 16) & 255u][lane], 8) ^ \
+        sm4_rotr32(sT[((t) >> 8)  & 255u][lane], 16) ^ \
+        sm4_rotr32(sT[(t) & 255u][lane],         24) )
+#else
     __shared__ uint32_t sT[256][32];
     int tid = threadIdx.x;
     uint4* sT4 = reinterpret_cast<uint4*>(sT);
@@ -530,6 +647,7 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
         __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
         __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
         __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+#endif
 
     if (gid < n_pairs) {
         U4x2 cur = ldcs_u4x2(in2 + gid);
@@ -956,9 +1074,16 @@ void run_sm4_benchmark(int runs) {
     };
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR 0-BC 32KB (%zu MiB)", mib);
+#if defined(__MACACC__)
+    int grid_0bc_ctr = sms * 3 * 4;
+    auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
+        k_sm4_ctr_0bc<<<grid_0bc_ctr, 512>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
+    }, 30, runs);
+#else
     auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
         k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 30, runs);
+#endif
     verify_and_report_sm4(r_ctr_0bc, "SM4-CTR (0-BC 32KB)", "0-BC-32KB", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB 0-BC 32KB rand (%zu MiB)", mib);
