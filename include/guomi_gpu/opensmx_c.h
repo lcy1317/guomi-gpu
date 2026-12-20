@@ -6,8 +6,8 @@
 
 #define OPENSMX_C_ABI_VERSION 1
 #define OPENSMX_C_VERSION_MAJOR 13
-#define OPENSMX_C_VERSION_MINOR 1
-#define OPENSMX_C_VERSION_PATCH 1
+#define OPENSMX_C_VERSION_MINOR 2
+#define OPENSMX_C_VERSION_PATCH 0
 
 #if defined(_WIN32)
   #if defined(OPENSMX_C_BUILDING_SHARED)
@@ -65,7 +65,9 @@ typedef enum opensmx_op_kind_t {
     OPENSMX_OP_SM9_IBS_SIGN   = 5,
     OPENSMX_OP_SM9_IBS_VERIFY = 6,
     OPENSMX_OP_SM9_IBE_ENCAP  = 7,
-    OPENSMX_OP_SM9_IBE_DECAP  = 8
+    OPENSMX_OP_SM9_IBE_DECAP  = 8,
+    OPENSMX_OP_SM3_HMAC       = 9,
+    OPENSMX_OP_SM4_GCM        = 10
 } opensmx_op_kind_t;
 
 typedef enum opensmx_ctr_mode_t {
@@ -161,6 +163,10 @@ OPENSMX_API opensmx_status_t opensmx_dispatcher_calibrate_sm3(opensmx_dispatcher
                                                               opensmx_workspace_t* ws,
                                                               size_t msg_bytes,
                                                               int32_t reps);
+OPENSMX_API opensmx_status_t opensmx_dispatcher_calibrate_sm3_hmac(opensmx_dispatcher_t* disp,
+                                                                   opensmx_workspace_t* ws,
+                                                                   size_t msg_bytes,
+                                                                   int32_t reps);
 OPENSMX_API opensmx_status_t opensmx_dispatcher_calibrate_sm4(opensmx_dispatcher_t* disp,
                                                               opensmx_workspace_t* ws,
                                                               opensmx_op_kind_t mode,
@@ -184,6 +190,17 @@ OPENSMX_API opensmx_status_t opensmx_dispatcher_sm3_hash_batch(const opensmx_dis
                                                                size_t n_msgs,
                                                                const opensmx_dispatch_constraints_t* constraints,
                                                                opensmx_dispatch_decision_t* out_decision);
+OPENSMX_API opensmx_status_t opensmx_dispatcher_sm3_hmac_batch(const opensmx_dispatcher_t* disp,
+                                                               opensmx_workspace_t* ws,
+                                                               const uint8_t* key,
+                                                               size_t key_len,
+                                                               const uint8_t* msgs,
+                                                               const size_t* offsets,
+                                                               const size_t* lengths,
+                                                               uint8_t* macs32_out,
+                                                               size_t n_msgs,
+                                                               const opensmx_dispatch_constraints_t* constraints,
+                                                               opensmx_dispatch_decision_t* out_decision);
 OPENSMX_API opensmx_status_t opensmx_dispatcher_sm4_ctr_crypt(const opensmx_dispatcher_t* disp,
                                                               opensmx_workspace_t* ws,
                                                               opensmx_sm4_ctr_state_t* state,
@@ -202,9 +219,37 @@ OPENSMX_API opensmx_status_t opensmx_dispatcher_sm4_ecb_crypt(const opensmx_disp
                                                               int32_t decrypt,
                                                               const opensmx_dispatch_constraints_t* constraints,
                                                               opensmx_dispatch_decision_t* out_decision);
+OPENSMX_API opensmx_status_t opensmx_dispatcher_sm4_gcm_encrypt(const opensmx_dispatcher_t* disp,
+                                                                opensmx_workspace_t* ws,
+                                                                const uint8_t key[16],
+                                                                const uint8_t* iv,
+                                                                size_t iv_len,
+                                                                const uint8_t* aad,
+                                                                size_t aad_len,
+                                                                const uint8_t* pt,
+                                                                uint8_t* ct_out,
+                                                                size_t len_bytes,
+                                                                uint8_t* tag_out,
+                                                                size_t tag_len,
+                                                                const opensmx_dispatch_constraints_t* constraints,
+                                                                opensmx_dispatch_decision_t* out_decision);
+OPENSMX_API opensmx_status_t opensmx_dispatcher_sm4_gcm_decrypt(const opensmx_dispatcher_t* disp,
+                                                                opensmx_workspace_t* ws,
+                                                                const uint8_t key[16],
+                                                                const uint8_t* iv,
+                                                                size_t iv_len,
+                                                                const uint8_t* aad,
+                                                                size_t aad_len,
+                                                                const uint8_t* ct,
+                                                                uint8_t* pt_out,
+                                                                size_t len_bytes,
+                                                                const uint8_t* tag,
+                                                                size_t tag_len,
+                                                                const opensmx_dispatch_constraints_t* constraints,
+                                                                opensmx_dispatch_decision_t* out_decision);
 
 /* -------------------------------------------------------------------------- */
-/* SM3 (GB/T 32905)                                                           */
+/* SM3 & SM3-HMAC (GB/T 32905 / RFC 2104 / GB/T 15852.2 / GB/T 33560-2026)    */
 /* -------------------------------------------------------------------------- */
 OPENSMX_API opensmx_status_t opensmx_sm3_cpu(const uint8_t* msg, size_t len, uint8_t digest32_out[32]);
 OPENSMX_API opensmx_status_t opensmx_sm3_hash_batch(opensmx_workspace_t* ws,
@@ -219,9 +264,48 @@ OPENSMX_API opensmx_status_t opensmx_sm3_hash_batch_async(opensmx_workspace_t* w
                                                           const size_t* lengths,
                                                           uint8_t* digests32_out,
                                                           size_t n_msgs);
+OPENSMX_API opensmx_status_t opensmx_sm3_hmac_cpu(const uint8_t* key,
+                                                  size_t key_len,
+                                                  const uint8_t* msg,
+                                                  size_t msg_len,
+                                                  uint8_t mac32_out[32]);
+OPENSMX_API opensmx_status_t opensmx_sm3_hmac_batch(opensmx_workspace_t* ws,
+                                                    const uint8_t* key,
+                                                    size_t key_len,
+                                                    const uint8_t* msgs,
+                                                    const size_t* offsets,
+                                                    const size_t* lengths,
+                                                    uint8_t* macs32_out,
+                                                    size_t n_msgs);
+OPENSMX_API opensmx_status_t opensmx_sm3_hmac_batch_async(opensmx_workspace_t* ws,
+                                                          const uint8_t* key,
+                                                          size_t key_len,
+                                                          const uint8_t* msgs,
+                                                          const size_t* offsets,
+                                                          const size_t* lengths,
+                                                          uint8_t* macs32_out,
+                                                          size_t n_msgs);
+OPENSMX_API opensmx_status_t opensmx_sm3_hmac_multi_key_batch(opensmx_workspace_t* ws,
+                                                              const uint8_t* keys,
+                                                              const size_t* key_offsets,
+                                                              const size_t* key_lengths,
+                                                              const uint8_t* msgs,
+                                                              const size_t* msg_offsets,
+                                                              const size_t* msg_lengths,
+                                                              uint8_t* macs32_out,
+                                                              size_t n_msgs);
+OPENSMX_API opensmx_status_t opensmx_sm3_hmac_multi_key_batch_async(opensmx_workspace_t* ws,
+                                                                    const uint8_t* keys,
+                                                                    const size_t* key_offsets,
+                                                                    const size_t* key_lengths,
+                                                                    const uint8_t* msgs,
+                                                                    const size_t* msg_offsets,
+                                                                    const size_t* msg_lengths,
+                                                                    uint8_t* macs32_out,
+                                                                    size_t n_msgs);
 
 /* -------------------------------------------------------------------------- */
-/* SM4 (GB/T 32907 / GB/T 17964)                                              */
+/* SM4 & SM4-GCM (GB/T 32907 / GB/T 17964-2021 / SP 800-38D / RFC 8998)       */
 /* -------------------------------------------------------------------------- */
 OPENSMX_API opensmx_status_t opensmx_sm4_ctr_init(opensmx_sm4_ctr_state_t* state,
                                                   const uint8_t key[16],
@@ -245,6 +329,75 @@ OPENSMX_API opensmx_status_t opensmx_sm4_ecb_crypt_async(opensmx_workspace_t* ws
                                                          uint8_t* out,
                                                          size_t len_bytes,
                                                          int32_t decrypt);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_encrypt_cpu(const uint8_t key[16],
+                                                         const uint8_t* iv,
+                                                         size_t iv_len,
+                                                         const uint8_t* aad,
+                                                         size_t aad_len,
+                                                         const uint8_t* pt,
+                                                         uint8_t* ct_out,
+                                                         size_t len_bytes,
+                                                         uint8_t* tag_out,
+                                                         size_t tag_len);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_decrypt_cpu(const uint8_t key[16],
+                                                         const uint8_t* iv,
+                                                         size_t iv_len,
+                                                         const uint8_t* aad,
+                                                         size_t aad_len,
+                                                         const uint8_t* ct,
+                                                         uint8_t* pt_out,
+                                                         size_t len_bytes,
+                                                         const uint8_t* tag,
+                                                         size_t tag_len);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_encrypt(opensmx_workspace_t* ws,
+                                                     const uint8_t key[16],
+                                                     const uint8_t* iv,
+                                                     size_t iv_len,
+                                                     const uint8_t* aad,
+                                                     size_t aad_len,
+                                                     const uint8_t* pt,
+                                                     uint8_t* ct_out,
+                                                     size_t len_bytes,
+                                                     uint8_t* tag_out,
+                                                     size_t tag_len);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_decrypt(opensmx_workspace_t* ws,
+                                                     const uint8_t key[16],
+                                                     const uint8_t* iv,
+                                                     size_t iv_len,
+                                                     const uint8_t* aad,
+                                                     size_t aad_len,
+                                                     const uint8_t* ct,
+                                                     uint8_t* pt_out,
+                                                     size_t len_bytes,
+                                                     const uint8_t* tag,
+                                                     size_t tag_len);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_encrypt_batch(opensmx_workspace_t* ws,
+                                                           const uint8_t* keys16,
+                                                           const uint8_t* ivs12,
+                                                           const uint8_t* aads,
+                                                           const size_t* aad_offsets,
+                                                           const size_t* aad_lengths,
+                                                           const uint8_t* pts,
+                                                           uint8_t* cts_out,
+                                                           const size_t* msg_offsets,
+                                                           const size_t* msg_lengths,
+                                                           uint8_t* tags_out,
+                                                           size_t tag_len,
+                                                           size_t n_msgs);
+OPENSMX_API opensmx_status_t opensmx_sm4_gcm_decrypt_batch(opensmx_workspace_t* ws,
+                                                           const uint8_t* keys16,
+                                                           const uint8_t* ivs12,
+                                                           const uint8_t* aads,
+                                                           const size_t* aad_offsets,
+                                                           const size_t* aad_lengths,
+                                                           const uint8_t* cts,
+                                                           uint8_t* pts_out,
+                                                           const size_t* msg_offsets,
+                                                           const size_t* msg_lengths,
+                                                           const uint8_t* tags,
+                                                           size_t tag_len,
+                                                           uint8_t* valid_out,
+                                                           size_t n_msgs);
 
 /* -------------------------------------------------------------------------- */
 /* SM2 (GB/T 32918.2 / ITU-T X.690 DER)                                       */

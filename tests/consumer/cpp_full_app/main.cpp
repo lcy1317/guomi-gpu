@@ -8,22 +8,30 @@ int main() {
     GpuWorkspace ws;
     DynamicDispatcher disp;
 
-    // SM3
-    uint8_t d[32] = {0};
+    // SM3 & SM3-HMAC
+    uint8_t d[32] = {0}, mac[32] = {0};
     sm3::sm3_cpu(reinterpret_cast<const uint8_t*>("abc"), 3, d);
+    if (sm3::sm3_hmac_cpu(reinterpret_cast<const uint8_t*>("Jefe"), 4,
+                          reinterpret_cast<const uint8_t*>("what do ya want for nothing?"), 28, mac) != Status::Ok) {
+        std::fprintf(stderr, "SM3-HMAC CPU failed\n");
+        return 1;
+    }
 
-    // SM4
+    // SM4-CTR & SM4-GCM
     const uint8_t key[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     const uint8_t iv[16]  = {0};
-    uint8_t pt[64] = {0}, ct[64] = {0}, rt[64] = {0};
+    uint8_t pt[64] = {0}, ct[64] = {0}, rt[64] = {0}, tag[16] = {0};
     for (int i = 0; i < 64; ++i) pt[i] = (uint8_t)i;
     sm4::Sm4CtrState s1{}, s2{};
     sm4::sm4_ctr_init(s1, key, iv);
     sm4::sm4_ctr_init(s2, key, iv);
     if (disp.sm4_ctr_crypt(&ws, s1, pt, ct, sizeof(pt)) != Status::Ok ||
         disp.sm4_ctr_crypt(&ws, s2, ct, rt, sizeof(pt)) != Status::Ok ||
+        std::memcmp(pt, rt, sizeof(pt)) != 0 ||
+        disp.sm4_gcm_encrypt(&ws, key, iv, 12, nullptr, 0, pt, ct, sizeof(pt), tag, 16) != Status::Ok ||
+        disp.sm4_gcm_decrypt(&ws, key, iv, 12, nullptr, 0, ct, rt, sizeof(pt), tag, 16) != Status::Ok ||
         std::memcmp(pt, rt, sizeof(pt)) != 0) {
-        std::fprintf(stderr, "SM4 roundtrip failed\n");
+        std::fprintf(stderr, "SM4 CTR/GCM roundtrip failed\n");
         return 1;
     }
 

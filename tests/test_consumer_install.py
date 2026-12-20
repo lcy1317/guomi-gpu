@@ -91,6 +91,7 @@ def check_sm3_only_symbols(lib_path, exe_path):
         r"sm2_verify",
         r"sm4_ecb_",
         r"sm4_ctr_",
+        r"sm4_gcm_(encrypt|decrypt)",
     ]
     for path in (lib_path, exe_path):
         res = run(["nm", "-C", "--defined-only", path], quiet=True)

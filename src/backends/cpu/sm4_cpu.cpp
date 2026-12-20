@@ -203,6 +203,380 @@ Status sm4_ecb_crypt_cpu(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     return Status::Ok;
 }
 
+// ----------------------------------------------------------------------------
+// SM4-GCM CPU Reference (GB/T 17964-2021 / NIST SP 800-38D / RFC 8998)
+// ----------------------------------------------------------------------------
+namespace {
+
+static inline bool gcm_valid_tag_len(size_t tag_len) noexcept {
+    return tag_len == 16u || tag_len == 15u || tag_len == 14u || tag_len == 13u ||
+           tag_len == 12u || tag_len == 8u  || tag_len == 4u;
+}
+
+static constexpr uint64_t GCM_MAX_PAYLOAD_BYTES = (1ULL << 36) - 32ULL;
+
+struct Gf128 {
+    uint64_t hi;
+    uint64_t lo;
+};
+
+static inline Gf128 gf128_load_be(const uint8_t b[16]) noexcept {
+    uint64_t hi = 0, lo = 0;
+    for (int i = 0; i < 8; ++i) hi = (hi << 8) | (uint64_t)b[i];
+    for (int i = 8; i < 16; ++i) lo = (lo << 8) | (uint64_t)b[i];
+    return {hi, lo};
+}
+
+static inline void gf128_store_be(const Gf128& v, uint8_t b[16]) noexcept {
+    uint64_t hi = v.hi, lo = v.lo;
+    for (int i = 7; i >= 0; --i) { b[i] = (uint8_t)(hi & 0xFFu); hi >>= 8; }
+    for (int i = 15; i >= 8; --i) { b[i] = (uint8_t)(lo & 0xFFu); lo >>= 8; }
+}
+
+static inline Gf128 gf128_mul_x(const Gf128& v) noexcept {
+    uint64_t lsb = v.lo & 1ULL;
+    uint64_t lo = (v.lo >> 1) | (v.hi << 63);
+    uint64_t hi = (v.hi >> 1) ^ (lsb ? 0xE100000000000000ULL : 0ULL);
+    return {hi, lo};
+}
+
+static const uint16_t GCM_REDUCT4[16] = {
+    0x0000u, 0x1c20u, 0x3840u, 0x2460u,
+    0x7080u, 0x6ca0u, 0x48c0u, 0x54e0u,
+    0xe100u, 0xfd20u, 0xd940u, 0xc560u,
+    0x9180u, 0x8da0u, 0xa9c0u, 0xb5e0u
+};
+
+struct GcmTable4 {
+    Gf128 t[16];
+};
+
+static void gcm_build_table4(const uint8_t h_bytes[16], GcmTable4& tbl) noexcept {
+    tbl.t[0] = {0ULL, 0ULL};
+    tbl.t[8] = gf128_load_be(h_bytes);
+    tbl.t[4] = gf128_mul_x(tbl.t[8]);
+    tbl.t[2] = gf128_mul_x(tbl.t[4]);
+    tbl.t[1] = gf128_mul_x(tbl.t[2]);
+    for (int i = 1; i < 16; ++i) {
+        uint64_t hi = 0, lo = 0;
+        if (i & 8) { hi ^= tbl.t[8].hi; lo ^= tbl.t[8].lo; }
+        if (i & 4) { hi ^= tbl.t[4].hi; lo ^= tbl.t[4].lo; }
+        if (i & 2) { hi ^= tbl.t[2].hi; lo ^= tbl.t[2].lo; }
+        if (i & 1) { hi ^= tbl.t[1].hi; lo ^= tbl.t[1].lo; }
+        tbl.t[i] = {hi, lo};
+    }
+}
+
+static inline void gcm_ghash_mul_block(Gf128& y, const uint8_t blk[16], const GcmTable4& tbl) noexcept {
+    Gf128 x = gf128_load_be(blk);
+    x.hi ^= y.hi;
+    x.lo ^= y.lo;
+    uint8_t xb[16];
+    gf128_store_be(x, xb);
+
+    uint64_t zhi = 0, zlo = 0;
+    for (int i = 15; i >= 0; --i) {
+        uint8_t lo_n = xb[i] & 0x0Fu;
+        uint8_t hi_n = xb[i] >> 4;
+        if (i == 15) {
+            zhi = tbl.t[lo_n].hi;
+            zlo = tbl.t[lo_n].lo;
+        } else {
+            uint32_t rem = (uint32_t)(zlo & 0xFu);
+            zlo = (zlo >> 4) | (zhi << 60);
+            zhi = (zhi >> 4) ^ ((uint64_t)GCM_REDUCT4[rem] << 48) ^ tbl.t[lo_n].hi;
+            zlo ^= tbl.t[lo_n].lo;
+        }
+        uint32_t rem = (uint32_t)(zlo & 0xFu);
+        zlo = (zlo >> 4) | (zhi << 60);
+        zhi = (zhi >> 4) ^ ((uint64_t)GCM_REDUCT4[rem] << 48) ^ tbl.t[hi_n].hi;
+        zlo ^= tbl.t[hi_n].lo;
+    }
+    y = {zhi, zlo};
+}
+
+static void gcm_ghash_update(Gf128& y, const uint8_t* data, size_t len, const GcmTable4& tbl) noexcept {
+    size_t pos = 0;
+    while (len - pos >= 16u) {
+        gcm_ghash_mul_block(y, data + pos, tbl);
+        pos += 16u;
+    }
+    if (pos < len) {
+        uint8_t pad[16] = {0};
+        std::memcpy(pad, data + pos, len - pos);
+        gcm_ghash_mul_block(y, pad, tbl);
+    }
+}
+
+static void gcm_derive_j0(const uint8_t* iv, size_t iv_len, const GcmTable4& tbl, uint8_t j0[16]) noexcept {
+    if (iv_len == 12u) {
+        std::memcpy(j0, iv, 12u);
+        j0[12] = 0u; j0[13] = 0u; j0[14] = 0u; j0[15] = 1u;
+    } else {
+        Gf128 y{0ULL, 0ULL};
+        gcm_ghash_update(y, iv, iv_len, tbl);
+        uint8_t len_blk[16] = {0};
+        uint64_t iv_bits = (uint64_t)iv_len * 8ULL;
+        for (int i = 0; i < 8; ++i) len_blk[8 + i] = (uint8_t)(iv_bits >> (56 - 8 * i));
+        gcm_ghash_mul_block(y, len_blk, tbl);
+        gf128_store_be(y, j0);
+    }
+}
+
+static inline void gcm_inc32(uint8_t cb[16]) noexcept {
+    uint32_t c = ((uint32_t)cb[12] << 24) | ((uint32_t)cb[13] << 16) |
+                 ((uint32_t)cb[14] << 8)  | (uint32_t)cb[15];
+    ++c;
+    cb[12] = (uint8_t)(c >> 24); cb[13] = (uint8_t)(c >> 16);
+    cb[14] = (uint8_t)(c >> 8);  cb[15] = (uint8_t)c;
+}
+
+static inline uint8_t ct_mem_diff(const uint8_t* a, const uint8_t* b, size_t n) noexcept {
+    uint8_t diff = 0u;
+    for (size_t i = 0; i < n; ++i) diff |= (uint8_t)(a[i] ^ b[i]);
+    return diff;
+}
+
+} // namespace
+
+Status sm4_gcm_encrypt_cpu(const uint8_t key[16],
+                           const uint8_t* iv, size_t iv_len,
+                           const uint8_t* aad, size_t aad_len,
+                           const uint8_t* pt, uint8_t* ct_out, size_t len_bytes,
+                           uint8_t* tag_out, size_t tag_len) {
+    if (!key || !iv || iv_len == 0u || !tag_out || !gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (aad_len > 0u && !aad) return Status::InvalidArg;
+    if (len_bytes > 0u && (!pt || !ct_out)) return Status::InvalidArg;
+    if (iv_len >= (1ULL << 61) || aad_len >= (1ULL << 61) || len_bytes > GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+
+    uint32_t rk[32] = {};
+    sm4_set_key_cpu(key, rk, false);
+
+    uint8_t zero16[16] = {0};
+    uint8_t h_bytes[16] = {0};
+    sm4_ecb_block_cpu(zero16, h_bytes, rk);
+    GcmTable4 tbl{};
+    gcm_build_table4(h_bytes, tbl);
+
+    uint8_t j0[16] = {0};
+    gcm_derive_j0(iv, iv_len, tbl, j0);
+
+    uint8_t e_j0[16] = {0};
+    sm4_ecb_block_cpu(j0, e_j0, rk);
+
+    uint8_t cb[16];
+    std::memcpy(cb, j0, 16u);
+    gcm_inc32(cb);
+
+    Gf128 y{0ULL, 0ULL};
+    if (aad_len > 0u) gcm_ghash_update(y, aad, aad_len, tbl);
+
+    uint8_t ks[16] = {0};
+    uint8_t cblk[16] = {0};
+    size_t pos = 0;
+    while (len_bytes - pos >= 16u) {
+        sm4_ecb_block_cpu(cb, ks, rk);
+        gcm_inc32(cb);
+        for (int j = 0; j < 16; ++j) cblk[j] = (uint8_t)(pt[pos + j] ^ ks[j]);
+        std::memcpy(ct_out + pos, cblk, 16u);
+        gcm_ghash_mul_block(y, cblk, tbl);
+        pos += 16u;
+    }
+    if (pos < len_bytes) {
+        size_t rem = len_bytes - pos;
+        sm4_ecb_block_cpu(cb, ks, rk);
+        std::memset(cblk, 0, 16u);
+        for (size_t j = 0; j < rem; ++j) {
+            cblk[j] = (uint8_t)(pt[pos + j] ^ ks[j]);
+            ct_out[pos + j] = cblk[j];
+        }
+        gcm_ghash_mul_block(y, cblk, tbl);
+    }
+
+    uint8_t len_blk[16] = {0};
+    uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
+    uint64_t ct_bits  = (uint64_t)len_bytes * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        len_blk[i]     = (uint8_t)(aad_bits >> (56 - 8 * i));
+        len_blk[8 + i] = (uint8_t)(ct_bits  >> (56 - 8 * i));
+    }
+    gcm_ghash_mul_block(y, len_blk, tbl);
+
+    uint8_t s_bytes[16] = {0};
+    gf128_store_be(y, s_bytes);
+    for (size_t i = 0; i < tag_len; ++i) tag_out[i] = (uint8_t)(s_bytes[i] ^ e_j0[i]);
+
+    cpu_secure_zero(rk, sizeof(rk));
+    cpu_secure_zero(h_bytes, sizeof(h_bytes));
+    cpu_secure_zero(&tbl, sizeof(tbl));
+    cpu_secure_zero(j0, sizeof(j0));
+    cpu_secure_zero(e_j0, sizeof(e_j0));
+    cpu_secure_zero(cb, sizeof(cb));
+    cpu_secure_zero(ks, sizeof(ks));
+    cpu_secure_zero(cblk, sizeof(cblk));
+    cpu_secure_zero(s_bytes, sizeof(s_bytes));
+    return Status::Ok;
+}
+
+Status sm4_gcm_decrypt_cpu(const uint8_t key[16],
+                           const uint8_t* iv, size_t iv_len,
+                           const uint8_t* aad, size_t aad_len,
+                           const uint8_t* ct, uint8_t* pt_out, size_t len_bytes,
+                           const uint8_t* tag, size_t tag_len) {
+    if (!key || !iv || iv_len == 0u || !tag || !gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (aad_len > 0u && !aad) return Status::InvalidArg;
+    if (len_bytes > 0u && (!ct || !pt_out)) return Status::InvalidArg;
+    if (iv_len >= (1ULL << 61) || aad_len >= (1ULL << 61) || len_bytes > GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+
+    uint32_t rk[32] = {};
+    sm4_set_key_cpu(key, rk, false);
+
+    uint8_t zero16[16] = {0};
+    uint8_t h_bytes[16] = {0};
+    sm4_ecb_block_cpu(zero16, h_bytes, rk);
+    GcmTable4 tbl{};
+    gcm_build_table4(h_bytes, tbl);
+
+    uint8_t j0[16] = {0};
+    gcm_derive_j0(iv, iv_len, tbl, j0);
+
+    uint8_t e_j0[16] = {0};
+    sm4_ecb_block_cpu(j0, e_j0, rk);
+
+    // Compute GHASH over AAD and CT FIRST — verify tag BEFORE touching pt_out!
+    Gf128 y{0ULL, 0ULL};
+    if (aad_len > 0u) gcm_ghash_update(y, aad, aad_len, tbl);
+    if (len_bytes > 0u) gcm_ghash_update(y, ct, len_bytes, tbl);
+
+    uint8_t len_blk[16] = {0};
+    uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
+    uint64_t ct_bits  = (uint64_t)len_bytes * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        len_blk[i]     = (uint8_t)(aad_bits >> (56 - 8 * i));
+        len_blk[8 + i] = (uint8_t)(ct_bits  >> (56 - 8 * i));
+    }
+    gcm_ghash_mul_block(y, len_blk, tbl);
+
+    uint8_t s_bytes[16] = {0};
+    uint8_t exp_tag[16] = {0};
+    gf128_store_be(y, s_bytes);
+    for (size_t i = 0; i < tag_len; ++i) exp_tag[i] = (uint8_t)(s_bytes[i] ^ e_j0[i]);
+
+    const uint8_t diff = ct_mem_diff(exp_tag, tag, tag_len);
+    if (diff != 0u) {
+        cpu_secure_zero(rk, sizeof(rk));
+        cpu_secure_zero(h_bytes, sizeof(h_bytes));
+        cpu_secure_zero(&tbl, sizeof(tbl));
+        cpu_secure_zero(j0, sizeof(j0));
+        cpu_secure_zero(e_j0, sizeof(e_j0));
+        cpu_secure_zero(s_bytes, sizeof(s_bytes));
+        cpu_secure_zero(exp_tag, sizeof(exp_tag));
+        return Status::VerifyFailed;
+    }
+
+    uint8_t cb[16];
+    std::memcpy(cb, j0, 16u);
+    gcm_inc32(cb);
+    uint8_t ks[16] = {0};
+    size_t pos = 0;
+    while (len_bytes - pos >= 16u) {
+        sm4_ecb_block_cpu(cb, ks, rk);
+        gcm_inc32(cb);
+        for (int j = 0; j < 16; ++j) pt_out[pos + j] = (uint8_t)(ct[pos + j] ^ ks[j]);
+        pos += 16u;
+    }
+    if (pos < len_bytes) {
+        size_t rem = len_bytes - pos;
+        sm4_ecb_block_cpu(cb, ks, rk);
+        for (size_t j = 0; j < rem; ++j) pt_out[pos + j] = (uint8_t)(ct[pos + j] ^ ks[j]);
+    }
+
+    cpu_secure_zero(rk, sizeof(rk));
+    cpu_secure_zero(h_bytes, sizeof(h_bytes));
+    cpu_secure_zero(&tbl, sizeof(tbl));
+    cpu_secure_zero(j0, sizeof(j0));
+    cpu_secure_zero(e_j0, sizeof(e_j0));
+    cpu_secure_zero(cb, sizeof(cb));
+    cpu_secure_zero(ks, sizeof(ks));
+    cpu_secure_zero(s_bytes, sizeof(s_bytes));
+    cpu_secure_zero(exp_tag, sizeof(exp_tag));
+    return Status::Ok;
+}
+
+Status sm4_gcm_encrypt_batch_cpu(const uint8_t* keys16, const uint8_t* ivs12,
+                                 const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                                 const uint8_t* pts, uint8_t* cts_out,
+                                 const size_t* msg_offsets, const size_t* msg_lengths,
+                                 uint8_t* tags_out, size_t tag_len, size_t n_msgs) {
+    if (!gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (n_msgs == 0u) return Status::Ok;
+    if (!keys16 || !ivs12 || !aad_offsets || !aad_lengths || !msg_offsets || !msg_lengths || !tags_out)
+        return Status::InvalidArg;
+    if (n_msgs > SIZE_MAX / 16u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    for (size_t i = 0; i < n_msgs; ++i) {
+        if (aad_lengths[i] >= (1ULL << 61) || msg_lengths[i] > GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+        if (aad_lengths[i] > 0u) {
+            if (!aads) return Status::InvalidArg;
+            if (aad_offsets[i] > SIZE_MAX - aad_lengths[i]) return Status::Overflow;
+        }
+        if (msg_lengths[i] > 0u) {
+            if (!pts || !cts_out) return Status::InvalidArg;
+            if (msg_offsets[i] > SIZE_MAX - msg_lengths[i]) return Status::Overflow;
+        }
+    }
+    for (size_t i = 0; i < n_msgs; ++i) {
+        const uint8_t* a = (aad_lengths[i] > 0u) ? (aads + aad_offsets[i]) : nullptr;
+        const uint8_t* p = (msg_lengths[i] > 0u) ? (pts + msg_offsets[i]) : nullptr;
+        uint8_t*       c = (msg_lengths[i] > 0u) ? (cts_out + msg_offsets[i]) : nullptr;
+        Status st = sm4_gcm_encrypt_cpu(keys16 + i * 16u, ivs12 + i * 12u, 12u,
+                                        a, aad_lengths[i], p, c, msg_lengths[i],
+                                        tags_out + i * tag_len, tag_len);
+        if (st != Status::Ok) return st;
+    }
+    return Status::Ok;
+}
+
+Status sm4_gcm_decrypt_batch_cpu(const uint8_t* keys16, const uint8_t* ivs12,
+                                 const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                                 const uint8_t* cts, uint8_t* pts_out,
+                                 const size_t* msg_offsets, const size_t* msg_lengths,
+                                 const uint8_t* tags, size_t tag_len,
+                                 uint8_t* valid_out, size_t n_msgs) {
+    if (!gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (n_msgs == 0u) return Status::Ok;
+    if (!keys16 || !ivs12 || !aad_offsets || !aad_lengths || !msg_offsets || !msg_lengths || !tags || !valid_out)
+        return Status::InvalidArg;
+    if (n_msgs > SIZE_MAX / 16u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    for (size_t i = 0; i < n_msgs; ++i) {
+        if (aad_lengths[i] >= (1ULL << 61) || msg_lengths[i] > GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+        if (aad_lengths[i] > 0u) {
+            if (!aads) return Status::InvalidArg;
+            if (aad_offsets[i] > SIZE_MAX - aad_lengths[i]) return Status::Overflow;
+        }
+        if (msg_lengths[i] > 0u) {
+            if (!cts || !pts_out) return Status::InvalidArg;
+            if (msg_offsets[i] > SIZE_MAX - msg_lengths[i]) return Status::Overflow;
+        }
+    }
+    for (size_t i = 0; i < n_msgs; ++i) {
+        const uint8_t* a = (aad_lengths[i] > 0u) ? (aads + aad_offsets[i]) : nullptr;
+        const uint8_t* c = (msg_lengths[i] > 0u) ? (cts + msg_offsets[i]) : nullptr;
+        uint8_t*       p = (msg_lengths[i] > 0u) ? (pts_out + msg_offsets[i]) : nullptr;
+        Status st = sm4_gcm_decrypt_cpu(keys16 + i * 16u, ivs12 + i * 12u, 12u,
+                                        a, aad_lengths[i], c, p, msg_lengths[i],
+                                        tags + i * tag_len, tag_len);
+        if (st == Status::Ok) {
+            valid_out[i] = static_cast<uint8_t>(VerifyCode::Valid);
+        } else if (st == Status::VerifyFailed) {
+            valid_out[i] = static_cast<uint8_t>(VerifyCode::InvalidSig);
+            if (p && msg_lengths[i] > 0u) std::memset(p, 0, msg_lengths[i]);
+        } else {
+            return st;
+        }
+    }
+    return Status::Ok;
+}
+
 #ifndef GUOMI_ENABLE_CUDA
 bool sm4_ctr_crypt_cuda(Sm4CtrState&, const uint8_t*, uint8_t*, size_t len_bytes, bool) {
     return len_bytes == 0;
@@ -218,6 +592,38 @@ Status ecb_crypt_async(GpuWorkspace&, const uint8_t[16], const uint8_t*, uint8_t
 }
 Status ecb_crypt(GpuWorkspace&, const uint8_t[16], const uint8_t*, uint8_t*, size_t len_bytes, bool) {
     return len_bytes == 0 ? Status::Ok : Status::NotAvailable;
+}
+bool sm4_gcm_encrypt_cuda(const uint8_t[16], const uint8_t*, size_t, const uint8_t*, size_t,
+                          const uint8_t*, uint8_t*, size_t, uint8_t*, size_t) {
+    return false;
+}
+bool sm4_gcm_decrypt_cuda(const uint8_t[16], const uint8_t*, size_t, const uint8_t*, size_t,
+                          const uint8_t*, uint8_t*, size_t, const uint8_t*, size_t) {
+    return false;
+}
+Status gcm_encrypt(GpuWorkspace&, const uint8_t[16], const uint8_t*, size_t, const uint8_t*, size_t,
+                   const uint8_t*, uint8_t*, size_t, uint8_t*, size_t) {
+    return Status::NotAvailable;
+}
+Status gcm_decrypt(GpuWorkspace&, const uint8_t[16], const uint8_t*, size_t, const uint8_t*, size_t,
+                   const uint8_t*, uint8_t*, size_t, const uint8_t*, size_t) {
+    return Status::NotAvailable;
+}
+bool sm4_gcm_encrypt_batch_cuda(const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*,
+                                const uint8_t*, uint8_t*, const size_t*, const size_t*, uint8_t*, size_t, size_t n_msgs) {
+    return n_msgs == 0u;
+}
+bool sm4_gcm_decrypt_batch_cuda(const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*,
+                                const uint8_t*, uint8_t*, const size_t*, const size_t*, const uint8_t*, size_t, uint8_t*, size_t n_msgs) {
+    return n_msgs == 0u;
+}
+Status gcm_encrypt_batch(GpuWorkspace&, const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*,
+                         const uint8_t*, uint8_t*, const size_t*, const size_t*, uint8_t*, size_t, size_t n_msgs) {
+    return n_msgs == 0u ? Status::Ok : Status::NotAvailable;
+}
+Status gcm_decrypt_batch(GpuWorkspace&, const uint8_t*, const uint8_t*, const uint8_t*, const size_t*, const size_t*,
+                         const uint8_t*, uint8_t*, const size_t*, const size_t*, const uint8_t*, size_t, uint8_t*, size_t n_msgs) {
+    return n_msgs == 0u ? Status::Ok : Status::NotAvailable;
 }
 #endif
 

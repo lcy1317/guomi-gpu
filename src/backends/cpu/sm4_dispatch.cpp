@@ -25,7 +25,7 @@ void sm4_med_p95(std::vector<double> v, double& med, double& p95) {
 
 Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
                                         OpCalibration* out) {
-    if (mode != OpKind::Sm4Ctr && mode != OpKind::Sm4Ecb) return Status::InvalidArg;
+    if (mode != OpKind::Sm4Ctr && mode != OpKind::Sm4Ecb && mode != OpKind::Sm4Gcm) return Status::InvalidArg;
     const auto device = BackendSelector::query_device(BackendType::Cuda);
     if (!device.available) return Status::NotAvailable;
     if (!profile_.ops.empty() && profile_.gpu_name != device.name) return Status::InvalidArg;
@@ -41,13 +41,17 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
     for (size_t i = 0; i < max_bytes; ++i) pt[i] = (uint8_t)((i * 131u + 17u) & 0xFFu);
 
     // Warm up workspace at max_bytes so steady-state timing has zero per-call cudaMalloc noise
+    uint8_t tag_cpu[16] = {0}, tag_gpu[16] = {0};
     if (mode == OpKind::Sm4Ctr) {
         sm4::Sm4CtrState wst{};
         sm4::sm4_ctr_init(wst, key, iv, sm4::CtrMode::CTR128);
         Status s = sm4::ctr_crypt(ws, wst, pt.data(), ct_gpu.data(), max_bytes);
         if (s != Status::Ok) return s;
-    } else {
+    } else if (mode == OpKind::Sm4Ecb) {
         Status s = sm4::ecb_crypt(ws, key, pt.data(), ct_gpu.data(), max_bytes, false);
+        if (s != Status::Ok) return s;
+    } else {
+        Status s = sm4::gcm_encrypt(ws, key, iv, 12u, nullptr, 0u, pt.data(), ct_gpu.data(), max_bytes, tag_gpu, 16u);
         if (s != Status::Ok) return s;
     }
 
@@ -68,7 +72,10 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
                 sm4::sm4_ctr_init(st, key, iv, sm4::CtrMode::CTR128);
                 return sm4::sm4_ctr_crypt_cpu(st, pt.data(), ct_cpu.data(), bytes);
             }
-            return sm4::sm4_ecb_crypt_cpu(key, pt.data(), ct_cpu.data(), bytes, false);
+            if (mode == OpKind::Sm4Ecb) {
+                return sm4::sm4_ecb_crypt_cpu(key, pt.data(), ct_cpu.data(), bytes, false);
+            }
+            return sm4::sm4_gcm_encrypt_cpu(key, iv, 12u, nullptr, 0u, pt.data(), ct_cpu.data(), bytes, tag_cpu, 16u);
         };
         auto run_gpu = [&]() -> Status {
             if (mode == OpKind::Sm4Ctr) {
@@ -76,7 +83,10 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
                 sm4::sm4_ctr_init(st, key, iv, sm4::CtrMode::CTR128);
                 return sm4::ctr_crypt(ws, st, pt.data(), ct_gpu.data(), bytes);
             }
-            return sm4::ecb_crypt(ws, key, pt.data(), ct_gpu.data(), bytes, false);
+            if (mode == OpKind::Sm4Ecb) {
+                return sm4::ecb_crypt(ws, key, pt.data(), ct_gpu.data(), bytes, false);
+            }
+            return sm4::gcm_encrypt(ws, key, iv, 12u, nullptr, 0u, pt.data(), ct_gpu.data(), bytes, tag_gpu, 16u);
         };
 
         Status cs = run_cpu();
@@ -85,6 +95,7 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
         if (gs != Status::Ok) return gs;
         if (!verified_once) {
             if (std::memcmp(ct_cpu.data(), ct_gpu.data(), bytes) != 0) return Status::VerifyFailed;
+            if (mode == OpKind::Sm4Gcm && std::memcmp(tag_cpu, tag_gpu, 16u) != 0) return Status::VerifyFailed;
             verified_once = true;
         }
 
@@ -175,6 +186,48 @@ Status DynamicDispatcher::sm4_ecb_crypt(GpuWorkspace* ws,
         return sm4::ecb_crypt(tmp, key, in, out, len_bytes, decrypt);
     }
     return sm4::sm4_ecb_crypt_cpu(key, in, out, len_bytes, decrypt);
+}
+
+Status DynamicDispatcher::sm4_gcm_encrypt(GpuWorkspace* ws,
+                                          const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                                          const uint8_t* aad, size_t aad_len,
+                                          const uint8_t* pt, uint8_t* ct_out, size_t len_bytes,
+                                          uint8_t* tag_out, size_t tag_len,
+                                          const DispatchConstraints& constraints,
+                                          DispatchDecision* decision_out) const {
+    DispatchConstraints eff = constraints;
+    eff.expected_cpu_backend = "builtin_cpu_1t";
+    size_t n_blocks = (len_bytes + 15u) / 16u + (aad_len + 15u) / 16u;
+    DispatchDecision dec = select(OpKind::Sm4Gcm, n_blocks, len_bytes + aad_len, eff);
+    if (decision_out) *decision_out = dec;
+
+    if (dec.backend == BackendType::Cuda) {
+        if (ws) return sm4::gcm_encrypt(*ws, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len);
+        GpuWorkspace tmp;
+        return sm4::gcm_encrypt(tmp, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len);
+    }
+    return sm4::sm4_gcm_encrypt_cpu(key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len);
+}
+
+Status DynamicDispatcher::sm4_gcm_decrypt(GpuWorkspace* ws,
+                                          const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                                          const uint8_t* aad, size_t aad_len,
+                                          const uint8_t* ct, uint8_t* pt_out, size_t len_bytes,
+                                          const uint8_t* tag, size_t tag_len,
+                                          const DispatchConstraints& constraints,
+                                          DispatchDecision* decision_out) const {
+    DispatchConstraints eff = constraints;
+    eff.expected_cpu_backend = "builtin_cpu_1t";
+    size_t n_blocks = (len_bytes + 15u) / 16u + (aad_len + 15u) / 16u;
+    DispatchDecision dec = select(OpKind::Sm4Gcm, n_blocks, len_bytes + aad_len, eff);
+    if (decision_out) *decision_out = dec;
+
+    if (dec.backend == BackendType::Cuda) {
+        if (ws) return sm4::gcm_decrypt(*ws, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len);
+        GpuWorkspace tmp;
+        return sm4::gcm_decrypt(tmp, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len);
+    }
+    return sm4::sm4_gcm_decrypt_cpu(key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len);
 }
 
 } // namespace guomi

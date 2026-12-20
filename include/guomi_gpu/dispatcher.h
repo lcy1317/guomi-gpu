@@ -22,7 +22,9 @@ enum class OpKind : int32_t {
     Sm9IbsSign   = 5,
     Sm9IbsVerify = 6,
     Sm9IbeEncap  = 7,
-    Sm9IbeDecap  = 8
+    Sm9IbeDecap  = 8,
+    Sm3Hmac      = 9,
+    Sm4Gcm       = 10
 };
 
 const char* op_kind_name(OpKind op) noexcept;
@@ -109,6 +111,8 @@ public:
     // Live on-machine paired calibrators (records real CPU & GPU P50/P95 for builtin_cpu_1t + workspace_cuda).
     Status calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes = 1024, int reps = 5,
                          OpCalibration* out = nullptr);
+    Status calibrate_sm3_hmac(GpuWorkspace& ws, size_t msg_bytes = 1024, int reps = 5,
+                              OpCalibration* out = nullptr);
     Status calibrate_sm4(GpuWorkspace& ws, OpKind mode = OpKind::Sm4Ctr, int reps = 5,
                          OpCalibration* out = nullptr);
 
@@ -116,6 +120,13 @@ public:
     Status sm3_hash_batch(GpuWorkspace* ws,
                           const uint8_t* msgs, const size_t* offsets, const size_t* lengths,
                           uint8_t* digests32_out, size_t n_msgs,
+                          const DispatchConstraints& constraints = {},
+                          DispatchDecision* decision_out = nullptr) const;
+
+    Status sm3_hmac_batch(GpuWorkspace* ws,
+                          const uint8_t* key, size_t key_len,
+                          const uint8_t* msgs, const size_t* offsets, const size_t* lengths,
+                          uint8_t* macs32_out, size_t n_msgs,
                           const DispatchConstraints& constraints = {},
                           DispatchDecision* decision_out = nullptr) const;
 
@@ -130,6 +141,22 @@ public:
                          size_t len_bytes, bool decrypt = false,
                          const DispatchConstraints& constraints = {},
                          DispatchDecision* decision_out = nullptr) const;
+
+    Status sm4_gcm_encrypt(GpuWorkspace* ws,
+                           const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                           const uint8_t* aad, size_t aad_len,
+                           const uint8_t* pt, uint8_t* ct_out, size_t len_bytes,
+                           uint8_t* tag_out, size_t tag_len = 16,
+                           const DispatchConstraints& constraints = {},
+                           DispatchDecision* decision_out = nullptr) const;
+
+    Status sm4_gcm_decrypt(GpuWorkspace* ws,
+                           const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                           const uint8_t* aad, size_t aad_len,
+                           const uint8_t* ct, uint8_t* pt_out, size_t len_bytes,
+                           const uint8_t* tag, size_t tag_len = 16,
+                           const DispatchConstraints& constraints = {},
+                           DispatchDecision* decision_out = nullptr) const;
 
     // Generic callback router for operations where the caller supplies a custom CPU fallback
     // (e.g., 8-thread OpenSSL EVP SM3, OpenSSL SM2, or GmSSL SM9).

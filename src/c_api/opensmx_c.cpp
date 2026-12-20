@@ -68,6 +68,8 @@ inline bool from_c_op(opensmx_op_kind_t op, guomi::OpKind& out) noexcept {
         case OPENSMX_OP_SM9_IBS_VERIFY: out = guomi::OpKind::Sm9IbsVerify; return true;
         case OPENSMX_OP_SM9_IBE_ENCAP:  out = guomi::OpKind::Sm9IbeEncap;  return true;
         case OPENSMX_OP_SM9_IBE_DECAP:  out = guomi::OpKind::Sm9IbeDecap;  return true;
+        case OPENSMX_OP_SM3_HMAC:       out = guomi::OpKind::Sm3Hmac;      return true;
+        case OPENSMX_OP_SM4_GCM:        out = guomi::OpKind::Sm4Gcm;       return true;
     }
     return false;
 }
@@ -304,6 +306,21 @@ opensmx_status_t opensmx_dispatcher_calibrate_sm3(opensmx_dispatcher_t* disp,
 #endif
 }
 
+opensmx_status_t opensmx_dispatcher_calibrate_sm3_hmac(opensmx_dispatcher_t* disp,
+                                                       opensmx_workspace_t* ws,
+                                                       size_t msg_bytes,
+                                                       int32_t reps) {
+    if (!disp || !ws) return OPENSMX_ERR_INVALID_ARG;
+#ifdef GUOMI_ENABLE_SM3
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(disp->disp.calibrate_sm3_hmac(ws->ws, msg_bytes, reps));
+    OPENSMX_C_GUARD_END
+#else
+    (void)msg_bytes; (void)reps;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
 opensmx_status_t opensmx_dispatcher_calibrate_sm4(opensmx_dispatcher_t* disp,
                                                   opensmx_workspace_t* ws,
                                                   opensmx_op_kind_t mode,
@@ -378,6 +395,35 @@ opensmx_status_t opensmx_dispatcher_sm3_hash_batch(const opensmx_dispatcher_t* d
 #endif
 }
 
+opensmx_status_t opensmx_dispatcher_sm3_hmac_batch(const opensmx_dispatcher_t* disp,
+                                                   opensmx_workspace_t* ws,
+                                                   const uint8_t* key,
+                                                   size_t key_len,
+                                                   const uint8_t* msgs,
+                                                   const size_t* offsets,
+                                                   const size_t* lengths,
+                                                   uint8_t* macs32_out,
+                                                   size_t n_msgs,
+                                                   const opensmx_dispatch_constraints_t* constraints,
+                                                   opensmx_dispatch_decision_t* out_decision) {
+    if (!disp) return OPENSMX_ERR_INVALID_ARG;
+#ifdef GUOMI_ENABLE_SM3
+    OPENSMX_C_GUARD_BEGIN
+    guomi::DispatchDecision dec{};
+    guomi::Status st = disp->disp.sm3_hmac_batch(ws ? &ws->ws : nullptr,
+                                                 key, key_len, msgs, offsets, lengths, macs32_out, n_msgs,
+                                                 from_c_constraints(constraints),
+                                                 out_decision ? &dec : nullptr);
+    if (out_decision) to_c_decision(dec, out_decision);
+    return to_c_status(st);
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)key_len; (void)msgs; (void)offsets; (void)lengths; (void)macs32_out;
+    (void)n_msgs; (void)constraints; (void)out_decision;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
 opensmx_status_t opensmx_dispatcher_sm4_ctr_crypt(const opensmx_dispatcher_t* disp,
                                                   opensmx_workspace_t* ws,
                                                   opensmx_sm4_ctr_state_t* state,
@@ -435,6 +481,72 @@ opensmx_status_t opensmx_dispatcher_sm4_ecb_crypt(const opensmx_dispatcher_t* di
 #endif
 }
 
+opensmx_status_t opensmx_dispatcher_sm4_gcm_encrypt(const opensmx_dispatcher_t* disp,
+                                                    opensmx_workspace_t* ws,
+                                                    const uint8_t key[16],
+                                                    const uint8_t* iv,
+                                                    size_t iv_len,
+                                                    const uint8_t* aad,
+                                                    size_t aad_len,
+                                                    const uint8_t* pt,
+                                                    uint8_t* ct_out,
+                                                    size_t len_bytes,
+                                                    uint8_t* tag_out,
+                                                    size_t tag_len,
+                                                    const opensmx_dispatch_constraints_t* constraints,
+                                                    opensmx_dispatch_decision_t* out_decision) {
+    if (!disp) return OPENSMX_ERR_INVALID_ARG;
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    guomi::DispatchDecision dec{};
+    guomi::Status st = disp->disp.sm4_gcm_encrypt(ws ? &ws->ws : nullptr,
+                                                  key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes,
+                                                  tag_out, tag_len,
+                                                  from_c_constraints(constraints),
+                                                  out_decision ? &dec : nullptr);
+    if (out_decision) to_c_decision(dec, out_decision);
+    return to_c_status(st);
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)pt; (void)ct_out;
+    (void)len_bytes; (void)tag_out; (void)tag_len; (void)constraints; (void)out_decision;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_dispatcher_sm4_gcm_decrypt(const opensmx_dispatcher_t* disp,
+                                                    opensmx_workspace_t* ws,
+                                                    const uint8_t key[16],
+                                                    const uint8_t* iv,
+                                                    size_t iv_len,
+                                                    const uint8_t* aad,
+                                                    size_t aad_len,
+                                                    const uint8_t* ct,
+                                                    uint8_t* pt_out,
+                                                    size_t len_bytes,
+                                                    const uint8_t* tag,
+                                                    size_t tag_len,
+                                                    const opensmx_dispatch_constraints_t* constraints,
+                                                    opensmx_dispatch_decision_t* out_decision) {
+    if (!disp) return OPENSMX_ERR_INVALID_ARG;
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    guomi::DispatchDecision dec{};
+    guomi::Status st = disp->disp.sm4_gcm_decrypt(ws ? &ws->ws : nullptr,
+                                                  key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes,
+                                                  tag, tag_len,
+                                                  from_c_constraints(constraints),
+                                                  out_decision ? &dec : nullptr);
+    if (out_decision) to_c_decision(dec, out_decision);
+    return to_c_status(st);
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)ct; (void)pt_out;
+    (void)len_bytes; (void)tag; (void)tag_len; (void)constraints; (void)out_decision;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
 /* -------------------------------------------------------------------------- */
 /* SM3 (GB/T 32905)                                                           */
 /* -------------------------------------------------------------------------- */
@@ -485,6 +597,110 @@ opensmx_status_t opensmx_sm3_hash_batch_async(opensmx_workspace_t* ws,
     OPENSMX_C_GUARD_END
 #else
     (void)ws; (void)msgs; (void)offsets; (void)lengths; (void)digests32_out; (void)n_msgs;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm3_hmac_cpu(const uint8_t* key,
+                                      size_t key_len,
+                                      const uint8_t* msg,
+                                      size_t msg_len,
+                                      uint8_t mac32_out[32]) {
+#ifdef GUOMI_ENABLE_SM3
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(guomi::sm3::sm3_hmac_cpu(key, key_len, msg, msg_len, mac32_out));
+    OPENSMX_C_GUARD_END
+#else
+    (void)key; (void)key_len; (void)msg; (void)msg_len; (void)mac32_out;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm3_hmac_batch(opensmx_workspace_t* ws,
+                                        const uint8_t* key,
+                                        size_t key_len,
+                                        const uint8_t* msgs,
+                                        const size_t* offsets,
+                                        const size_t* lengths,
+                                        uint8_t* macs32_out,
+                                        size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM3
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm3::hmac_messages_batch(ws->ws, key, key_len, msgs, offsets, lengths, macs32_out, n_msgs));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm3::hmac_messages_batch(tmp, key, key_len, msgs, offsets, lengths, macs32_out, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)key_len; (void)msgs; (void)offsets; (void)lengths; (void)macs32_out; (void)n_msgs;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm3_hmac_batch_async(opensmx_workspace_t* ws,
+                                              const uint8_t* key,
+                                              size_t key_len,
+                                              const uint8_t* msgs,
+                                              const size_t* offsets,
+                                              const size_t* lengths,
+                                              uint8_t* macs32_out,
+                                              size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM3
+    if (!ws) return OPENSMX_ERR_INVALID_ARG;
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(guomi::sm3::hmac_messages_batch_async(ws->ws, key, key_len, msgs, offsets, lengths, macs32_out, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)key_len; (void)msgs; (void)offsets; (void)lengths; (void)macs32_out; (void)n_msgs;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm3_hmac_multi_key_batch(opensmx_workspace_t* ws,
+                                                  const uint8_t* keys,
+                                                  const size_t* key_offsets,
+                                                  const size_t* key_lengths,
+                                                  const uint8_t* msgs,
+                                                  const size_t* msg_offsets,
+                                                  const size_t* msg_lengths,
+                                                  uint8_t* macs32_out,
+                                                  size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM3
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm3::hmac_multi_key_batch(ws->ws, keys, key_offsets, key_lengths,
+                                                            msgs, msg_offsets, msg_lengths, macs32_out, n_msgs));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm3::hmac_multi_key_batch(tmp, keys, key_offsets, key_lengths,
+                                                        msgs, msg_offsets, msg_lengths, macs32_out, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)keys; (void)key_offsets; (void)key_lengths; (void)msgs;
+    (void)msg_offsets; (void)msg_lengths; (void)macs32_out; (void)n_msgs;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm3_hmac_multi_key_batch_async(opensmx_workspace_t* ws,
+                                                        const uint8_t* keys,
+                                                        const size_t* key_offsets,
+                                                        const size_t* key_lengths,
+                                                        const uint8_t* msgs,
+                                                        const size_t* msg_offsets,
+                                                        const size_t* msg_lengths,
+                                                        uint8_t* macs32_out,
+                                                        size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM3
+    if (!ws) return OPENSMX_ERR_INVALID_ARG;
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(guomi::sm3::hmac_multi_key_batch_async(ws->ws, keys, key_offsets, key_lengths,
+                                                              msgs, msg_offsets, msg_lengths, macs32_out, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)keys; (void)key_offsets; (void)key_lengths; (void)msgs;
+    (void)msg_offsets; (void)msg_lengths; (void)macs32_out; (void)n_msgs;
     return OPENSMX_ERR_NOT_SUPPORTED;
 #endif
 }
@@ -572,6 +788,157 @@ opensmx_status_t opensmx_sm4_ecb_crypt_async(opensmx_workspace_t* ws,
     OPENSMX_C_GUARD_END
 #else
     (void)ws; (void)key; (void)in; (void)out; (void)len_bytes; (void)decrypt;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_encrypt_cpu(const uint8_t key[16],
+                                             const uint8_t* iv,
+                                             size_t iv_len,
+                                             const uint8_t* aad,
+                                             size_t aad_len,
+                                             const uint8_t* pt,
+                                             uint8_t* ct_out,
+                                             size_t len_bytes,
+                                             uint8_t* tag_out,
+                                             size_t tag_len) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(guomi::sm4::sm4_gcm_encrypt_cpu(key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len));
+    OPENSMX_C_GUARD_END
+#else
+    (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)pt; (void)ct_out; (void)len_bytes; (void)tag_out; (void)tag_len;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_decrypt_cpu(const uint8_t key[16],
+                                             const uint8_t* iv,
+                                             size_t iv_len,
+                                             const uint8_t* aad,
+                                             size_t aad_len,
+                                             const uint8_t* ct,
+                                             uint8_t* pt_out,
+                                             size_t len_bytes,
+                                             const uint8_t* tag,
+                                             size_t tag_len) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    return to_c_status(guomi::sm4::sm4_gcm_decrypt_cpu(key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len));
+    OPENSMX_C_GUARD_END
+#else
+    (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)ct; (void)pt_out; (void)len_bytes; (void)tag; (void)tag_len;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_encrypt(opensmx_workspace_t* ws,
+                                         const uint8_t key[16],
+                                         const uint8_t* iv,
+                                         size_t iv_len,
+                                         const uint8_t* aad,
+                                         size_t aad_len,
+                                         const uint8_t* pt,
+                                         uint8_t* ct_out,
+                                         size_t len_bytes,
+                                         uint8_t* tag_out,
+                                         size_t tag_len) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm4::gcm_encrypt(ws->ws, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm4::gcm_encrypt(tmp, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)pt; (void)ct_out; (void)len_bytes; (void)tag_out; (void)tag_len;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_decrypt(opensmx_workspace_t* ws,
+                                         const uint8_t key[16],
+                                         const uint8_t* iv,
+                                         size_t iv_len,
+                                         const uint8_t* aad,
+                                         size_t aad_len,
+                                         const uint8_t* ct,
+                                         uint8_t* pt_out,
+                                         size_t len_bytes,
+                                         const uint8_t* tag,
+                                         size_t tag_len) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm4::gcm_decrypt(ws->ws, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm4::gcm_decrypt(tmp, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)key; (void)iv; (void)iv_len; (void)aad; (void)aad_len; (void)ct; (void)pt_out; (void)len_bytes; (void)tag; (void)tag_len;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_encrypt_batch(opensmx_workspace_t* ws,
+                                               const uint8_t* keys16,
+                                               const uint8_t* ivs12,
+                                               const uint8_t* aads,
+                                               const size_t* aad_offsets,
+                                               const size_t* aad_lengths,
+                                               const uint8_t* pts,
+                                               uint8_t* cts_out,
+                                               const size_t* msg_offsets,
+                                               const size_t* msg_lengths,
+                                               uint8_t* tags_out,
+                                               size_t tag_len,
+                                               size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm4::gcm_encrypt_batch(ws->ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                                                         pts, cts_out, msg_offsets, msg_lengths, tags_out, tag_len, n_msgs));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm4::gcm_encrypt_batch(tmp, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                                                     pts, cts_out, msg_offsets, msg_lengths, tags_out, tag_len, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)keys16; (void)ivs12; (void)aads; (void)aad_offsets; (void)aad_lengths;
+    (void)pts; (void)cts_out; (void)msg_offsets; (void)msg_lengths; (void)tags_out; (void)tag_len; (void)n_msgs;
+    return OPENSMX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+opensmx_status_t opensmx_sm4_gcm_decrypt_batch(opensmx_workspace_t* ws,
+                                               const uint8_t* keys16,
+                                               const uint8_t* ivs12,
+                                               const uint8_t* aads,
+                                               const size_t* aad_offsets,
+                                               const size_t* aad_lengths,
+                                               const uint8_t* cts,
+                                               uint8_t* pts_out,
+                                               const size_t* msg_offsets,
+                                               const size_t* msg_lengths,
+                                               const uint8_t* tags,
+                                               size_t tag_len,
+                                               uint8_t* valid_out,
+                                               size_t n_msgs) {
+#ifdef GUOMI_ENABLE_SM4
+    OPENSMX_C_GUARD_BEGIN
+    if (ws) {
+        return to_c_status(guomi::sm4::gcm_decrypt_batch(ws->ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                                                         cts, pts_out, msg_offsets, msg_lengths, tags, tag_len, valid_out, n_msgs));
+    }
+    guomi::GpuWorkspace tmp;
+    return to_c_status(guomi::sm4::gcm_decrypt_batch(tmp, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                                                     cts, pts_out, msg_offsets, msg_lengths, tags, tag_len, valid_out, n_msgs));
+    OPENSMX_C_GUARD_END
+#else
+    (void)ws; (void)keys16; (void)ivs12; (void)aads; (void)aad_offsets; (void)aad_lengths;
+    (void)cts; (void)pts_out; (void)msg_offsets; (void)msg_lengths; (void)tags; (void)tag_len; (void)valid_out; (void)n_msgs;
     return OPENSMX_ERR_NOT_SUPPORTED;
 #endif
 }

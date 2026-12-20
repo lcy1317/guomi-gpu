@@ -71,6 +71,14 @@ WORKLOAD_POLICY = {
         "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
         "reason": "scope differs (Tier-2 padded full-msg vs raw 64B baseline)",
     },
+    ("SM3", "SM3-HMAC Shared-Key (1024B)"): {
+        "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "scope differs (Tier-2 SM3-HMAC RFC 2104 vs raw 64B SM3 baseline)",
+    },
+    ("SM3", "SM3-HMAC Multi-Key (1024B)"): {
+        "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "scope differs (Tier-2 multi-key SM3-HMAC vs raw 64B SM3 baseline)",
+    },
     # SM4 Tier-1: ONLY CTR kernels match caixianzhang/SM4-GCM CTR-only kernel; ECB is a different mode.
     ("SM4", "SM4-CTR (0-BC 32KB)"): {
         "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": True,
@@ -95,6 +103,14 @@ WORKLOAD_POLICY = {
     ("SM4", "SM4-ECB (T4-ILP2)"): {
         "tier": "T1", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
         "reason": "mode differs (SM4-ECB vs CTR-only baseline)",
+    },
+    ("SM4", "SM4-GCM Single-Stream (AEAD)"): {
+        "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "mode differs (Tier-2 SM4-GCM AEAD vs CTR-only baseline)",
+    },
+    ("SM4", "SM4-GCM Batch (1024B)"): {
+        "tier": "T2", "unit": "Gbps", "kind": "same_model_matrix_baseline", "eligible": False,
+        "reason": "mode differs (Tier-2 batched multi-key SM4-GCM vs CTR-only baseline)",
     },
     # SM9 Tier-1 Core vs GAPS Table 4 (published literature on RTX 3080 ONLY!)
     ("SM9 Core", "Pairing"): {
@@ -376,8 +392,12 @@ def validate_record_integrity(rec: dict, idx: int, expected_hw=None):
                         expected_bpu = 64
                     elif op_name.startswith("SM4-"):
                         expected_bpu = 16
-                elif tier_name == "T2" and op_name == "SM3 Full-Msg Padded (1024B)":
-                    expected_bpu = 1024
+                elif tier_name == "T2":
+                    if op_name in ("SM3 Full-Msg Padded (1024B)", "SM3-HMAC Shared-Key (1024B)",
+                                   "SM3-HMAC Multi-Key (1024B)", "SM4-GCM Batch (1024B)"):
+                        expected_bpu = 1024
+                    elif op_name == "SM4-GCM Single-Stream (AEAD)":
+                        expected_bpu = 16
                 if expected_bpu is not None:
                     if not valid_bs:
                         errs.append(f"missing batch_size for {op_name} payload_bytes semantic check")

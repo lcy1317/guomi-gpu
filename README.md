@@ -4,18 +4,18 @@
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的模块化 C++17 / C99 / CUDA 批量密码计算库，支持按算法独立构建与标准 CMake 安装（`find_package(OpenSMX)`、`pkg-config`）、稳定 C99 ABI（`OpenSMX::c_api`）、可复用多流 GPU 工作区（`GpuWorkspace`）、按机器校准的 CPU/GPU 动态调度器（`DynamicDispatcher`），以及常驻 CPU 参考实现（华为昇腾 **Ascend 910B2 / CANN** 后端维护于独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支；沐曦曦云 **MetaX C550 / MACA** 后端维护于独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支；`OpenCL` / `KUDA` 在 `main` 上保留预留 HAL Stub，标注 `[Planned]`）。
 
-- **当前版本**：`v13.1.1`（模块化工程版本：支持按算法独立构建 `OpenSMX::{core,sm2,sm3,sm4,sm9,c_api,opensmx}`、标准 `cmake --install` / `find_package(OpenSMX 13.1)` / 可重定位 `pkg-config` 导出、`49/49` 已安装 C++ 运行时声明与 `54/54` 稳定 C99 ABI（`SOVERSION 1`）100% 可链接审计、多流可复用 `GpuWorkspace` 与异步执行、SM2 DER-to-bitmap 批验签、SM9 主公钥表缓存、带真实 CPU P95 与执行路径溯源的 `DynamicDispatcher` + `opensmx_calibrate` CLI、正式配对工作区基准 `bench_workspace` 与多流稳定性长测；历史版本见 [`v13.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.1)、[`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0)、[`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5) 至 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
+- **当前版本**：`v13.2.0`（标准对齐与 AEAD/MAC 补强版本：在 `v13.1` 模块化工程底座上完整新增 **SM4-GCM 认证加密（AEAD，单流 + 多密钥批量）** 与 **SM3-HMAC（共享密钥 + 多密钥批量）** 的 CPU 参考实现、生产级 CUDA 同步/异步内核、`GpuWorkspace` 每密钥 GHASH 表缓存、`DynamicDispatcher` 动态调度、`opensmx_calibrate` 校准与向后兼容的 `SOVERSION 1` C99 ABI；`71/71` 已安装 C++ 运行时声明与 `69/69` 稳定 C99 ABI 100% 可链接审计，全 5 项新增/升级对称算子在 RTX 5060 Ti 上达到 **`95.27%–96.87%`** 第一性原理硅片屋顶线（均值 **`96.21%`**）；历史版本见 [`v13.1`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.1)、[`v13.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v13.0)、[`v12.5`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.5) 至 [`v12.0`](https://github.com/lcy1317/guomi-gpu/releases/tag/v12.0)） · **开源许可**：[MIT License](LICENSE.txt)（[`LICENSE`](LICENSE)）
 - **已验证工具链**：
   - `sm_120`（RTX 5060 Ti, 16 GB）：**CUDA 13.2.78** + GCC 13.3 + CMake ≥ 3.18
   - `sm_89`（RTX 4090, 24 GB）：**CUDA 12.9.86** + CMake ≥ 3.18 *（注：CUDA 12.9.86 的 `ptxas` 编译 `sm9_api_cuda.cu` 的 `sm_120` 目标时会触发段错误，因此默认 CMake 在 CUDA `< 13.0` 时选择 `80;86;89;90`，在 CUDA `>= 13.0` 时选择 `80;86;89;90;100;120`，显式传入 `-DCMAKE_CUDA_ARCHITECTURES` 时始终尊重用户配置。）*
   - 纯 CPU 构建（`-DGUOMI_ENABLE_CUDA=OFF`）：无需 CUDA Toolkit 即可编译链接并通过 CTest `cpu_smoke`、`v13_engineering`（检测到 Python 3 时同时运行 `baseline_comparator_controls`）。
   - 华为昇腾 `dav-2201`（Ascend 910B2, 64 GiB HBM2e，独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支）：**CANN 9.0.0** + `bisheng` + GCC 12.3.1（openEuler 24.03 `aarch64`）。
   - 沐曦曦云 `xcore1002`（MetaX C550, 64 GiB HBM2e，独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支）：**MACA 3.10.2**（`mxcc` `-offload-arch native`）+ GCC 13.3 + Ninja（Ubuntu Linux `x86_64`）。默认 `main` 分支保持零 CANN / 零 MACA 依赖的原生 CUDA / CPU 构建。
-- **模块化构建与工程验证（`v13.1`）**：
-  - **按需编译与 100% 头文件可链接**：仅启用 SM3（`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`）时，`libopensmx_core.a` + `libopensmx_sm3.a` 合计约 **`401 KiB`**，经 `nm` 审计零 SM2/SM4/SM9 与基准驱动符号；[`tests/test_consumer_install.py`](tests/test_consumer_install.py) 逐一核验已安装 `sm2.h`/`sm3.h`/`sm4.h`/`sm9.h` 全部 **`49/49`** 个非内联声明可从安装前缀无错链接，以及 `libopensmx_c.so` 精确导出全部 **`54/54`** 个 `opensmx_*` 符号且零 C++ 符号泄漏。
-  - **可复用多流工作区与持久化缓存（[`benchmarks/results/v13_1_workspace_5060ti.csv`](benchmarks/results/v13_1_workspace_5060ti.csv)，`bench_workspace` 8 区块交替配对实测，逐轮全量输出校验）**：`GpuWorkspace`（每实例独立非阻塞 `cudaStream_t` + 256B 对齐显存/锁页内存池 + SM9 主公钥表缓存，永不调用全局 `cudaDeviceSynchronize()`）在 RTX 5060 Ti 上实测：SM3（`N=1024 × 1 KiB`）单流 **`1.49×`**（`199.1 -> 133.7 µs/batch`）、4 流并发 **`3.74×`**（`6.04M -> 22.59M op/s`，注：多流 SM3 受宿主机内存/PCIe 拓扑影响，不同平台收益存在差异）；SM9-IBS 验签（`N=64`）单流 **`2.11×`**（`14.61 -> 6.94 ms/batch`）、4 流并发 **`8.45×`**（`4,383 -> 37,055 op/s`，在多平台均稳定复现主公钥表缓存收益）。本机校准归档于 [`benchmarks/results/v13_1_calibration_5060ti.json`](benchmarks/results/v13_1_calibration_5060ti.json)。
-  - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`（含 70 µs P95 预算与执行路径隔离回归、畸形 CSV/JSON 与跨机元数据负对照）、`compliance_all`（`37` 项标准检查）、`v13_stability_soak`（15s 4 流并发完成 `6,021` 轮 SM3+SM4+SM2+SM9 全校验周期，`p50 10.15 ms / p99 10.50 ms`，稳态工作区池新增分配 `0` 次、采样可用显存净下降 `0 bytes`、含 16 轮创建/销毁压力检验；无 GPU 时返回退出码 `77` 记为 `Skipped`）、`integration_demo` 与 `baseline_comparator_controls`（41 项对照，含 T1 负载字节数语义检查）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) `20` 项互操作检查）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试）。
-- **主机端到端 Tier-3 实测（RTX 5060 Ti, `v13.1`，3 独立进程中位数）**：SM2 64B 原文批量签名 **`6.88M op/s`**（区间 `6.86M–6.90M`，`N=4,096`，中位批时延 `0.60 ms`，单条 `N=1` 为 `294.0 µs`）、验签 **`4.58M op/s`**，完整填充 1 KiB SM3 达 **`107.30 Gb/s`**（区间 `106.45–109.75 Gb/s`，`N=65,536`）；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**（`N=512` 胜率 `33/33`），峰值 **`4.22×`**（`N=16,384`）。
+- **模块化构建与工程验证（`v13.2`）**：
+  - **按需编译与 100% 头文件可链接**：仅启用 SM3（`-DGUOMI_ENABLE_SM3=ON -DGUOMI_ENABLE_SM2=OFF -DGUOMI_ENABLE_SM4=OFF -DGUOMI_ENABLE_SM9=OFF`）时经 `nm` 审计零 SM2/SM4/SM9 与基准驱动符号（`15/15` SM3+HMAC 声明独立可链接）；[`tests/test_consumer_install.py`](tests/test_consumer_install.py) 逐一核验已安装 `sm2.h`/`sm3.h`/`sm4.h`/`sm9.h` 全部 **`71/71`** 个非内联声明可从安装前缀无错链接，以及 `libopensmx_c.so.13.2.0`（`SOVERSION 1`）精确导出全部 **`69/69`** 个 `opensmx_*` 符号且零 C++ 符号泄漏。
+  - **可复用多流工作区与持久化缓存（[`benchmarks/results/v13_2_workspace_5060ti.csv`](benchmarks/results/v13_2_workspace_5060ti.csv)，`bench_workspace` 8 区块交替配对实测，逐轮全量输出校验）**：`GpuWorkspace`（每实例独立非阻塞 `cudaStream_t` + 256B 对齐显存/锁页内存池 + SM4-GCM 每密钥 76 KiB GHASH/BS32 表缓存 + SM9 主公钥表缓存，永不调用全局 `cudaDeviceSynchronize()`）在 RTX 5060 Ti 上实测：SM3（`N=1024 × 1 KiB`）单流 **`1.55×`**（`181.9 -> 117.8 µs/batch`）、4 流并发 **`3.02×`**（`7.15M -> 21.62M op/s`，注：多流 SM3 受宿主机内存/PCIe 拓扑影响，不同平台收益存在差异）；**SM4-GCM（`1 MiB` 单流 AEAD）**单流 **`1.29×`**（`900.4 -> 701.1 µs/batch`）、4 流并发 **`1.50×`**（`2,885 -> 4,315 op/s`，稳态 0 分配）；SM9-IBS 验签（`N=64`）单流 **`2.11×`**（`14.54 -> 6.91 ms/batch`）、4 流并发 **`8.47×`**（`4,401 -> 37,259 op/s`）。本机 5 算子（含 `sm3_hmac` 交叉点 `32` 条、`sm4_gcm` 交叉点 `256` 块 = `4 KiB`）校准归档于 [`benchmarks/results/v13_2_calibration_5060ti.json`](benchmarks/results/v13_2_calibration_5060ti.json)。
+  - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`（含 SM3-HMAC / SM4-GCM 异步工作区与密钥切换、70 µs P95 预算与执行路径隔离回归、畸形 CSV/JSON 与跨机元数据负对照）、`compliance_all`（**`41`** 项标准检查，含 RFC 8998 / Wycheproof / 边界 IV·AAD·Tag·RUP 检验）、`v13_stability_soak`（15s 4 流并发完成 `5,879` 轮 SM3+SM3-HMAC+SM4-CTR/GCM+SM2+SM9 全校验周期，`p50 10.41 ms / p99 10.80 ms`，稳态工作区池新增分配 `0` 次、采样可用显存净下降 `0 bytes`、含 16 轮创建/销毁压力检验；无 GPU 时返回退出码 `77` 记为 `Skipped`）、`integration_demo` 与 `baseline_comparator_controls`（41 项对照，含 T1/T2 负载字节数语义检查）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) **`24`** 项互操作检查，含 SM3-HMAC 与 SM4-GCM 双向互验）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试，含 `EVP_MAC`/`EVP_sm4_gcm` 差分校验）。
+- **主机端到端 Tier-3 实测（RTX 5060 Ti, `v13.2`）**：SM3 1 KiB 完整填充 **`118.43 Gb/s`**、**SM3-HMAC 共享密钥 `120.14 Gb/s`** / **多密钥 `109.91 Gb/s`**（`N=65,536 × 1 KiB`）；**SM4-GCM 单流加密 `50.58 Gb/s` / 解密 `50.17 Gb/s`**（`64 MiB`）、**SM4-GCM 多密钥批量加密 `50.01 Gb/s` / 解密 `50.48 Gb/s`**（`16,384 × 1 KiB`）；SM2 64B 原文批量签名 **`6.86M op/s`**（`v13.1` 3 进程中位 `6.88M op/s`，`N=4,096`，中位批时延 `0.60 ms`）、验签 **`4.54M op/s`**；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**（`N=512` 胜率 `33/33`），峰值 **`4.22×`**（`N=16,384`）。
 - **14 加速器全量实测矩阵与双前端看板**：覆盖 12 款 NVIDIA GPU（`sm_86`、`sm_89`、`sm_100`、`sm_120`，360 行 = `204` 行 Tier-1 + `156` 行 Tier-2，**全部 12 卡均已完成 `v13.1` 统一复测**）、华为昇腾 **Ascend 910B2**（独立 `CANN` 分支，24 项 10-run 实测，仅使用 48 个 AIV 向量核、未使用 24 个 AIC 矩阵核，48 核 AIV 综合经验屋顶线 **95.49%**）及沐曦曦云 **MetaX C550**（独立 `MACA` 分支，30 项 10-run 实测，104 APs 第一性原理 24 算子综合经验屋顶线 **95.02%**，看板合计 **14 加速器 / 414 行**）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU 明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 完整报告 (`CANN` 分支)](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_1_ascend910b2_report.md) · [MetaX C550 完整报告 (`MACA` 分支)](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_1_metax_c550_report.md)。
 
 ---
@@ -37,7 +37,7 @@ ctest --test-dir build --output-on-failure
 # 3. 性能基准与结构化 JSONL 日志输出（每次在独立目录归档，避免重复运行时冷启动追加叠加；写盘或路径错误返回非零）
 OUT_DIR=$(mktemp -d ./opensmx-run.XXXXXXXX)
 ./build/bench_all --runs 10 --json "$OUT_DIR/bench_all.jsonl"
-#    三独立进程 Tier-3 稳态归档（90 行 = 3 × 30）与 3×7 独立进程冷启动归档（21 行）：
+#    三独立进程 Tier-3 稳态归档（117 行 = 3 × 39）与 3×7 独立进程冷启动归档（21 行）：
 for p in 1 2 3; do
   ./build/bench_e2e --runs 10 --json "$OUT_DIR/e2e_p${p}.jsonl"
   cat "$OUT_DIR/e2e_p${p}.jsonl" >> "$OUT_DIR/bench_e2e.jsonl"
@@ -48,11 +48,11 @@ done
 python3 - "$OUT_DIR" <<'PY'
 import collections, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for name, rows_n, pids_n in [("bench_all", 32, 1), ("bench_e2e", 90, 3), ("cold", 21, 21)]:
+for name, rows_n, pids_n in [("bench_all", 36, 1), ("bench_e2e", 117, 3), ("cold", 21, 21)]:
     rows = [json.loads(l) for l in (root / f"{name}.jsonl").read_text().splitlines() if l.strip()]
     counts = collections.Counter((r["tier"], r["operation"]) for r in rows)
     assert len(rows) == rows_n and len({r["pid"] for r in rows}) == pids_n
-    assert set(counts.values()) == {1 if rows_n == 32 else 3} and all(r["verified"] is True for r in rows)
+    assert set(counts.values()) == {1 if rows_n == 36 else 3} and all(r["verified"] is True for r in rows)
     print(name, rows_n, pids_n, "PASS")
 PY
 # 若在其他型号 GPU 上运行，请将 --gpu-short 替换为对应型号简称（如 "RTX 4090"）
@@ -100,7 +100,7 @@ cmake --install build --prefix /tmp/opensmx_prefix
 #      c++ -std=c++17 app.cpp $(pkg-config --cflags --libs opensmx)
 #      cc  -std=c99   app.c   $(pkg-config --cflags --libs opensmx-c)
 
-#    6c. 运行端到端库外消费者验证（49/49 头文件链接 + 54/54 C99 ABI + SM3-only 符号审计 + pkg-config）
+#    6c. 运行端到端库外消费者验证（71/71 头文件链接 + 69/69 C99 ABI + SM3-only 符号审计 + pkg-config）
 #        自动从 build/CMakeCache.txt 继承 nvcc，亦可显式传 --cuda-compiler /path/to/nvcc
 python3 tests/test_consumer_install.py --cuda-arch 120 --build-dir build
 
@@ -110,18 +110,18 @@ python3 tests/test_consumer_install.py --cuda-arch 120 --build-dir build
 ./build/test_stability_soak --seconds 15 --streams 4
 ```
 
-### 1.1 模块化组件与外部集成（`v13.1`）
+### 1.1 模块化组件与外部集成（`v13.2`）
 
-外部工程可通过 `find_package(OpenSMX 13.1 REQUIRED COMPONENTS ...)` 或 `pkg-config` 按需链接，无需拉入未使用的密码算法或基准驱动：
+外部工程可通过 `find_package(OpenSMX 13.2 REQUIRED COMPONENTS ...)` 或 `pkg-config` 按需链接，无需拉入未使用的密码算法或基准驱动：
 
 | CMake Target | 产物 | 包含能力 |
 | :--- | :--- | :--- |
-| `OpenSMX::core` | `libopensmx_core.a` | HAL、后端探测、`Status`/`VerifyCode`、`GpuWorkspace`、`DynamicDispatcher` 核心（零算法依赖） |
-| `OpenSMX::sm3` | `libopensmx_sm3.a` | SM3 CPU 参考、生产 CUDA API（同步/异步）、SM3 动态调度与本机校准 |
-| `OpenSMX::sm4` | `libopensmx_sm4.a` | SM4-CTR/ECB CPU 参考、生产 CUDA API（同步/异步）、SM4 动态调度与本机校准 |
+| `OpenSMX::core` | `libopensmx_core.a` | HAL、后端探测、`Status`/`VerifyCode`、`GpuWorkspace`（含 SM4-GCM / SM9 表缓存）、`DynamicDispatcher` 核心（零算法依赖） |
+| `OpenSMX::sm3` | `libopensmx_sm3.a` | SM3 + **SM3-HMAC**（单条/共享密钥批量/多密钥批量）CPU 参考、生产 CUDA API（同步/异步）、动态调度与本机校准 |
+| `OpenSMX::sm4` | `libopensmx_sm4.a` | SM4-CTR/ECB + **SM4-GCM AEAD**（单流任意 IV/AAD/Tag 与多密钥批量、RUP 安全解密）CPU 参考、生产 CUDA API（同步/异步）、动态调度与本机校准 |
 | `OpenSMX::sm2` | `libopensmx_sm2.a` | SM2 密钥/签验（同步/异步）、DER-to-bitmap 批量验签（`Valid=1` / `InvalidSig=0` / `InvalidDer=2`）、$Z_A$ 与 DER 编解码（依赖 `OpenSMX::sm3`） |
 | `OpenSMX::sm9` | `libopensmx_sm9.a` | SM9 `H1` / IBS / IBE-KEM / KA 生产 CUDA API、`GpuWorkspace` 主公钥（`P_pub_s`/`P_pub_e`）持久化表缓存 |
-| `OpenSMX::c_api` | `libopensmx_c.so` *(SOVERSION 1)* | 稳定 C99 ABI（[`include/guomi_gpu/opensmx_c.h`](include/guomi_gpu/opensmx_c.h)），仅导出 `opensmx_*` 符号，支持纯 C99/Rust/Go/Python FFI，配套 `opensmx-c.pc` |
+| `OpenSMX::c_api` | `libopensmx_c.so` *(SOVERSION 1)* | 稳定 C99 ABI（[`include/guomi_gpu/opensmx_c.h`](include/guomi_gpu/opensmx_c.h)，`69` 个 `opensmx_*` 符号，含 SM3-HMAC 与 SM4-GCM 同步/工作区接口），零 C++ 符号泄漏，支持纯 C99/Rust/Go/Python FFI，配套 `opensmx-c.pc` |
 | `OpenSMX::opensmx` | INTERFACE 聚合目标 | 聚合所有已启用的 C++ 组件（并保留 `guomi_gpu` 兼容目标） |
 
 ---
@@ -182,9 +182,25 @@ GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs
 
 > **口径说明**：（1）Tier-1 SM2 摘要签名预生成设备端摘要/nonce、使用 5.00 GiB（5,124 MiB）`w=24` 固定表并复用密钥预处理逆元，与 2.1 节主机端完整消息签名口径不同；（2）`caixianzhang/SM4-GCM` 仅测其共享内存 SM4-CTR 内核（不含 GHASH）；（3）历史 `v12.0` 第三方对照的原始构建提交号未在当时归档，建议以 2.1 节可完全复放的公开 API 与 OpenSSL 3 配对实验作为主复现路径。
 
-### 2.3 RTX 5060 Ti Tier-1/Tier-2 复测（`v13.1`）
+### 2.3 RTX 5060 Ti Tier-1/Tier-2/Tier-3 `v13.2` 实测与第一性原理屋顶线
 
-在 16 GB RTX 5060 Ti（`sm_120`, CUDA 13.2.78）上运行 `bench_all --runs 10 --json benchmarks/results/v13_1_bench_all_5060ti.jsonl`，实际执行 `G1-w26`（8,625 MiB / 8.42 GiB，门槛总显存 `>= 11,264 MiB`）、`G2-w26+J12`（11,795 MiB / 11.52 GiB，门槛可用显存 `>= 13,200 MiB` = `12.89 GiB`）、`GT26J`（14,237 MiB / 13.90 GiB，门槛可用显存 `>= 14,400 MiB` = `14.06 GiB`）与 `360 MiB` SM3 Multi-Block，全部 30 项共同算子与 `v12.0` 归档矩阵最大绝对偏差仅 **`0.77%`**（30/30 项均 ≤ `0.77%`，29/30 项 ≤ `0.55%`；24 项去重经验屋顶线均值 **`95.32%`**，范围 `87.60%–99.19%`；如 SM2 Sign `264.9M op/s`、SM2 Verify `11.28M op/s`、SM3 64B `2,121.3 Gbps`、SM3 Multi-Block `2,837.7 Gbps`、SM4-CTR BS32 `1,495.0 Gbps`、SM9 Pairing `1.468M op/s`、G2 fixed PM `69.20M op/s`、GT fixed Exp `34.12M op/s`）。
+在 16 GB RTX 5060 Ti（`sm_120`, 36 SMs, CUDA 13.2.78，孤立读写 HBM 实测 `384.4 GB/s`）上运行 `bench_all --runs 10 --json benchmarks/results/v13_2_bench_all_5060ti.jsonl`（**36/36 全验**）与 `bench_e2e --runs 10 --json benchmarks/results/v13_2_bench_e2e_5060ti.jsonl`（**39/39 全验**）：
+
+- **原有 30 项共同算子零退化**：沿用 `G1-w26`（8,625 MiB）、`G2-w26+J12`（11,795 MiB）、`GT26J`（14,237 MiB）与 `360 MiB` SM3 Multi-Block（`v13.1` 24 项去重经验屋顶线均值 **`95.32%`**；`v13.2` 复测 SM2 Sign `265.3M op/s`、SM2 Verify `11.28M op/s`、SM3 Multi-Block `2,843.1 Gbps`、SM4-CTR BS32 `1,493.7 Gbps`、SM9 Pairing `1.475M op/s`、G2 fixed PM `69.21M op/s`、GT fixed Exp `34.03M op/s`）。
+- **`v13.2` 新增 SM4-GCM（AEAD）与批量 SM3-HMAC 微架构与第一性原理硅片屋顶线**：
+  - **SM3 Full-Msg / SM3-HMAC（共享密钥与多密钥）**：采用 128B 完整 L2 缓存行 Warp 协作加载（`ld.global.L1::no_allocate.L2::evict_first.v4.b64`）+ 0-Bank-Conflict `swiz4` 共享内存转置 + Dual-DC FMA-pipe SM3 压缩（0 字节栈帧、0 寄存器溢出），将 `SM3 Full-Msg Padded (1024B)` 较 `v13.1`（`1,036 Gbps`）提升 **`2.43×`**。
+  - **SM4-GCM 单流 AEAD**：Hopper/Blackwell（`sm_90+`）专用路径将 32 轮 Bitsliced-32 `U_MASK` 放入 32 KiB 发射级常量参数区（`__grid_constant__`）以消除 BS32 对共享内存端口的竞争，配合 96 KiB 共享内存（64 KiB `M_H64` AoS `uint4` 查找表 + 32 KiB 双级乒乓 `cp.async` DMA 流水线）与独立 1-CTA 尾块内核；Ampere/Ada（`sm_80..89`）自动回退 92 KiB 通用共享内存实现，全架构 fatbin 无缝兼容。
+  - **SM4-GCM 多密钥批量 AEAD**：单线程多报文独立密钥路径采用 0-BC `sT[256][32]` ILP2 SM4 加密 + 256-bit `LDG/STG` + 3-bit 掩码 `clmul16` 2 路延迟归约 Karatsuba `GF(2^128)` 乘法；批量解密严格满足 RUP 安全（先常量时间验证 Tag 再解密，校验失败条目自动清零 `pt_out`）。
+
+| `v13.2` 算子（RTX 5060 Ti, 10-run 均值） | 规模 / 每报文开销 | Tier-2 实测吞吐 | 延迟 (ms) / CV | 0-HBM 计算 UB *(vs HBM UB)* | 第一性原理 `% of UB` | Tier-3 端到端 (`bench_e2e`, $N=1$) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **SM3 Full-Msg Padded** *(升级)* | `256K × 1 KiB` (17 压) | **2,514.27 Gbps** | `0.854` / `0.57%` | `2,603.63 Gbps` *(2,982.1)* | **96.57%** | **118.43 Gb/s** (`78 µs`) |
+| **SM3-HMAC Shared-Key** *(新增)* | `256K × 1 KiB` (18 压) | **2,342.57 Gbps** | `0.917` / `0.03%` | `2,458.98 Gbps` *(2,982.1)* | **95.27%** | **120.14 Gb/s** (`80 µs`) |
+| **SM3-HMAC Multi-Key** *(新增)* | `256K × 1 KiB` (20 压) | **2,133.28 Gbps** | `1.007` / `0.09%` | `2,213.08 Gbps` *(2,894.1)* | **96.39%** | **109.91 Gb/s** (`—`) |
+| **SM4-GCM Single-Stream AEAD** *(新增)* | `108 MiB` 随机负载 | **1,225.94 Gbps** | `0.739` / `0.86%` | `1,265.60 Gbps` *(1,537.7)* | **96.87%** | **50.58 / 50.17 Gb/s** 密/解 (`96 / 94 µs`) |
+| **SM4-GCM Batch Multi-Key** *(新增)* | `65,536 × 1 KiB` 独立密钥 | **603.51 Gbps** | `0.890` / `0.16%` | `629.07 Gbps` *(1,482.7)* | **95.94%** | **50.01 / 50.48 Gb/s** 密/解 (`16 MiB`) |
+
+> **屋顶线口径说明**：5 项新增/升级算子在 RTX 5060 Ti 上均为计算受限（0-HBM 孤立计算上限均低于 HBM 带宽上限），实测吞吐严格 `<= 100%` 上限，5 项均值达 **`96.21%`**（范围 `95.27%–96.87%`）；所有 SM4-GCM 计时均在 100% 伪随机负载上完成，并在计时外执行全量 CPU 参考比对与篡改拒绝检验。
 
 ---
 
@@ -267,29 +283,31 @@ ctest --test-dir build_maca --output-on-failure   # 6/6 CTest PASS（含 37/37 �
 
 | 后端 | 编译条件 | 可调用能力 | 自动化验证 | 状态 |
 | :--- | :--- | :--- | :--- | :---: |
-| `cuda` | `-DGUOMI_ENABLE_CUDA=ON`（`main` 默认） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3、SM4（`CTR128`/`CTR32`, `ECB`）、SM9（`H1`、IBS、IBE-KEM、KA）批量/异步接口，`GpuWorkspace` 多流工作区与主公钥缓存，`OpenSMX::c_api` C99 ABI | `test_all`（37 项）、`test_v13_engineering`、`test_stability_soak`、`demo_guomi`、`test_consumer_install.py`、可选 `gmssl_interop`（20 项）与 `openssl_diff` | **已实现** |
+| `cuda` | `-DGUOMI_ENABLE_CUDA=ON`（`main` 默认） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3 + **SM3-HMAC**（共享/多密钥批量）、SM4（`CTR128`/`CTR32`, `ECB`, **单流/多密钥批量 `GCM` AEAD**）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口，`GpuWorkspace` 多流工作区与 SM4-GCM / SM9 表缓存，`OpenSMX::c_api` C99 ABI（`69` 符号） | `test_all`（41 项）、`test_v13_engineering`、`test_stability_soak`、`demo_guomi`、`test_consumer_install.py`（71/71 头文件 + 69/69 ABI）、可选 `gmssl_interop`（24 项）与 `openssl_diff` | **已实现** |
 | `cann` | 独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支（`-DGUOMI_ENABLE_CANN=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2、SM3、SM4、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM9 主公钥缓存、`OpenSMX::c_api` C99 ABI（**仅使用 48 AIV 向量核，未使用 24 AIC 矩阵核**） | `6/6` CTest PASS（`compliance_all` 33/33、4 流稳定性长测 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
 | `maca` | 独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支（`-DGUOMI_ENABLE_MACA=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3、SM4（`CTR128`/`CTR32`, `ECB`）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM9 主公钥缓存、`OpenSMX::c_api` C99 ABI | `6/6` CTest PASS（`compliance_all` 37/37 [0 SKIP]、15s 4 流稳定性长测 569 周期 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
-| `cpu` | 始终编译（`ON`/`OFF`） | `sm3_cpu`、`hash_messages_batch_cpu`、`sm4_set_key_cpu`、`sm4_ecb_block_cpu`、`sm4_ctr_init`、`sm4_ctr_crypt_cpu`、`sm4_ecb_crypt_cpu`、SM2 `compute_za_cpu[_checked]`、`compute_msg_digest_cpu[_checked]`、严格 DER 编解码、`DynamicDispatcher` | `test_cpu_smoke`、`test_v13_engineering`、`baseline_comparator_controls`（41 项） | **参考实现** |
+| `cpu` | 始终编译（`ON`/`OFF`） | `sm3_cpu`、`hash_messages_batch_cpu`、**`sm3_hmac_cpu` / `hmac_*_batch_cpu`**、`sm4_set_key_cpu`、`sm4_ecb_block_cpu`、`sm4_ctr_*_cpu`、`sm4_ecb_crypt_cpu`、**`sm4_gcm_encrypt/decrypt_cpu[_batch]`**、SM2 `compute_za_cpu[_checked]`、`compute_msg_digest_cpu[_checked]`、严格 DER 编解码、`DynamicDispatcher` | `test_cpu_smoke`、`test_v13_engineering`、`baseline_comparator_controls`（41 项） | **参考实现** |
 | `opencl` | Stub 编译 | `is_available()` 返回 `false` | `test_all` 探测 | 计划中 |
 | `kuda` | `main` 为 Stub；实验分支见 `KUDA` | `main` 上 `is_available()` 返回 `false` | `test_all` 探测 | 计划中 |
 
-### 4.2 标准测试向量溯源与接口契约
+### 4.2 标准对齐分层、测试向量溯源与安全边界
 
-- **标准测试向量定位**：SM3 使用 **GB/T 32905-2016 附录 A** 示例 1 (`"abc"`) 与示例 2 (64B)；SM4 使用 **GB/T 32907-2016 附录 A** 示例 1 及 1,000,000 次迭代示例 2；SM2 使用 **GB/T 32918.2-2016 / GB/T 32918.5-2017**（SM2P256V1 参数与签名示例，并经 OpenSSL 3 与 GmSSL 3 互操作交叉验证）；SM9 使用 **GB/T 38635.2-2020 / GM/T 0044.5-2016 附录 A–D** 的配对 `e(P1, P2)`、`g = e(P1, P_pub_s)`、IBS、IBE-KEM 与 KA 标准向量。
-- **缓冲容量与编码契约**：公开 C++17 接口采用调用者分配主机缓冲；SM2 公钥为 64 字节原始 `x||y`（无 `0x04` 前缀），SM9 $G_1$/$G_2$ 点为带 `0x04` 前缀的 65/129 字节未压缩编码；SM2 DER 签名典型长度 70–72 字节（按 X.690 去除前导零时可更短）；SM9 `klen` 范围为 `1 <= klen <= INT_MAX`（受批量内存上限约束）。`hash_messages_batch_cuda` 校验必需指针、位长上限及 `offset + length` 加法溢出，调用者须保证已分配内存覆盖所有声明跨度。
-- **敏感缓冲 RAII 清理与 SM4 原子性**：标记为敏感的缓冲（主机临时标量、SM4 轮密钥及设备敏感缓冲）在 RAII 析构时执行尽力清零（best-effort cleanup）；`sm4_ctr_crypt_cuda` 独立 `Sm4CtrState` 线程安全，遇参数错误、计数溢出或 D2H 前 CUDA 失败时保持状态与输出缓冲（含原地 `in == out`）不变。
-- **已知边界**：整体 GPU/NPU 公开 API **尚未**经过形式化常量时间或物理侧信道评估；SM4-GCM/CCM（RFC 8998 TLS 1.3 必需）与 SM2 密钥交换尚未实现；`CANN` 分支的 Ascend 910B2 后端目前仅使用 48 个 AIV 向量核，未使用 24 个 AIC 矩阵核。
+- **2026 国密标准三层对齐边界**：
+  - **算法与工作模式层（OpenSMX `v13.2.0` 原生实现）**：SM3（**GB/T 32905-2016**）、**SM3-HMAC**（**RFC 2104** / **GB/T 15852.2-2012** / **RFC 8998**，对应 **GB/T 33560-2026** 标识 `1.2.156.10197.1.401.2`）、SM4（**GB/T 32907-2016**）、SM4-CTR/ECB 与 **SM4-GCM AEAD**（**GB/T 17964-2021** / **NIST SP 800-38D** / **RFC 8998**，对应 **GB/T 33560-2026** 标识 `1.2.156.10197.1.104.8`）、SM2 数字签名（**GB/T 32918.2-2016 / 32918.5-2017**）与 SM9（**GB/T 38635.2-2020**）。
+  - **上层标识与 ASN.1 信封协议层（由调用方协议栈负责）**：密码应用 OID 编码（**GB/T 33560-2026**）、SM2 密码消息语法（**GB/T 35275-2026**，含 `DigestedData`/`AuthEnvelopedData` v2）、SM9 密码消息语法（**GB/T 47471-2026**）以及 TLS 1.3 握手记录层封装（**RFC 8998**）属于上层协议与 PKI 栈职责，可直接调用本库底层的 SM4-GCM / SM3-HMAC / SM2 / SM9 原语构建。
+- **标准测试向量定位**：SM3 使用 **GB/T 32905-2016 附录 A** 示例 1 (`"abc"`) 与示例 2 (64B)；**SM3-HMAC** 覆盖 **RFC 2104** / **Wycheproof** 边界向量（0B/32B/64B/>64B 长密钥、空消息与跨块填充），并与 OpenSSL 3 `EVP_MAC` 及 GmSSL 3 `sm3_hmac` 双向交叉验证；SM4 使用 **GB/T 32907-2016 附录 A** 示例 1 及 1,000,000 次迭代示例 2；**SM4-GCM** 使用 **RFC 8998 Appendix A.1** 与 **GB/T 36624-2018 附录 C.5** 标准向量，覆盖任意 IV（含非 12B IV）、大 AAD（≥ 16 KiB 走 GPU GHASH）、全部 7 种合法 Tag 长度（`{4,8,12,13,14,15,16}`）、严格 $(2^{36}-32)$ 字节上限以及 OpenSSL 3 / GmSSL 3 双向互操作；SM2 使用 **GB/T 32918.2-2016 / GB/T 32918.5-2017**；SM9 使用 **GB/T 38635.2-2020 / GM/T 0044.5-2016 附录 A–D**。
+- **缓冲容量、编码契约与原子性 / RUP 安全**：公开 C++17 接口采用调用者分配主机缓冲；SM2 公钥为 64 字节原始 `x||y`（无 `0x04` 前缀），SM9 $G_1$/$G_2$ 点为带 `0x04` 前缀的 65/129 字节未压缩编码；SM2 DER 签名典型长度 70–72 字节；SM9 `klen` 范围为 `1 <= klen <= INT_MAX`。标记为敏感的缓冲（主机临时标量、SM4 轮密钥、HMAC 密钥状态及设备敏感缓冲）在 RAII 析构时执行尽力清零（best-effort cleanup）；`sm4_ctr_crypt_cuda` 遇错误时保持状态与输出缓冲不变；**`sm4_gcm_decrypt_cuda` 在返回 `Status::VerifyFailed` 前不向主机 `pt_out` 写入任何未认证明文并清零设备端暂存显存；`sm4_gcm_decrypt_batch_cuda` 严格采用 RUP 安全顺序（先常量时间校验 Tag 再执行 CTR 解密，失败条目清零 `pt_out` 跨度）。**
+- **已知边界**：整体 GPU/NPU 公开 API **尚未**经过形式化常量时间或物理侧信道评估；SM4-CCM、SM2 密钥交换以及上层 CMS/ASN.1 消息信封格式（GB/T 35275-2026 / GB/T 47471-2026）不在当前库范围内；`CANN` 分支的 Ascend 910B2 后端目前仅使用 48 个 AIV 向量核，未使用 24 个 AIC 矩阵核。
 
 ---
 
 ## 5. 许可证、推荐引用与参考文献
 
 - **开源许可**：采用标准 **[MIT License](LICENSE.txt)**（与 [`LICENSE`](LICENSE) 一致）。
-- **推荐引用**：若在学术论文或评测中使用 OpenSMX（`guomi-gpu`），建议引用本仓库（`https://github.com/lcy1317/guomi-gpu`，版本 `v13.1.1`）。
+- **推荐引用**：若在学术论文或评测中使用 OpenSMX（`guomi-gpu`），建议引用本仓库（`https://github.com/lcy1317/guomi-gpu`，版本 `v13.2.0`）。
 
 1. W. Xu, H. Ma, R. Zhang. *"GAPS: GPU-accelerated processing service for SM9."* Cybersecurity 7, 29 (2024). https://doi.org/10.1186/s42400-024-00217-9
 2. Q. Xiong et al. *"gECC: A GPU-based high-throughput framework for Elliptic Curve Cryptography."* ACM TACO 22(3), Article 84, pp. 84:1–84:27 (2025). https://doi.org/10.1145/3736176
 3. D. J. Bernstein, B.-Y. Yang. *"Fast constant-time gcd computation and modular inversion."* IACR TCHES 2019(3), 340–398 (2019).
 4. K. Karabina. *"Squaring in Cyclotomic Subgroups."* Mathematics of Computation 82(281), 555–579 (2013); K. Rubin, A. Silverberg. *"Torus-Based Cryptography."* CRYPTO 2003, pp. 349–365.
-5. 中国国家标准：**GB/T 32905-2016**（SM3）· **GB/T 32907-2016**（SM4）· **GB/T 17964-2021**（工作模式）· **GB/T 32918.2-2016 / 32918.5-2017**（SM2 数字签名）· **GB/T 38635.2-2020 / GM/T 0044.5-2016**（SM9）。
+5. 中国国家标准与 IETF/NIST 规范：**GB/T 32905-2016**（SM3）· **GB/T 15852.2-2012 / RFC 2104**（HMAC）· **GB/T 32907-2016**（SM4）· **GB/T 17964-2021 / NIST SP 800-38D / RFC 8998**（分组密码工作模式与 SM4-GCM AEAD）· **GB/T 32918.2-2016 / 32918.5-2017**（SM2）· **GB/T 38635.2-2020 / GM/T 0044.5-2016**（SM9）· **GB/T 33560-2026**（密码应用标识对照）。
