@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-// 3-Tier End-to-End Benchmark (v13.1):
+// 3-Tier End-to-End Benchmark (v13.2):
 //   - Tier 1 (GPU-resident kernel-only): measured by ./build/bench_all
 //   - Tier 2 (GPU-resident full standard protocol): measured by ./build/bench_all
 //   - Tier 3 (Host-to-Host End-to-End, this binary):
@@ -160,6 +160,84 @@ static int run_true_cold_single(const std::string& op) {
             n_checked = ok_cnt;
             n_attempted = N;
             verified = (ok_cnt == N) && distinct;
+        }
+    } else if (op == "sm3_hmac") {
+        N = 65536;
+        const size_t L = 1024;
+        payload_bytes = N * L;
+        uint8_t hkey[32];
+        fill_prng_bytes(hkey, 32, 0x534D33484D414301ULL);
+        std::vector<uint8_t> msgs(N * L), mac(N * 32, 0), ref(N * 32, 0);
+        fill_prng_bytes(msgs.data(), msgs.size(), 0x534D33484D414302ULL);
+        std::vector<size_t> offs(N), lens(N, L);
+        for (size_t i = 0; i < N; ++i) offs[i] = i * L;
+        auto t0 = now();
+        ok = guomi::sm3::hmac_messages_batch_cuda(hkey, 32, msgs.data(), offs.data(), lens.data(), mac.data(), N);
+        auto t1 = now();
+        cold_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        verify_method = "cpu_ref_full";
+        if (ok) {
+            bool cpu_ok = (guomi::sm3::hmac_messages_batch_cpu(hkey, 32, msgs.data(), offs.data(), lens.data(), ref.data(), N) == guomi::Status::Ok);
+            size_t ok_cnt = 0;
+            for (size_t i = 0; i < N; ++i) {
+                if (cpu_ok && std::memcmp(ref.data() + i * 32, mac.data() + i * 32, 32) == 0) ++ok_cnt;
+            }
+            bool distinct = (std::memcmp(mac.data(), mac.data() + 32, 32) != 0);
+            n_checked = ok_cnt;
+            n_attempted = N;
+            verified = (ok_cnt == N) && distinct;
+        }
+    } else if (op == "sm4_gcm") {
+        const size_t bytes = 64ULL << 20;
+        payload_bytes = bytes;
+        N = bytes / 16;
+        const uint8_t key[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        const uint8_t iv[12]  = {0,1,2,3,4,5,6,7,8,9,10,11};
+        const uint8_t aad[20] = {0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xab,0xad,0xda,0xd2};
+        std::vector<uint8_t> in(bytes), out(bytes, 0), dec(bytes, 0);
+        uint8_t tag[16] = {0};
+        fill_prng_bytes(in.data(), bytes, 0x534D3447434D0001ULL);
+        auto t0 = now();
+        ok = guomi::sm4::sm4_gcm_encrypt_cuda(key, iv, 12, aad, 20, in.data(), out.data(), bytes, tag, 16);
+        auto t1 = now();
+        cold_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        verify_method = "cpu_ref_full";
+        if (ok) {
+            bool cpu_ok = (guomi::sm4::sm4_gcm_decrypt_cpu(key, iv, 12, aad, 20, out.data(), dec.data(), bytes, tag, 16) == guomi::Status::Ok);
+            bool eq_pt  = cpu_ok && (std::memcmp(in.data(), dec.data(), bytes) == 0);
+            n_checked = eq_pt ? N : 0;
+            n_attempted = N;
+            verified = eq_pt;
+        }
+    } else if (op == "sm4_gcm_batch") {
+        N = 16384;
+        const size_t L = 1024, A = 16;
+        payload_bytes = N * L;
+        std::vector<uint8_t> keys(N * 16), ivs(N * 12), aads(N * A), pts(N * L), cts(N * L, 0), tags(N * 16, 0);
+        std::vector<uint8_t> cts_ref(N * L, 0), tags_ref(N * 16, 0);
+        std::vector<size_t> aoff(N), alen(N, A), moff(N), mlen(N, L);
+        fill_prng_bytes(keys.data(), keys.size(), 0x534D344742000001ULL);
+        fill_prng_bytes(ivs.data(),  ivs.size(),  0x534D344742000002ULL);
+        fill_prng_bytes(aads.data(), aads.size(), 0x534D344742000003ULL);
+        fill_prng_bytes(pts.data(),  pts.size(),  0x534D344742000004ULL);
+        for (size_t i = 0; i < N; ++i) { aoff[i] = i * A; moff[i] = i * L; }
+        auto t0 = now();
+        ok = guomi::sm4::sm4_gcm_encrypt_batch_cuda(keys.data(), ivs.data(), aads.data(), aoff.data(), alen.data(),
+                                                    pts.data(), cts.data(), moff.data(), mlen.data(), tags.data(), 16, N);
+        auto t1 = now();
+        cold_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        verify_method = "cpu_ref_full";
+        if (ok) {
+            bool cpu_ok = (guomi::sm4::sm4_gcm_encrypt_batch_cpu(keys.data(), ivs.data(), aads.data(), aoff.data(), alen.data(),
+                                                                 pts.data(), cts_ref.data(), moff.data(), mlen.data(), tags_ref.data(), 16, N) == guomi::Status::Ok);
+            size_t ok_cnt = 0;
+            for (size_t i = 0; i < N; ++i) {
+                if (cpu_ok && std::memcmp(cts.data() + i * L, cts_ref.data() + i * L, L) == 0 &&
+                    std::memcmp(tags.data() + i * 16, tags_ref.data() + i * 16, 16) == 0) ++ok_cnt;
+            }
+            n_checked = ok_cnt;
+            n_attempted = N;
+            verified = (ok_cnt == N);
         }
     } else if (op == "sm4_ctr" || op == "sm4_ecb") {
         const size_t bytes = 64ULL << 20;
@@ -327,7 +405,7 @@ static int run_true_cold_single(const std::string& op) {
             }
         }
     } else {
-        fprintf(stderr, "Unknown --cold op: %s (supported: sm3, sm4_ctr, sm4_ecb, sm2_keygen, sm9_ibs_keygen, sm9_ibe_keygen, sm9_ka_keygen)\n",
+        fprintf(stderr, "Unknown --cold op: %s (supported: sm3, sm3_hmac, sm4_ctr, sm4_ecb, sm4_gcm, sm4_gcm_batch, sm2_keygen, sm9_ibs_keygen, sm9_ibe_keygen, sm9_ka_keygen)\n",
                 op.c_str());
         return 2;
     }
@@ -376,7 +454,7 @@ static int run_true_cold_single(const std::string& op) {
 
 static void print_e2e_usage(const char* prog) {
     printf("Usage: %s [--runs N] [--json path.jsonl] [--cold <op>]\n"
-           "  --cold ops: sm3, sm4_ctr, sm4_ecb, sm2_keygen, sm9_ibs_keygen, sm9_ibe_keygen, sm9_ka_keygen\n",
+           "  --cold ops: sm3, sm3_hmac, sm4_ctr, sm4_ecb, sm4_gcm, sm4_gcm_batch, sm2_keygen, sm9_ibs_keygen, sm9_ibe_keygen, sm9_ka_keygen\n",
            prog);
 }
 
@@ -580,6 +658,51 @@ int main(int argc, char** argv) {
                    ok_cnt, N, distinct ? 1 : 0, sm3_ok ? "PASS" : "FAIL");
             require_true(sm3_ok, "SM3 Full-Msg E2E output verification");
         }
+
+        // 1b. SM3-HMAC Shared-Key E2E (1024B x 65536 = 64 MiB, full 65,536/65,536 CPU ref verification!)
+        uint8_t hkey[32];
+        fill_prng_bytes(hkey, 32, 0x534D33484D414311ULL);
+        std::vector<uint8_t> mac_gpu(N * 32, 0), mac_cpu(N * 32, 0);
+        guomi::BenchLogRecord rec_hmac_s;
+        if (measure_e2e(rec_hmac_s, "SM3-HMAC Shared-Key E2E (1024B, 64 MiB)", N, N * L, default_runs, true, false, [&]() -> bool {
+            return guomi::sm3::hmac_messages_batch_cuda(hkey, 32, msgs.data(), offs.data(), lens.data(), mac_gpu.data(), N);
+        }, "T3", "SM3")) {
+            bool cpu_ok = (guomi::sm3::hmac_messages_batch_cpu(hkey, 32, msgs.data(), offs.data(), lens.data(), mac_cpu.data(), N) == guomi::Status::Ok);
+            size_t ok_cnt = 0;
+            for (size_t i = 0; i < N; ++i) {
+                if (cpu_ok && std::memcmp(mac_cpu.data() + i * 32, mac_gpu.data() + i * 32, 32) == 0) ++ok_cnt;
+            }
+            bool distinct = (std::memcmp(mac_gpu.data(), mac_gpu.data() + 32, 32) != 0);
+            bool hs_ok = (ok_cnt == N) && distinct;
+            commit_record(rec_hmac_s, hs_ok, "cpu_ref_full", ok_cnt, N, 0, false);
+            printf("  [E2E Check] SM3-HMAC Shared-Key CPU ref match: %zu/%zu full + distinct=%d : %s\n",
+                   ok_cnt, N, distinct ? 1 : 0, hs_ok ? "PASS" : "FAIL");
+            require_true(hs_ok, "SM3-HMAC Shared-Key E2E output verification");
+        }
+
+        // 1c. SM3-HMAC Multi-Key E2E (65,536 distinct 32B keys x 1024B = 64 MiB, full CPU ref verification!)
+        std::vector<uint8_t> mkeys(N * 32);
+        fill_prng_bytes(mkeys.data(), mkeys.size(), 0x534D33484D414322ULL);
+        std::vector<size_t> koffs(N), klens(N, 32);
+        for (size_t i = 0; i < N; ++i) koffs[i] = i * 32;
+        guomi::BenchLogRecord rec_hmac_m;
+        if (measure_e2e(rec_hmac_m, "SM3-HMAC Multi-Key E2E (1024B, 64 MiB)", N, N * L, default_runs, true, false, [&]() -> bool {
+            return guomi::sm3::hmac_multi_key_batch_cuda(mkeys.data(), koffs.data(), klens.data(),
+                                                         msgs.data(), offs.data(), lens.data(), mac_gpu.data(), N);
+        }, "T3", "SM3")) {
+            bool cpu_ok = (guomi::sm3::hmac_multi_key_batch_cpu(mkeys.data(), koffs.data(), klens.data(),
+                                                                msgs.data(), offs.data(), lens.data(), mac_cpu.data(), N) == guomi::Status::Ok);
+            size_t ok_cnt = 0;
+            for (size_t i = 0; i < N; ++i) {
+                if (cpu_ok && std::memcmp(mac_cpu.data() + i * 32, mac_gpu.data() + i * 32, 32) == 0) ++ok_cnt;
+            }
+            bool distinct = (std::memcmp(mac_gpu.data(), mac_gpu.data() + 32, 32) != 0);
+            bool hm_ok = (ok_cnt == N) && distinct;
+            commit_record(rec_hmac_m, hm_ok, "cpu_ref_full", ok_cnt, N, 0, false);
+            printf("  [E2E Check] SM3-HMAC Multi-Key CPU ref match: %zu/%zu full + distinct=%d : %s\n",
+                   ok_cnt, N, distinct ? 1 : 0, hm_ok ? "PASS" : "FAIL");
+            require_true(hm_ok, "SM3-HMAC Multi-Key E2E output verification");
+        }
     }
 
     // 2. SM4-CTR128 & SM4-ECB E2E (64 MiB SplitMix64 payload + 64-block CPU ref + full 64 MiB roundtrip)
@@ -636,6 +759,96 @@ int main(int argc, char** argv) {
             printf("  [E2E Check] SM4-ECB CPU ref=%zu/%zu blks + 64 MiB roundtrip=%d    : %s\n",
                    cpu_ok_blks, ref_blocks, eq_pt ? 1 : 0, ecb_ok ? "PASS" : "FAIL");
             require_true(ecb_ok, "SM4-ECB E2E CPU & roundtrip verification");
+        }
+
+        // 2c-2d. SM4-GCM Single-Stream AEAD Encrypt & Decrypt E2E (64 MiB, 1-key, full CPU ref + atomic tamper check!)
+        const uint8_t gcm_iv[12] = {0x00,0x00,0x12,0x34,0x56,0x78,0x00,0x00,0x00,0x00,0xab,0xcd};
+        const uint8_t gcm_aad[20] = {
+            0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xab,0xad,0xda,0xd2
+        };
+        uint8_t gcm_tag[16] = {0};
+        guomi::BenchLogRecord rec_gcm_e, rec_gcm_d;
+        bool ok_ge = measure_e2e(rec_gcm_e, "SM4-GCM Encrypt E2E (64 MiB, 1-key)", total_blocks, bytes, default_runs, true, false, [&]() -> bool {
+            return guomi::sm4::sm4_gcm_encrypt_cuda(key, gcm_iv, 12, gcm_aad, 20, in.data(), out.data(), bytes, gcm_tag, 16);
+        }, "T3", "SM4");
+        bool ok_gd = ok_ge && measure_e2e(rec_gcm_d, "SM4-GCM Decrypt E2E (64 MiB, 1-key)", total_blocks, bytes, default_runs, true, false, [&]() -> bool {
+            return guomi::sm4::sm4_gcm_decrypt_cuda(key, gcm_iv, 12, gcm_aad, 20, out.data(), dec.data(), bytes, gcm_tag, 16);
+        }, "T3", "SM4");
+        if (ok_gd) {
+            std::vector<uint8_t> cpu_dec(bytes, 0);
+            bool cpu_ok = (guomi::sm4::sm4_gcm_decrypt_cpu(key, gcm_iv, 12, gcm_aad, 20, out.data(), cpu_dec.data(), bytes, gcm_tag, 16) == guomi::Status::Ok)
+                       && (std::memcmp(in.data(), cpu_dec.data(), bytes) == 0);
+            bool gpu_rt = (std::memcmp(in.data(), dec.data(), bytes) == 0);
+            uint8_t bad_tag[16];
+            std::memcpy(bad_tag, gcm_tag, 16);
+            bad_tag[0] ^= 0x01u;
+            std::vector<uint8_t> sent(bytes, 0x5Au);
+            bool tamper_rej = !guomi::sm4::sm4_gcm_decrypt_cuda(key, gcm_iv, 12, gcm_aad, 20, out.data(), sent.data(), bytes, bad_tag, 16);
+            bool sent_clean = tamper_rej;
+            for (size_t k : {size_t(0), size_t(17), bytes / 2, bytes - 1}) {
+                if (sent[k] != 0x5Au) sent_clean = false;
+            }
+            bool gcm_ok = cpu_ok && gpu_rt && sent_clean;
+            commit_record(rec_gcm_e, gcm_ok, "cpu_ref_full+tamper", cpu_ok ? total_blocks : 0, total_blocks, gpu_rt ? total_blocks : 0, sent_clean);
+            commit_record(rec_gcm_d, gcm_ok, "cpu_ref_full+tamper", cpu_ok ? total_blocks : 0, total_blocks, gpu_rt ? total_blocks : 0, sent_clean);
+            printf("  [E2E Check] SM4-GCM 64 MiB CPU full=%d + GPU rt=%d + atomic tamper=%d : %s\n",
+                   cpu_ok ? 1 : 0, gpu_rt ? 1 : 0, sent_clean ? 1 : 0, gcm_ok ? "PASS" : "FAIL");
+            require_true(gcm_ok, "SM4-GCM Single-Stream E2E CPU & atomic tamper verification");
+        } else if (ok_ge) {
+            commit_record(rec_gcm_e, false, "cpu_ref_full+tamper", 0, total_blocks, 0, false);
+        }
+
+        // 2e-2f. SM4-GCM Batch Multi-Key AEAD Encrypt & Decrypt E2E (16,384 distinct keys x 1024B = 16 MiB!)
+        {
+            const size_t NB = 16384, LB = 1024, AB = 16;
+            const size_t b_bytes = NB * LB;
+            std::vector<uint8_t> bk(NB * 16), biv(NB * 12), baad(NB * AB), bpt(b_bytes), bct(b_bytes, 0), bdec(b_bytes, 0);
+            std::vector<uint8_t> btag(NB * 16, 0), bval(NB, 0);
+            std::vector<size_t> bao(NB), bal(NB, AB), bmo(NB), bml(NB, LB);
+            fill_prng_bytes(bk.data(),   bk.size(),   0x534D344742450001ULL);
+            fill_prng_bytes(biv.data(),  biv.size(),  0x534D344742450002ULL);
+            fill_prng_bytes(baad.data(), baad.size(), 0x534D344742450003ULL);
+            fill_prng_bytes(bpt.data(),  bpt.size(),  0x534D344742450004ULL);
+            for (size_t i = 0; i < NB; ++i) { bao[i] = i * AB; bmo[i] = i * LB; }
+
+            guomi::BenchLogRecord rec_gbe, rec_gbd;
+            bool ok_gbe = measure_e2e(rec_gbe, "SM4-GCM Batch Encrypt E2E (1024B, 16 MiB)", NB, b_bytes, default_runs, true, false, [&]() -> bool {
+                return guomi::sm4::sm4_gcm_encrypt_batch_cuda(bk.data(), biv.data(), baad.data(), bao.data(), bal.data(),
+                                                              bpt.data(), bct.data(), bmo.data(), bml.data(), btag.data(), 16, NB);
+            }, "T3", "SM4");
+            bool ok_gbd = ok_gbe && measure_e2e(rec_gbd, "SM4-GCM Batch Decrypt E2E (1024B, 16 MiB)", NB, b_bytes, default_runs, true, false, [&]() -> bool {
+                return guomi::sm4::sm4_gcm_decrypt_batch_cuda(bk.data(), biv.data(), baad.data(), bao.data(), bal.data(),
+                                                              bct.data(), bdec.data(), bmo.data(), bml.data(), btag.data(), 16, bval.data(), NB);
+            }, "T3", "SM4");
+            if (ok_gbd) {
+                std::vector<uint8_t> cpu_ct(b_bytes, 0), cpu_tag(NB * 16, 0);
+                bool cpu_ok = (guomi::sm4::sm4_gcm_encrypt_batch_cpu(bk.data(), biv.data(), baad.data(), bao.data(), bal.data(),
+                                                                     bpt.data(), cpu_ct.data(), bmo.data(), bml.data(), cpu_tag.data(), 16, NB) == guomi::Status::Ok);
+                size_t ok_cnt = 0, rt_cnt = 0;
+                for (size_t i = 0; i < NB; ++i) {
+                    if (cpu_ok && std::memcmp(bct.data() + i * LB, cpu_ct.data() + i * LB, LB) == 0 &&
+                        std::memcmp(btag.data() + i * 16, cpu_tag.data() + i * 16, 16) == 0) ++ok_cnt;
+                    if (bval[i] == 1u && std::memcmp(bdec.data() + i * LB, bpt.data() + i * LB, LB) == 0) ++rt_cnt;
+                }
+                // RUP-safe tamper check on packet 0
+                uint8_t t_tag[16], t_val = 1u;
+                std::memcpy(t_tag, btag.data(), 16);
+                t_tag[0] ^= 0x01u;
+                std::vector<uint8_t> t_pt(LB, 0xCCu);
+                size_t z0 = 0;
+                bool t_call = guomi::sm4::sm4_gcm_decrypt_batch_cuda(bk.data(), biv.data(), baad.data(), &z0, &AB,
+                                                                     bct.data(), t_pt.data(), &z0, &LB, t_tag, 16, &t_val, 1);
+                bool rup_zero = t_call && (t_val == 0u);
+                for (size_t j = 0; j < LB && rup_zero; ++j) if (t_pt[j] != 0u) rup_zero = false;
+                bool gb_ok = (ok_cnt == NB) && (rt_cnt == NB) && rup_zero;
+                commit_record(rec_gbe, gb_ok, "cpu_ref_full+tamper", ok_cnt, NB, rt_cnt, rup_zero);
+                commit_record(rec_gbd, gb_ok, "cpu_ref_full+tamper", ok_cnt, NB, rt_cnt, rup_zero);
+                printf("  [E2E Check] SM4-GCM Batch CPU=%zu/%zu + GPU rt=%zu/%zu + RUP tamper=%d : %s\n",
+                       ok_cnt, NB, rt_cnt, NB, rup_zero ? 1 : 0, gb_ok ? "PASS" : "FAIL");
+                require_true(gb_ok, "SM4-GCM Batch E2E CPU & RUP tamper verification");
+            } else if (ok_gbe) {
+                commit_record(rec_gbe, false, "cpu_ref_full+tamper", 0, NB, 0, false);
+            }
         }
     }
 
@@ -924,6 +1137,16 @@ int main(int argc, char** argv) {
             require_true(ok_n1, "N=1 SM3 CPU verification");
         }
 
+        if (measure_e2e(r_n1, "N=1 SM3-HMAC (1024B)", 1, 1024, default_runs, false, false, [&]() -> bool {
+            return guomi::sm3::hmac_messages_batch_cuda(key, 16, m1024.data(), &z0, &l1024, dig32.data(), 1);
+        }, "T3_N1", "SM3")) {
+            uint8_t ref[32];
+            guomi::sm3::sm3_hmac_cpu(key, 16, m1024.data(), l1024, ref);
+            bool ok_n1 = (std::memcmp(ref, dig32.data(), 32) == 0);
+            commit_record(r_n1, ok_n1, "cpu_ref_full", ok_n1 ? 1 : 0);
+            require_true(ok_n1, "N=1 SM3-HMAC CPU verification");
+        }
+
         if (measure_e2e(r_n1, "N=1 SM4-CTR128 (1024B)", 1, 1024, default_runs, false, false, [&]() -> bool {
             guomi::sm4::Sm4CtrState st;
             guomi::sm4::sm4_ctr_init(st, key, iv, guomi::sm4::CtrMode::CTR128);
@@ -950,6 +1173,29 @@ int main(int argc, char** argv) {
             bool ok_n1 = (ok_blks == 64);
             commit_record(r_n1, ok_n1, "cpu_ref_full", ok_blks, 64);
             require_true(ok_n1, "N=1 SM4-ECB CPU verification");
+        }
+
+        {
+            uint8_t n1_tag[16] = {0}, n1_ref_tag[16] = {0};
+            std::vector<uint8_t> n1_ct(1024, 0u), n1_dec(1024, 0u), n1_ref_ct(1024, 0u);
+            guomi::BenchLogRecord r_ge1, r_gd1;
+            bool ok_e1 = measure_e2e(r_ge1, "N=1 SM4-GCM Encrypt (1024B)", 1, 1024, default_runs, false, false, [&]() -> bool {
+                return guomi::sm4::sm4_gcm_encrypt_cuda(key, iv, 12, key, 16, m1024.data(), n1_ct.data(), 1024, n1_tag, 16);
+            }, "T3_N1", "SM4");
+            bool ok_d1 = ok_e1 && measure_e2e(r_gd1, "N=1 SM4-GCM Decrypt (1024B)", 1, 1024, default_runs, false, false, [&]() -> bool {
+                return guomi::sm4::sm4_gcm_decrypt_cuda(key, iv, 12, key, 16, n1_ct.data(), n1_dec.data(), 1024, n1_tag, 16);
+            }, "T3_N1", "SM4");
+            if (ok_d1) {
+                bool cpu_ok = (guomi::sm4::sm4_gcm_encrypt_cpu(key, iv, 12, key, 16, m1024.data(), n1_ref_ct.data(), 1024, n1_ref_tag, 16) == guomi::Status::Ok);
+                bool ok_n1 = cpu_ok && (std::memcmp(n1_ct.data(), n1_ref_ct.data(), 1024) == 0)
+                           && (std::memcmp(n1_tag, n1_ref_tag, 16) == 0)
+                           && (std::memcmp(n1_dec.data(), m1024.data(), 1024) == 0);
+                commit_record(r_ge1, ok_n1, "cpu_ref_full", ok_n1 ? 64 : 0, 64);
+                commit_record(r_gd1, ok_n1, "cpu_ref_full", ok_n1 ? 64 : 0, 64);
+                require_true(ok_n1, "N=1 SM4-GCM CPU verification");
+            } else if (ok_e1) {
+                commit_record(r_ge1, false, "cpu_ref_full", 0, 64);
+            }
         }
 
         uint8_t priv[32], pub[64], sig[64], sig_rt[64], der[80], ok2 = 0;

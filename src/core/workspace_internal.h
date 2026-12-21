@@ -52,6 +52,13 @@ struct GpuWorkspace::Impl {
     bool     sm9_ibe_has_gt   = false;
     bool     sm9_ibe_has_p1   = false;
 
+    // Persistent SM4-GCM per-key GHASH power & byte-table cache (~76 KiB; zero SM4 coupling)
+    uint8_t  sm4_gcm_key[16]        = {};
+    uint32_t sm4_gcm_umask[32][32]  = {};
+    uint8_t* sm4_gcm_dev            = nullptr;
+    size_t   sm4_gcm_cap            = 0;
+    bool     sm4_gcm_valid          = false;
+
     WorkspaceStats stats{};
 
     static inline size_t align256(size_t n) noexcept {
@@ -59,7 +66,7 @@ struct GpuWorkspace::Impl {
     }
 
     void update_device_watermark() noexcept {
-        size_t cur = dev_cap + secret_cap + sm9_ibs_cap + sm9_ibe_cap;
+        size_t cur = dev_cap + secret_cap + sm9_ibs_cap + sm9_ibe_cap + sm4_gcm_cap;
         stats.current_device_bytes = cur;
         if (cur > stats.peak_device_bytes) stats.peak_device_bytes = cur;
     }
@@ -74,6 +81,7 @@ struct GpuWorkspace::Impl {
     Status ensure_host_arena(size_t total_bytes);
     Status ensure_sm9_ibs_slab(size_t total_bytes);
     Status ensure_sm9_ibe_slab(size_t total_bytes);
+    Status ensure_sm4_gcm_slab(size_t total_bytes);
 
     void begin_dev_frame() noexcept    { dev_used = 0; }
     void begin_secret_frame() noexcept { secret_used = 0; }
@@ -111,6 +119,7 @@ struct GpuWorkspace::Impl {
 
     void scrub_secret_async() noexcept;
     void invalidate_sm9_caches() noexcept;
+    void invalidate_sm4_gcm_cache() noexcept;
     void release_all() noexcept;
 };
 

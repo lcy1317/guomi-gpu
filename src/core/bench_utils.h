@@ -22,7 +22,7 @@
 
 namespace guomi {
 
-static constexpr const char* GUOMI_VERSION_STR = "v13.1";
+static constexpr const char* GUOMI_VERSION_STR = "v13.2";
 
 #ifdef GUOMI_ENABLE_CUDA
 // Fatal check macro for standalone benchmarks and test harnesses only.

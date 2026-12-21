@@ -277,6 +277,8 @@ size_t default_crossover_threshold(OpKind op) noexcept {
         case OpKind::Sm9IbsVerify: return 32u;
         case OpKind::Sm9IbeEncap:  return 32u;
         case OpKind::Sm9IbeDecap:  return 32u;
+        case OpKind::Sm3Hmac:      return 512u;
+        case OpKind::Sm4Gcm:       return 4096u; // 64 KiB (16B blocks)
     }
     return 512u;
 }
@@ -368,6 +370,8 @@ const char* op_kind_name(OpKind op) noexcept {
         case OpKind::Sm9IbsVerify: return "sm9_ibs_verify";
         case OpKind::Sm9IbeEncap:  return "sm9_ibe_encap";
         case OpKind::Sm9IbeDecap:  return "sm9_ibe_decap";
+        case OpKind::Sm3Hmac:      return "sm3_hmac";
+        case OpKind::Sm4Gcm:       return "sm4_gcm";
     }
     return "unknown";
 }
@@ -375,8 +379,10 @@ const char* op_kind_name(OpKind op) noexcept {
 bool parse_op_kind(const std::string& name, OpKind& out) noexcept {
     std::string low = to_lower_ascii(name);
     if (low == "sm3" || low == "sm3_hash")                  { out = OpKind::Sm3Hash;      return true; }
+    if (low == "sm3_hmac" || low == "sm3-hmac" || low == "hmac_sm3") { out = OpKind::Sm3Hmac; return true; }
     if (low == "sm4_ctr" || low == "sm4-ctr")               { out = OpKind::Sm4Ctr;       return true; }
     if (low == "sm4_ecb" || low == "sm4-ecb")               { out = OpKind::Sm4Ecb;       return true; }
+    if (low == "sm4_gcm" || low == "sm4-gcm")               { out = OpKind::Sm4Gcm;       return true; }
     if (low == "sm2_sign" || low == "sm2-sign")             { out = OpKind::Sm2Sign;      return true; }
     if (low == "sm2_verify" || low == "sm2-verify")         { out = OpKind::Sm2Verify;    return true; }
     if (low == "sm9_ibs_sign" || low == "sm9-ibs-sign")     { out = OpKind::Sm9IbsSign;   return true; }
@@ -887,8 +893,8 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
 
     if (have_cal) {
         interpolate_curve(cal->points, batch_size, est_cpu_p50, est_cpu_p95, est_gpu_p50, est_gpu_p95);
-        // Scale SM3 time estimates when average message size differs from reference message size.
-        if (op == OpKind::Sm3Hash && batch_size > 0 && total_payload_bytes > 0 && cal->msg_bytes_ref > 0) {
+        // Scale SM3/SM3-HMAC time estimates when average message size differs from reference message size.
+        if ((op == OpKind::Sm3Hash || op == OpKind::Sm3Hmac) && batch_size > 0 && total_payload_bytes > 0 && cal->msg_bytes_ref > 0) {
             double avg_msg = (double)total_payload_bytes / (double)batch_size;
             double ratio = avg_msg / (double)cal->msg_bytes_ref;
             if (std::fabs(ratio - 1.0) > 1e-6) {
@@ -1066,7 +1072,7 @@ DispatchDecision DynamicDispatcher::select(OpKind op, size_t batch_size, size_t 
 
     // 6. Uncalibrated or cross-machine mismatched fallback
     bool use_gpu = (batch_size >= threshold);
-    if (op == OpKind::Sm3Hash && total_payload_bytes >= 512u * 1024u && batch_size >= 64u) {
+    if ((op == OpKind::Sm3Hash || op == OpKind::Sm3Hmac) && total_payload_bytes >= 512u * 1024u && batch_size >= 64u) {
         use_gpu = true;
     }
     dec.backend = use_gpu ? gpu_backend : BackendType::Cpu;

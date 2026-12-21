@@ -564,9 +564,10 @@ __aicore__ inline void sm3_compress_scalar(uint32_t V[8], const uint32_t W_in[16
     V[4] ^= E; V[5] ^= F; V[6] ^= G; V[7] ^= H;
 }
 
-__aicore__ inline void sm3_hash_one_gm(const __gm__ uint8_t* msg, uint64_t len, __gm__ uint8_t* out32) {
+__aicore__ inline void sm3_hash_from_iv_gm(const uint32_t init_iv[8], uint64_t prefix_bytes,
+                                           const __gm__ uint8_t* msg, uint64_t len, __gm__ uint8_t* out32) {
     uint32_t V[8];
-    for (int i = 0; i < 8; ++i) V[i] = SM3_IV[i];
+    for (int i = 0; i < 8; ++i) V[i] = init_iv[i];
     uint64_t pos = 0;
     uint32_t W[16];
     while (pos + 64ULL <= len) {
@@ -584,7 +585,7 @@ __aicore__ inline void sm3_hash_one_gm(const __gm__ uint8_t* msg, uint64_t len, 
     for (uint64_t i = 0; i < rem; ++i) tail[i] = msg[pos + i];
     tail[rem] = 0x80u;
     uint64_t pad_len = (rem < 56ULL) ? 64ULL : 128ULL;
-    uint64_t bit_len = len << 3;
+    uint64_t bit_len = (prefix_bytes + len) << 3;
     for (int i = 0; i < 8; ++i) {
         tail[pad_len - 8ULL + (uint64_t)i] = (uint8_t)(bit_len >> (56 - i * 8));
     }
@@ -602,6 +603,127 @@ __aicore__ inline void sm3_hash_one_gm(const __gm__ uint8_t* msg, uint64_t len, 
         out32[4 * i + 2] = (uint8_t)(V[i] >> 8);
         out32[4 * i + 3] = (uint8_t)(V[i]);
     }
+}
+
+__aicore__ inline void sm3_hash_one_gm(const __gm__ uint8_t* msg, uint64_t len, __gm__ uint8_t* out32) {
+    sm3_hash_from_iv_gm(SM3_IV, 0ULL, msg, len, out32);
+}
+
+__aicore__ inline void sm3_hmac_with_ivs_gm(const uint32_t ipad_iv[8], const uint32_t opad_iv[8],
+                                            const __gm__ uint8_t* msg, uint64_t len, __gm__ uint8_t* mac32) {
+    // Inner hash: SM3(ipad_iv, prefix=64B, msg)
+    uint32_t V[8];
+    for (int i = 0; i < 8; ++i) V[i] = ipad_iv[i];
+    uint64_t pos = 0;
+    uint32_t W[16];
+    while (pos + 64ULL <= len) {
+        for (int i = 0; i < 16; ++i) {
+            uint64_t o = pos + (uint64_t)i * 4ULL;
+            W[i] = ((uint32_t)msg[o] << 24) | ((uint32_t)msg[o + 1] << 16) |
+                   ((uint32_t)msg[o + 2] << 8) | (uint32_t)msg[o + 3];
+        }
+        sm3_compress_scalar(V, W);
+        pos += 64ULL;
+    }
+    uint8_t tail[128];
+    for (int i = 0; i < 128; ++i) tail[i] = 0;
+    uint64_t rem = len - pos;
+    for (uint64_t i = 0; i < rem; ++i) tail[i] = msg[pos + i];
+    tail[rem] = 0x80u;
+    uint64_t pad_len = (rem < 56ULL) ? 64ULL : 128ULL;
+    uint64_t bit_len = (64ULL + len) << 3;
+    for (int i = 0; i < 8; ++i) {
+        tail[pad_len - 8ULL + (uint64_t)i] = (uint8_t)(bit_len >> (56 - i * 8));
+    }
+    for (uint64_t p = 0; p < pad_len; p += 64ULL) {
+        for (int i = 0; i < 16; ++i) {
+            uint64_t o = p + (uint64_t)i * 4ULL;
+            W[i] = ((uint32_t)tail[o] << 24) | ((uint32_t)tail[o + 1] << 16) |
+                   ((uint32_t)tail[o + 2] << 8) | (uint32_t)tail[o + 3];
+        }
+        sm3_compress_scalar(V, W);
+    }
+    // Outer hash: SM3(opad_iv, prefix=64B, inner_digest[32B]) -> single compression block!
+    W[0] = V[0]; W[1] = V[1]; W[2] = V[2]; W[3] = V[3];
+    W[4] = V[4]; W[5] = V[5]; W[6] = V[6]; W[7] = V[7];
+    W[8] = 0x80000000u;
+    W[9] = 0u; W[10] = 0u; W[11] = 0u; W[12] = 0u; W[13] = 0u; W[14] = 0u; W[15] = 768u;
+    for (int i = 0; i < 8; ++i) V[i] = opad_iv[i];
+    sm3_compress_scalar(V, W);
+    for (int i = 0; i < 8; ++i) {
+        mac32[4 * i + 0] = (uint8_t)(V[i] >> 24);
+        mac32[4 * i + 1] = (uint8_t)(V[i] >> 16);
+        mac32[4 * i + 2] = (uint8_t)(V[i] >> 8);
+        mac32[4 * i + 3] = (uint8_t)(V[i]);
+    }
+}
+
+__aicore__ inline void sm3_hmac_one_gm(const __gm__ uint8_t* key, uint64_t key_len,
+                                       const __gm__ uint8_t* msg, uint64_t msg_len,
+                                       __gm__ uint8_t* mac32) {
+    uint32_t K0[16];
+    for (int i = 0; i < 16; ++i) K0[i] = 0u;
+    if (key_len > 64ULL) {
+        uint32_t V[8];
+        for (int i = 0; i < 8; ++i) V[i] = SM3_IV[i];
+        uint64_t pos = 0;
+        uint32_t W[16];
+        while (pos + 64ULL <= key_len) {
+            for (int i = 0; i < 16; ++i) {
+                uint64_t o = pos + (uint64_t)i * 4ULL;
+                W[i] = ((uint32_t)key[o] << 24) | ((uint32_t)key[o + 1] << 16) |
+                       ((uint32_t)key[o + 2] << 8) | (uint32_t)key[o + 3];
+            }
+            sm3_compress_scalar(V, W);
+            pos += 64ULL;
+        }
+        uint8_t tail[128];
+        for (int i = 0; i < 128; ++i) tail[i] = 0;
+        uint64_t rem = key_len - pos;
+        for (uint64_t i = 0; i < rem; ++i) tail[i] = key[pos + i];
+        tail[rem] = 0x80u;
+        uint64_t pad_len = (rem < 56ULL) ? 64ULL : 128ULL;
+        uint64_t bit_len = key_len << 3;
+        for (int i = 0; i < 8; ++i) tail[pad_len - 8ULL + (uint64_t)i] = (uint8_t)(bit_len >> (56 - i * 8));
+        for (uint64_t p = 0; p < pad_len; p += 64ULL) {
+            for (int i = 0; i < 16; ++i) {
+                uint64_t o = p + (uint64_t)i * 4ULL;
+                W[i] = ((uint32_t)tail[o] << 24) | ((uint32_t)tail[o + 1] << 16) |
+                       ((uint32_t)tail[o + 2] << 8) | (uint32_t)tail[o + 3];
+            }
+            sm3_compress_scalar(V, W);
+        }
+        for (int i = 0; i < 8; ++i) K0[i] = V[i];
+    } else {
+        uint8_t kb[64];
+        for (int i = 0; i < 64; ++i) kb[i] = 0;
+        for (uint64_t i = 0; i < key_len; ++i) kb[i] = key[i];
+        for (int i = 0; i < 16; ++i) {
+            K0[i] = ((uint32_t)kb[4 * i] << 24) | ((uint32_t)kb[4 * i + 1] << 16) |
+                    ((uint32_t)kb[4 * i + 2] << 8) | (uint32_t)kb[4 * i + 3];
+        }
+    }
+    uint32_t ipad_iv[8], opad_iv[8], W[16];
+    for (int i = 0; i < 8; ++i) { ipad_iv[i] = SM3_IV[i]; opad_iv[i] = SM3_IV[i]; }
+    for (int i = 0; i < 16; ++i) W[i] = K0[i] ^ 0x36363636u;
+    sm3_compress_scalar(ipad_iv, W);
+    for (int i = 0; i < 16; ++i) W[i] = K0[i] ^ 0x5c5c5c5cu;
+    sm3_compress_scalar(opad_iv, W);
+    sm3_hmac_with_ivs_gm(ipad_iv, opad_iv, msg, msg_len, mac32);
+}
+
+__aicore__ inline void sm3_build_idx_de_key(const LocalTensor<uint32_t>& idx_de, uint32_t kw) {
+    auto id_i = idx_de.ReinterpretCast<int32_t>();
+    uint32_t stride_b = kw * 4u;
+    for (uint32_t m = 0; m < 64u; ++m) idx_de.SetValue(m, m * stride_b);
+    pipe_barrier(PIPE_ALL);
+    Adds(id_i[64],  id_i[0], (int32_t)(64u * stride_b), 64);
+    Adds(id_i[128], id_i[0], (int32_t)(128u * stride_b), 64);
+    pipe_barrier(PIPE_V);
+    for (uint32_t w = 1u; w < kw; ++w) {
+        Adds(id_i[w * SM3_IO_M], id_i[0], (int32_t)(w * 4u), (int32_t)SM3_IO_M);
+    }
+    pipe_barrier(PIPE_V);
 }
 
 } // namespace
@@ -939,6 +1061,388 @@ extern "C" __global__ __aicore__ void k_sm3_var_msg_cann(GM_ADDR msgs_gm, GM_ADD
     DataCacheCleanAndInvalid<uint8_t, CacheLine::ENTIRE_DATA_CACHE>(gdig_t);
 }
 
+extern "C" __global__ __aicore__ void k_sm3_hmac_shared_uniform_cann(
+    GM_ADDR msgs_gm, GM_ADDR macs_gm, GM_ADDR ws_gm,
+    uint64_t n_msgs, uint64_t msg_len, uint32_t stride_l,
+    uint32_t ip0, uint32_t ip1, uint32_t ip2, uint32_t ip3,
+    uint32_t ip4, uint32_t ip5, uint32_t ip6, uint32_t ip7,
+    uint32_t op0, uint32_t op1, uint32_t op2, uint32_t op3,
+    uint32_t op4, uint32_t op5, uint32_t op6, uint32_t op7) {
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    TPipe pipe;
+    // UB: 96(S) + 36(sc) + 48(wio) + 2(opad_iv) + 4(outIdx) = 186.0 KB < 192 KB!
+    TBuf<TPosition::VECCALC> sBuf, scBuf, wioBuf, ivBuf, outIdxBuf;
+    pipe.InitBuffer(sBuf,      8 * SM3_MAX_L * 4);
+    pipe.InitBuffer(scBuf,     3 * SM3_MAX_L * 4);
+    pipe.InitBuffer(wioBuf,    4 * SM3_MAX_L * 4);
+    pipe.InitBuffer(ivBuf,     8 * 256);
+    pipe.InitBuffer(outIdxBuf, SM3_OUT_M * 8 * 4);
+
+    auto S   = sBuf.Get<uint32_t>();
+    auto sc  = scBuf.Get<uint32_t>();
+    auto wio = wioBuf.Get<uint32_t>();
+    auto s0 = sc[0], s1 = sc[SM3_MAX_L], s2 = sc[2 * SM3_MAX_L];
+    auto wA = wio[0], wB = wio[SM3_MAX_L], wC = wio[2 * SM3_MAX_L], wD = wio[3 * SM3_MAX_L];
+    auto opIvs = ivBuf.Get<uint32_t>();
+    auto idx_out = outIdxBuf.Get<uint32_t>();
+
+    const uint32_t ipad_iv[8] = {ip0, ip1, ip2, ip3, ip4, ip5, ip6, ip7};
+    const uint32_t opad_iv[8] = {op0, op1, op2, op3, op4, op5, op6, op7};
+    for (uint32_t i = 0; i < 8u; ++i) Duplicate(opIvs[i * 64u], opad_iv[i], 64);
+    sm3_build_idx_out_128(idx_out);
+    pipe_barrier(PIPE_ALL);
+
+    uint64_t blk = GetBlockIdx();
+    uint64_t bnum = GetBlockNum();
+    GlobalTensor<uint32_t> gmsg, gout, gW, gV, gIdxDe;
+    gmsg.SetGlobalBuffer((__gm__ uint32_t*)msgs_gm, (n_msgs * msg_len + 3ULL) / 4ULL);
+    gout.SetGlobalBuffer((__gm__ uint32_t*)macs_gm, n_msgs * 8ULL);
+    uint64_t ws_stride = (uint64_t)guomi::sm3::cann_impl::SM3_L2_SLOTS * stride_l + 3072ULL;
+    uint64_t ws_off = blk * ws_stride;
+    gW.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off, 16ULL * stride_l);
+    gV.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off + 16ULL * stride_l, 8ULL * stride_l);
+    gIdxDe.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off + (uint64_t)guomi::sm3::cann_impl::SM3_L2_SLOTS * stride_l, SM3_IO_M * 16u);
+    sm3_build_idx_de_192(wD);
+    pipe_barrier(PIPE_ALL);
+    DataCopy(gIdxDe, wD, SM3_IO_M * 16u);
+    pipe_barrier(PIPE_ALL);
+
+    uint64_t core_start = 0, core_end = 0, tail_start = 0;
+    if ((msg_len % 64ULL) == 0ULL && msg_len > 0ULL && n_msgs >= 64ULL) {
+        sm3_partition_64(n_msgs, blk, bnum, core_start, core_end, tail_start);
+    }
+
+    uint64_t n_data_blks = msg_len / 64ULL;
+    uint64_t bit_len_in = (64ULL + msg_len) << 3;
+    uint32_t W_pad[68], Wp_pad[64];
+    W_pad[0] = 0x80000000u;
+    for (int i = 1; i < 14; ++i) W_pad[i] = 0u;
+    W_pad[14] = (uint32_t)(bit_len_in >> 32);
+    W_pad[15] = (uint32_t)(bit_len_in & 0xFFFFFFFFULL);
+    for (int j = 16; j < 68; ++j) {
+        uint32_t x = W_pad[j - 16] ^ W_pad[j - 9] ^ rotl32_s(W_pad[j - 3], 15u);
+        uint32_t p1 = x ^ rotl32_s(x, 15u) ^ rotl32_s(x, 23u);
+        W_pad[j] = p1 ^ rotl32_s(W_pad[j - 13], 7u) ^ W_pad[j - 6];
+    }
+    for (int j = 0; j < 64; ++j) Wp_pad[j] = W_pad[j] ^ W_pad[j + 4];
+
+    uint64_t stride_blks = (msg_len >= 64ULL) ? ((msg_len - 64ULL) / 32ULL) : 0ULL;
+    bool can_strided_dma = (stride_blks <= 65535ULL);
+
+    for (uint64_t base_m = core_start; base_m < core_end; base_m += stride_l) {
+        uint32_t cur_l = (uint32_t)((core_end - base_m < stride_l) ? (core_end - base_m) : stride_l);
+        for (uint32_t i = 0; i < 8u; ++i) Duplicate(S[i * SM3_MAX_L], ipad_iv[i], cur_l);
+        pipe_barrier(PIPE_ALL);
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(gV[(uint64_t)i * stride_l], S[i * SM3_MAX_L], cur_l);
+        pipe_barrier(PIPE_ALL);
+
+        for (uint64_t b = 0; b < n_data_blks; ++b) {
+            DataCopy(wD, gIdxDe, SM3_IO_M * 16u);
+            uint32_t first_cnt = (cur_l < SM3_IO_M) ? cur_l : SM3_IO_M;
+            sm3_load_uniform_chunk(wA, gmsg, base_m, b, n_data_blks, first_cnt, stride_blks, can_strided_dma);
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+
+            uint32_t q = 0u;
+            for (uint32_t off = 0u; off < cur_l; off += SM3_IO_M, ++q) {
+                uint32_t cnt = (cur_l - off < SM3_IO_M) ? (cur_l - off) : SM3_IO_M;
+                uint32_t p = q & 1u, pn = p ^ 1u;
+                uint32_t next_off = off + SM3_IO_M;
+                if (next_off < cur_l) {
+                    uint32_t ncnt = (cur_l - next_off < SM3_IO_M) ? (cur_l - next_off) : SM3_IO_M;
+                    if (q >= 1u) WaitFlag<HardEvent::V_MTE2>(pn ? EVENT_ID1 : EVENT_ID0);
+                    sm3_load_uniform_chunk(pn ? wB : wA, gmsg, base_m + next_off, b, n_data_blks, ncnt, stride_blks, can_strided_dma);
+                    SetFlag<HardEvent::MTE2_V>(pn ? EVENT_ID1 : EVENT_ID0);
+                }
+                WaitFlag<HardEvent::MTE2_V>(p ? EVENT_ID1 : EVENT_ID0);
+                if (q >= 2u) WaitFlag<HardEvent::MTE3_V>(p ? EVENT_ID3 : EVENT_ID2);
+                sm3_transpose_bswap_store_192_pp(p ? wB : wA, p ? s2 : wC, s0, s1, wD,
+                                                 gW, stride_l, off, cnt,
+                                                 (off + 2u * SM3_IO_M < cur_l), p ? EVENT_ID1 : EVENT_ID0,
+                                                 (off + 2u * SM3_IO_M < cur_l), p ? EVENT_ID3 : EVENT_ID2);
+            }
+            pipe_barrier(PIPE_ALL);
+
+            sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+            sm3_dm_xor_l2_n(S, gV, stride_l, wA, wB, s0, cur_l, true);
+        }
+
+        // Inner final padding block -> S[0..7] holds inner digest in host order!
+        sm3_run64_constW_n(S, W_pad, Wp_pad, s0, s1, s2, wA, wB, cur_l);
+        sm3_dm_xor_l2_n(S, gV, stride_l, wA, wB, s0, cur_l, false);
+
+        // Outer block: W[0..7]=H_in, W[8]=0x80000000, W[9..14]=0, W[15]=768
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(gW[(uint64_t)i * stride_l], S[i * SM3_MAX_L], cur_l);
+        Duplicate(wA, 0x80000000u, cur_l);
+        Duplicate(wB, 0u, cur_l);
+        Duplicate(wC, 768u, cur_l);
+        pipe_barrier(PIPE_ALL);
+        DataCopy(gW[(uint64_t)8u * stride_l], wA, cur_l);
+        for (uint32_t i = 9u; i < 15u; ++i) DataCopy(gW[(uint64_t)i * stride_l], wB, cur_l);
+        DataCopy(gW[(uint64_t)15u * stride_l], wC, cur_l);
+        for (uint32_t i = 0; i < 8u; ++i) Duplicate(S[i * SM3_MAX_L], opad_iv[i], cur_l);
+        pipe_barrier(PIPE_ALL);
+
+        sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+        for (uint32_t i = 0; i < 8u; ++i) {
+            xor_bcast_inplace_n(S[i * SM3_MAX_L], opIvs[i * 64u], s0, cur_l);
+            bswap32_fast_inplace(S[i * SM3_MAX_L], s0, s1, cur_l);
+        }
+        sm3_store_digests_aos(S, wA, wB, idx_out, gout, base_m, cur_l);
+    }
+
+    if (blk == 0 && tail_start < n_msgs) {
+        const __gm__ uint8_t* gmsg_u8 = (const __gm__ uint8_t*)msgs_gm;
+        __gm__ uint8_t* gmac_u8 = (__gm__ uint8_t*)macs_gm;
+        for (uint64_t m = tail_start; m < n_msgs; ++m) {
+            sm3_hmac_with_ivs_gm(ipad_iv, opad_iv, gmsg_u8 + m * msg_len, msg_len, gmac_u8 + m * 32ULL);
+        }
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gout);
+    }
+}
+
+extern "C" __global__ __aicore__ void k_sm3_hmac_multikey_uniform_cann(
+    GM_ADDR keys_gm, GM_ADDR msgs_gm, GM_ADDR macs_gm, GM_ADDR ws_gm,
+    uint64_t n_msgs, uint64_t key_len, uint64_t msg_len, uint32_t stride_l) {
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    TPipe pipe;
+    // UB: 96(S) + 36(sc) + 48(wio) + 2.5(ivs+consts) + 4(outIdx) = 186.5 KB < 192 KB!
+    TBuf<TPosition::VECCALC> sBuf, scBuf, wioBuf, ivBuf, outIdxBuf;
+    pipe.InitBuffer(sBuf,      8 * SM3_MAX_L * 4);
+    pipe.InitBuffer(scBuf,     3 * SM3_MAX_L * 4);
+    pipe.InitBuffer(wioBuf,    4 * SM3_MAX_L * 4);
+    pipe.InitBuffer(ivBuf,     10 * 256);
+    pipe.InitBuffer(outIdxBuf, SM3_OUT_M * 8 * 4);
+
+    auto S   = sBuf.Get<uint32_t>();
+    auto sc  = scBuf.Get<uint32_t>();
+    auto wio = wioBuf.Get<uint32_t>();
+    auto s0 = sc[0], s1 = sc[SM3_MAX_L], s2 = sc[2 * SM3_MAX_L];
+    auto wA = wio[0], wB = wio[SM3_MAX_L], wC = wio[2 * SM3_MAX_L], wD = wio[3 * SM3_MAX_L];
+    auto ivs = ivBuf.Get<uint32_t>();
+    auto c5c = ivs[8 * 64u];
+    auto c36 = ivs[9 * 64u];
+    auto idx_out = outIdxBuf.Get<uint32_t>();
+
+    for (uint32_t i = 0; i < 8u; ++i) Duplicate(ivs[i * 64u], SM3_IV[i], 64);
+    Duplicate(c5c, 0x5c5c5c5cu, 64);
+    Duplicate(c36, 0x36363636u, 64);
+    sm3_build_idx_out_128(idx_out);
+    pipe_barrier(PIPE_ALL);
+
+    uint64_t blk = GetBlockIdx();
+    uint64_t bnum = GetBlockNum();
+    uint32_t kw = (uint32_t)(key_len / 4ULL);
+    GlobalTensor<uint32_t> gkey, gmsg, gout, gW, gV, gOpadV, gIdxDe;
+    gkey.SetGlobalBuffer((__gm__ uint32_t*)keys_gm, (n_msgs * key_len + 3ULL) / 4ULL);
+    gmsg.SetGlobalBuffer((__gm__ uint32_t*)msgs_gm, (n_msgs * msg_len + 3ULL) / 4ULL);
+    gout.SetGlobalBuffer((__gm__ uint32_t*)macs_gm, n_msgs * 8ULL);
+    uint64_t ws_stride = (uint64_t)guomi::sm3::cann_impl::SM3_L2_SLOTS * stride_l + 3072ULL;
+    uint64_t ws_off = blk * ws_stride;
+    gW.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off, 16ULL * stride_l);
+    gV.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off + 16ULL * stride_l, 8ULL * stride_l);
+    gOpadV.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off + 24ULL * stride_l, 8ULL * stride_l);
+    gIdxDe.SetGlobalBuffer((__gm__ uint32_t*)ws_gm + ws_off + (uint64_t)guomi::sm3::cann_impl::SM3_L2_SLOTS * stride_l, SM3_IO_M * 16u);
+    sm3_build_idx_de_192(wD);
+    pipe_barrier(PIPE_ALL);
+    DataCopy(gIdxDe, wD, SM3_IO_M * 16u);
+    pipe_barrier(PIPE_ALL);
+
+    uint64_t core_start = 0, core_end = 0, tail_start = 0;
+    if ((msg_len % 64ULL) == 0ULL && msg_len > 0ULL && kw >= 1u && kw <= 16u && (key_len % 4ULL) == 0ULL && n_msgs >= 64ULL) {
+        sm3_partition_64(n_msgs, blk, bnum, core_start, core_end, tail_start);
+    }
+
+    uint64_t n_data_blks = msg_len / 64ULL;
+    uint64_t bit_len_in = (64ULL + msg_len) << 3;
+    uint32_t W_pad[68], Wp_pad[64];
+    W_pad[0] = 0x80000000u;
+    for (int i = 1; i < 14; ++i) W_pad[i] = 0u;
+    W_pad[14] = (uint32_t)(bit_len_in >> 32);
+    W_pad[15] = (uint32_t)(bit_len_in & 0xFFFFFFFFULL);
+    for (int j = 16; j < 68; ++j) {
+        uint32_t x = W_pad[j - 16] ^ W_pad[j - 9] ^ rotl32_s(W_pad[j - 3], 15u);
+        uint32_t p1 = x ^ rotl32_s(x, 15u) ^ rotl32_s(x, 23u);
+        W_pad[j] = p1 ^ rotl32_s(W_pad[j - 13], 7u) ^ W_pad[j - 6];
+    }
+    for (int j = 0; j < 64; ++j) Wp_pad[j] = W_pad[j] ^ W_pad[j + 4];
+
+    uint64_t stride_blks = (msg_len >= 64ULL) ? ((msg_len - 64ULL) / 32ULL) : 0ULL;
+    bool can_strided_dma = (stride_blks <= 65535ULL);
+
+    for (uint64_t base_m = core_start; base_m < core_end; base_m += stride_l) {
+        uint32_t cur_l = (uint32_t)((core_end - base_m < stride_l) ? (core_end - base_m) : stride_l);
+
+        // Step 1: Load per-message keys -> transpose & bswap -> XOR 0x5c -> gW[0..kw-1]
+        sm3_build_idx_de_key(wD, kw);
+        for (uint32_t off = 0u; off < cur_l; off += SM3_IO_M) {
+            uint32_t cnt = (cur_l - off < SM3_IO_M) ? (cur_l - off) : SM3_IO_M;
+            DataCopy(wA, gkey[(base_m + off) * (uint64_t)kw], cnt * kw);
+            pipe_barrier(PIPE_ALL);
+            for (uint32_t w = 0u; w < kw; ++w) {
+                Gather(wC[w * cnt], wA, wD[w * SM3_IO_M], 0u, cnt);
+            }
+            bswap32_fast_inplace(wC, s0, s1, cnt * kw);
+            xor_bcast_inplace_n(wC, c5c, s0, cnt * kw);
+            pipe_barrier(PIPE_ALL);
+            DataCopyParams sp((uint16_t)kw, (uint16_t)(cnt / 8u), (uint16_t)0u, (uint16_t)((stride_l - cnt) / 8u));
+            DataCopy(gW[off], wC, sp);
+            pipe_barrier(PIPE_ALL);
+        }
+        if (kw < 16u) {
+            Duplicate(wC, 0x5c5c5c5cu, cur_l);
+            pipe_barrier(PIPE_ALL);
+            for (uint32_t w = kw; w < 16u; ++w) DataCopy(gW[(uint64_t)w * stride_l], wC, cur_l);
+            pipe_barrier(PIPE_ALL);
+        }
+        // Compute opad_iv = Compress(SM3_IV, K^0x5c) -> store to gOpadV[0..7]
+        for (uint32_t i = 0; i < 8u; ++i) Duplicate(S[i * SM3_MAX_L], SM3_IV[i], cur_l);
+        pipe_barrier(PIPE_ALL);
+        sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+        for (uint32_t i = 0; i < 8u; ++i) xor_bcast_inplace_n(S[i * SM3_MAX_L], ivs[i * 64u], s0, cur_l);
+        pipe_barrier(PIPE_ALL);
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(gOpadV[(uint64_t)i * stride_l], S[i * SM3_MAX_L], cur_l);
+        pipe_barrier(PIPE_ALL);
+
+        // Step 2: Reload keys -> transpose & bswap -> XOR 0x36 -> gW[0..kw-1] (sm3_run64_l2_n mutates gW in-place!)
+        sm3_build_idx_de_key(wD, kw);
+        for (uint32_t off = 0u; off < cur_l; off += SM3_IO_M) {
+            uint32_t cnt = (cur_l - off < SM3_IO_M) ? (cur_l - off) : SM3_IO_M;
+            DataCopy(wA, gkey[(base_m + off) * (uint64_t)kw], cnt * kw);
+            pipe_barrier(PIPE_ALL);
+            for (uint32_t w = 0u; w < kw; ++w) {
+                Gather(wC[w * cnt], wA, wD[w * SM3_IO_M], 0u, cnt);
+            }
+            bswap32_fast_inplace(wC, s0, s1, cnt * kw);
+            xor_bcast_inplace_n(wC, c36, s0, cnt * kw);
+            pipe_barrier(PIPE_ALL);
+            DataCopyParams sp((uint16_t)kw, (uint16_t)(cnt / 8u), (uint16_t)0u, (uint16_t)((stride_l - cnt) / 8u));
+            DataCopy(gW[off], wC, sp);
+            pipe_barrier(PIPE_ALL);
+        }
+        if (kw < 16u) {
+            Duplicate(wC, 0x36363636u, cur_l);
+            pipe_barrier(PIPE_ALL);
+            for (uint32_t w = kw; w < 16u; ++w) DataCopy(gW[(uint64_t)w * stride_l], wC, cur_l);
+            pipe_barrier(PIPE_ALL);
+        }
+        // Compute ipad_iv = Compress(SM3_IV, K^0x36) -> keep in S & store to gV[0..7]
+        for (uint32_t i = 0; i < 8u; ++i) Duplicate(S[i * SM3_MAX_L], SM3_IV[i], cur_l);
+        pipe_barrier(PIPE_ALL);
+        sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+        for (uint32_t i = 0; i < 8u; ++i) xor_bcast_inplace_n(S[i * SM3_MAX_L], ivs[i * 64u], s0, cur_l);
+        pipe_barrier(PIPE_ALL);
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(gV[(uint64_t)i * stride_l], S[i * SM3_MAX_L], cur_l);
+        pipe_barrier(PIPE_ALL);
+
+        // Step 3: Inner message blocks
+        for (uint64_t b = 0; b < n_data_blks; ++b) {
+            DataCopy(wD, gIdxDe, SM3_IO_M * 16u);
+            uint32_t first_cnt = (cur_l < SM3_IO_M) ? cur_l : SM3_IO_M;
+            sm3_load_uniform_chunk(wA, gmsg, base_m, b, n_data_blks, first_cnt, stride_blks, can_strided_dma);
+            SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+
+            uint32_t q = 0u;
+            for (uint32_t off = 0u; off < cur_l; off += SM3_IO_M, ++q) {
+                uint32_t cnt = (cur_l - off < SM3_IO_M) ? (cur_l - off) : SM3_IO_M;
+                uint32_t p = q & 1u, pn = p ^ 1u;
+                uint32_t next_off = off + SM3_IO_M;
+                if (next_off < cur_l) {
+                    uint32_t ncnt = (cur_l - next_off < SM3_IO_M) ? (cur_l - next_off) : SM3_IO_M;
+                    if (q >= 1u) WaitFlag<HardEvent::V_MTE2>(pn ? EVENT_ID1 : EVENT_ID0);
+                    sm3_load_uniform_chunk(pn ? wB : wA, gmsg, base_m + next_off, b, n_data_blks, ncnt, stride_blks, can_strided_dma);
+                    SetFlag<HardEvent::MTE2_V>(pn ? EVENT_ID1 : EVENT_ID0);
+                }
+                WaitFlag<HardEvent::MTE2_V>(p ? EVENT_ID1 : EVENT_ID0);
+                if (q >= 2u) WaitFlag<HardEvent::MTE3_V>(p ? EVENT_ID3 : EVENT_ID2);
+                sm3_transpose_bswap_store_192_pp(p ? wB : wA, p ? s2 : wC, s0, s1, wD,
+                                                 gW, stride_l, off, cnt,
+                                                 (off + 2u * SM3_IO_M < cur_l), p ? EVENT_ID1 : EVENT_ID0,
+                                                 (off + 2u * SM3_IO_M < cur_l), p ? EVENT_ID3 : EVENT_ID2);
+            }
+            pipe_barrier(PIPE_ALL);
+
+            sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+            sm3_dm_xor_l2_n(S, gV, stride_l, wA, wB, s0, cur_l, true);
+        }
+
+        // Step 4: Inner padding block
+        sm3_run64_constW_n(S, W_pad, Wp_pad, s0, s1, s2, wA, wB, cur_l);
+        sm3_dm_xor_l2_n(S, gV, stride_l, wA, wB, s0, cur_l, false);
+
+        // Step 5: Outer block using gOpadV[0..7]
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(gW[(uint64_t)i * stride_l], S[i * SM3_MAX_L], cur_l);
+        Duplicate(wA, 0x80000000u, cur_l);
+        Duplicate(wB, 0u, cur_l);
+        Duplicate(wC, 768u, cur_l);
+        pipe_barrier(PIPE_ALL);
+        DataCopy(gW[(uint64_t)8u * stride_l], wA, cur_l);
+        for (uint32_t i = 9u; i < 15u; ++i) DataCopy(gW[(uint64_t)i * stride_l], wB, cur_l);
+        DataCopy(gW[(uint64_t)15u * stride_l], wC, cur_l);
+        for (uint32_t i = 0; i < 8u; ++i) DataCopy(S[i * SM3_MAX_L], gOpadV[(uint64_t)i * stride_l], cur_l);
+        pipe_barrier(PIPE_ALL);
+
+        sm3_run64_l2_n(S, s0, s1, s2, wA, wB, wC, wD, gW, stride_l, cur_l);
+        sm3_dm_xor_l2_n(S, gOpadV, stride_l, wA, wB, s0, cur_l, false);
+
+        for (uint32_t i = 0; i < 8u; ++i) {
+            bswap32_fast_inplace(S[i * SM3_MAX_L], s0, s1, cur_l);
+        }
+        sm3_store_digests_aos(S, wA, wB, idx_out, gout, base_m, cur_l);
+    }
+
+    if (blk == 0 && tail_start < n_msgs) {
+        const __gm__ uint8_t* gkey_u8 = (const __gm__ uint8_t*)keys_gm;
+        const __gm__ uint8_t* gmsg_u8 = (const __gm__ uint8_t*)msgs_gm;
+        __gm__ uint8_t* gmac_u8 = (__gm__ uint8_t*)macs_gm;
+        for (uint64_t m = tail_start; m < n_msgs; ++m) {
+            sm3_hmac_one_gm(gkey_u8 + m * key_len, key_len, gmsg_u8 + m * msg_len, msg_len, gmac_u8 + m * 32ULL);
+        }
+        DataCacheCleanAndInvalid<uint32_t, CacheLine::ENTIRE_DATA_CACHE>(gout);
+    }
+}
+
+extern "C" __global__ __aicore__ void k_sm3_hmac_var_cann(
+    GM_ADDR keys_gm, GM_ADDR koffs_gm, GM_ADDR klens_gm,
+    GM_ADDR msgs_gm, GM_ADDR moffs_gm, GM_ADDR mlens_gm,
+    GM_ADDR macs_gm, uint64_t n_msgs, uint32_t shared_key_flag,
+    uint32_t ip0, uint32_t ip1, uint32_t ip2, uint32_t ip3,
+    uint32_t ip4, uint32_t ip5, uint32_t ip6, uint32_t ip7,
+    uint32_t op0, uint32_t op1, uint32_t op2, uint32_t op3,
+    uint32_t op4, uint32_t op5, uint32_t op6, uint32_t op7) {
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    uint64_t blk = GetBlockIdx();
+    uint64_t bnum = GetBlockNum();
+    const __gm__ uint8_t* gkeys  = (const __gm__ uint8_t*)keys_gm;
+    const __gm__ uint64_t* gkoffs = (const __gm__ uint64_t*)koffs_gm;
+    const __gm__ uint64_t* gklens = (const __gm__ uint64_t*)klens_gm;
+    const __gm__ uint8_t* gmsgs  = (const __gm__ uint8_t*)msgs_gm;
+    const __gm__ uint64_t* gmoffs = (const __gm__ uint64_t*)moffs_gm;
+    const __gm__ uint64_t* gmlens = (const __gm__ uint64_t*)mlens_gm;
+    __gm__ uint8_t* gmacs = (__gm__ uint8_t*)macs_gm;
+    const uint32_t ipad_iv[8] = {ip0, ip1, ip2, ip3, ip4, ip5, ip6, ip7};
+    const uint32_t opad_iv[8] = {op0, op1, op2, op3, op4, op5, op6, op7};
+    // Process in pairs of 2 messages (2 x 32B = 64B cacheline!) so AIV cores NEVER share a scalar L1D cacheline!
+    uint64_t n_pairs = (n_msgs + 1ULL) / 2ULL;
+    for (uint64_t p = blk; p < n_pairs; p += bnum) {
+        for (uint64_t k = 0ULL; k < 2ULL; ++k) {
+            uint64_t m = p * 2ULL + k;
+            if (m >= n_msgs) break;
+            uint64_t mlen = gmlens[m];
+            uint64_t moff = (mlen > 0) ? gmoffs[m] : 0ULL;
+            if (shared_key_flag) {
+                sm3_hmac_with_ivs_gm(ipad_iv, opad_iv, gmsgs + moff, mlen, gmacs + m * 32ULL);
+            } else {
+                uint64_t klen = gklens[m];
+                uint64_t koff = (klen > 0) ? gkoffs[m] : 0ULL;
+                sm3_hmac_one_gm(gkeys + koff, klen, gmsgs + moff, mlen, gmacs + m * 32ULL);
+            }
+        }
+    }
+    GlobalTensor<uint8_t> gmac_t;
+    gmac_t.SetGlobalBuffer((__gm__ uint8_t*)macs_gm, n_msgs * 32ULL);
+    DataCacheCleanAndInvalid<uint8_t, CacheLine::ENTIRE_DATA_CACHE>(gmac_t);
+}
+
 extern "C" __global__ __aicore__ void k_sm3_fill_random_cann(GM_ADDR dst_gm, uint64_t n_u32, uint32_t seed) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     TPipe pipe;
@@ -1016,6 +1520,43 @@ void launch_sm3_var_msg(const void* d_msgs, const void* d_offsets, const void* d
         (uint8_t*)const_cast<void*>(d_offsets),
         (uint8_t*)const_cast<void*>(d_lengths),
         (uint8_t*)d_digests32, n_msgs);
+}
+
+void launch_sm3_hmac_shared_uniform(const void* d_msgs, void* d_macs32, void* d_l2_ws,
+                                    uint64_t n_msgs, uint64_t msg_len,
+                                    const uint32_t ipad_iv[8], const uint32_t opad_iv[8],
+                                    int n_cores, aclrtStream stream) {
+    uint32_t blocks = 1u, stride_l = 64u;
+    (void)sm3_l2_ws_bytes(n_msgs, n_cores, blocks, stride_l);
+    k_sm3_hmac_shared_uniform_cann<<<blocks, nullptr, stream>>>(
+        (uint8_t*)const_cast<void*>(d_msgs), (uint8_t*)d_macs32, (uint8_t*)d_l2_ws,
+        n_msgs, msg_len, stride_l,
+        ipad_iv[0], ipad_iv[1], ipad_iv[2], ipad_iv[3], ipad_iv[4], ipad_iv[5], ipad_iv[6], ipad_iv[7],
+        opad_iv[0], opad_iv[1], opad_iv[2], opad_iv[3], opad_iv[4], opad_iv[5], opad_iv[6], opad_iv[7]);
+}
+
+void launch_sm3_hmac_multikey_uniform(const void* d_keys, const void* d_msgs, void* d_macs32, void* d_l2_ws,
+                                      uint64_t n_msgs, uint64_t key_len, uint64_t msg_len,
+                                      int n_cores, aclrtStream stream) {
+    uint32_t blocks = 1u, stride_l = 64u;
+    (void)sm3_l2_ws_bytes(n_msgs, n_cores, blocks, stride_l);
+    k_sm3_hmac_multikey_uniform_cann<<<blocks, nullptr, stream>>>(
+        (uint8_t*)const_cast<void*>(d_keys), (uint8_t*)const_cast<void*>(d_msgs),
+        (uint8_t*)d_macs32, (uint8_t*)d_l2_ws, n_msgs, key_len, msg_len, stride_l);
+}
+
+void launch_sm3_hmac_var(const void* d_keys, const void* d_koffs, const void* d_klens,
+                         const void* d_msgs, const void* d_moffs, const void* d_mlens,
+                         void* d_macs32, uint64_t n_msgs, uint32_t shared_key_flag,
+                         const uint32_t ipad_iv[8], const uint32_t opad_iv[8],
+                         int n_cores, aclrtStream stream) {
+    uint32_t blocks = (n_msgs < (uint64_t)n_cores) ? (uint32_t)(n_msgs ? n_msgs : 1) : (uint32_t)n_cores;
+    k_sm3_hmac_var_cann<<<blocks, nullptr, stream>>>(
+        (uint8_t*)const_cast<void*>(d_keys), (uint8_t*)const_cast<void*>(d_koffs), (uint8_t*)const_cast<void*>(d_klens),
+        (uint8_t*)const_cast<void*>(d_msgs), (uint8_t*)const_cast<void*>(d_moffs), (uint8_t*)const_cast<void*>(d_mlens),
+        (uint8_t*)d_macs32, n_msgs, shared_key_flag,
+        ipad_iv[0], ipad_iv[1], ipad_iv[2], ipad_iv[3], ipad_iv[4], ipad_iv[5], ipad_iv[6], ipad_iv[7],
+        opad_iv[0], opad_iv[1], opad_iv[2], opad_iv[3], opad_iv[4], opad_iv[5], opad_iv[6], opad_iv[7]);
 }
 
 void launch_sm3_fill_random(void* d_buf, uint64_t n_u32, uint32_t seed, int n_cores, aclrtStream stream) {

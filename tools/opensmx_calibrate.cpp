@@ -12,7 +12,7 @@ static void print_usage(const char* prog) {
         "  --out <path.json>            Write calibrated JSON profile\n"
         "  --in <path.json>             Load existing JSON profile before updating\n"
         "  --import-paired-sm3 <csv>    Import paired CPU/GPU SM3 CSV (e.g. v13_1_paired_sm3_5060ti.csv)\n"
-        "  --ops <list>                 Comma-separated live ops: sm3,sm4_ctr,sm4_ecb (default: enabled ops)\n"
+        "  --ops <list>                 Comma-separated live ops: sm3,sm3_hmac,sm4_ctr,sm4_ecb,sm4_gcm (default: enabled ops)\n"
         "  --no-live                    Skip live GPU calibration (use with --in / --import-paired-sm3)\n"
         "  --msg-bytes <N>              SM3 representative message length in bytes (default: 1024)\n"
         "  --reps <N>                   Paired repetitions per batch point (default: 5)\n"
@@ -82,8 +82,10 @@ int main(int argc, char** argv) {
     if (!no_live && (BackendSelector::is_available(BackendType::Cuda) ||
                      BackendSelector::is_available(BackendType::Cann))) {
         bool do_sm3 = ops_arg.empty();
+        bool do_hmac = ops_arg.empty();
         bool do_ctr = ops_arg.empty();
         bool do_ecb = ops_arg.empty();
+        bool do_gcm = ops_arg.empty();
         if (!ops_arg.empty()) {
             std::string cur;
             for (size_t p = 0; p <= ops_arg.size(); ++p) {
@@ -91,8 +93,10 @@ int main(int argc, char** argv) {
                     OpKind k{};
                     if (parse_op_kind(cur, k)) {
                         if (k == OpKind::Sm3Hash) do_sm3 = true;
+                        else if (k == OpKind::Sm3Hmac) do_hmac = true;
                         else if (k == OpKind::Sm4Ctr) do_ctr = true;
                         else if (k == OpKind::Sm4Ecb) do_ecb = true;
+                        else if (k == OpKind::Sm4Gcm) do_gcm = true;
                     } else if (!cur.empty()) {
                         std::fprintf(stderr, "ERROR: Unknown op '%s'\n", cur.c_str());
                         return 1;
@@ -104,8 +108,10 @@ int main(int argc, char** argv) {
             }
         }
         (void)do_sm3;
+        (void)do_hmac;
         (void)do_ctr;
         (void)do_ecb;
+        (void)do_gcm;
         GpuWorkspace ws;
 #ifdef GUOMI_ENABLE_SM3
         if (do_sm3 && (csv_path.empty() || !ops_arg.empty())) {
@@ -113,6 +119,14 @@ int main(int argc, char** argv) {
             Status st = disp.calibrate_sm3(ws, msg_bytes, reps);
             if (st != Status::Ok) {
                 std::fprintf(stderr, "ERROR: SM3 calibration failed: %s\n", status_string(st));
+                return 1;
+            }
+        }
+        if (do_hmac) {
+            std::printf("[opensmx_calibrate] Running live SM3-HMAC calibration (msg=%zu B, reps=%d)...\n", msg_bytes, reps);
+            Status st = disp.calibrate_sm3_hmac(ws, msg_bytes, reps);
+            if (st != Status::Ok) {
+                std::fprintf(stderr, "ERROR: SM3-HMAC calibration failed: %s\n", status_string(st));
                 return 1;
             }
         }
@@ -131,6 +145,14 @@ int main(int argc, char** argv) {
             Status st = disp.calibrate_sm4(ws, OpKind::Sm4Ecb, reps);
             if (st != Status::Ok) {
                 std::fprintf(stderr, "ERROR: SM4-ECB calibration failed: %s\n", status_string(st));
+                return 1;
+            }
+        }
+        if (do_gcm) {
+            std::printf("[opensmx_calibrate] Running live SM4-GCM calibration (reps=%d)...\n", reps);
+            Status st = disp.calibrate_sm4(ws, OpKind::Sm4Gcm, reps);
+            if (st != Status::Ok) {
+                std::fprintf(stderr, "ERROR: SM4-GCM calibration failed: %s\n", status_string(st));
                 return 1;
             }
         }

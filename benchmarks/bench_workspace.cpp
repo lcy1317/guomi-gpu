@@ -1,7 +1,10 @@
 // Paired GpuWorkspace vs legacy synchronous API benchmark (single-stream & multi-stream).
-// Uses exclusively installed public runtime headers (<guomi_gpu/sm3.h>, <guomi_gpu/sm9.h>).
+// Uses exclusively installed public runtime headers (<guomi_gpu/sm3.h>, <guomi_gpu/sm4.h>, <guomi_gpu/sm9.h>).
 #include <guomi_gpu/backend.h>
 #include <guomi_gpu/sm3.h>
+#ifdef GUOMI_ENABLE_SM4
+#include <guomi_gpu/sm4.h>
+#endif
 #include <guomi_gpu/sm9.h>
 #include <guomi_gpu/status.h>
 #include <guomi_gpu/workspace.h>
@@ -28,25 +31,45 @@ static double median_val(std::vector<double> v) {
     return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
+enum class BenchOp { Sm3_1KB, Sm4Gcm_1M, Sm9IbsVerify };
+
 struct Workload {
-    bool is_sm9;
+    BenchOp op;
     size_t n;
     std::vector<uint8_t> msgs, ids, ppubs, h, s, expected;
     std::vector<size_t> moff, mlen, ioff, ilen;
+    uint8_t gcm_key[16]{};
+    uint8_t gcm_iv[12]{};
+    uint8_t gcm_aad[20]{};
 
-    explicit Workload(bool sm9_mode, uint8_t key_tag = 1u)
-        : is_sm9(sm9_mode),
-          n(sm9_mode ? 64u : 1024u),
-          msgs(n * (sm9_mode ? 48u : 1024u)),
+    explicit Workload(BenchOp which, uint8_t key_tag = 1u)
+        : op(which),
+          n(which == BenchOp::Sm9IbsVerify ? 64u : (which == BenchOp::Sm4Gcm_1M ? 1u : 1024u)),
+          msgs(which == BenchOp::Sm4Gcm_1M ? (1ULL << 20) : (n * (which == BenchOp::Sm9IbsVerify ? 48u : 1024u))),
           ids(n * 12u),
           ppubs(129u),
           h(n * 32u),
           s(n * 65u),
-          expected(n * (sm9_mode ? 1u : 32u), 1u),
+          expected(which == BenchOp::Sm4Gcm_1M ? ((1ULL << 20) + 16u) : (n * (which == BenchOp::Sm9IbsVerify ? 1u : 32u)), 1u),
           moff(n),
-          mlen(n, sm9_mode ? 48u : 1024u),
+          mlen(n, which == BenchOp::Sm9IbsVerify ? 48u : (which == BenchOp::Sm4Gcm_1M ? (1ULL << 20) : 1024u)),
           ioff(n),
           ilen(n, 12u) {
+        if (op == BenchOp::Sm4Gcm_1M) {
+#ifdef GUOMI_ENABLE_SM4
+            for (int i = 0; i < 16; ++i) gcm_key[i] = (uint8_t)(0x10u * key_tag + i);
+            for (int i = 0; i < 12; ++i) gcm_iv[i]  = (uint8_t)(0xA0u + i);
+            for (int i = 0; i < 20; ++i) gcm_aad[i] = (uint8_t)(0xC0u + i);
+            for (size_t i = 0; i < msgs.size(); ++i) msgs[i] = (uint8_t)((i * 37u + 13u + key_tag) & 0xFFu);
+            if (sm4::sm4_gcm_encrypt_cpu(gcm_key, gcm_iv, 12u, gcm_aad, 20u,
+                                         msgs.data(), expected.data(), msgs.size(),
+                                         expected.data() + msgs.size(), 16u) != Status::Ok) {
+                std::fprintf(stderr, "ERROR: Failed computing SM4-GCM CPU reference\n");
+                std::exit(1);
+            }
+#endif
+            return;
+        }
         for (size_t i = 0; i < n; ++i) {
             moff[i] = i * mlen[i];
             ioff[i] = i * 12u;
@@ -57,7 +80,7 @@ struct Workload {
             msgs[moff[i] + 1] = (uint8_t)((i >> 8) & 0xFFu);
             for (size_t j = 0; j < 12u; ++j) ids[ioff[i] + j] = (uint8_t)((i + j) % 251u);
         }
-        if (!is_sm9) {
+        if (op == BenchOp::Sm3_1KB) {
             if (sm3::hash_messages_batch_cpu(msgs.data(), moff.data(), mlen.data(), expected.data(), n) != Status::Ok) {
                 std::fprintf(stderr, "ERROR: Failed computing SM3 CPU reference\n");
                 std::exit(1);
@@ -83,7 +106,7 @@ struct Workload {
     }
 
     bool execute(GpuWorkspace& ws, bool use_workspace, std::vector<uint8_t>& out) const {
-        if (is_sm9) {
+        if (op == BenchOp::Sm9IbsVerify) {
             if (use_workspace) {
                 return sm9::ibs_verify_batch(ws, ppubs.data(), ids.data(), ioff.data(), ilen.data(),
                                              msgs.data(), moff.data(), mlen.data(),
@@ -92,6 +115,20 @@ struct Workload {
             return sm9::sm9_ibs_verify_batch_cuda(ppubs.data(), ids.data(), ioff.data(), ilen.data(),
                                                   msgs.data(), moff.data(), mlen.data(),
                                                   h.data(), s.data(), out.data(), n);
+        }
+        if (op == BenchOp::Sm4Gcm_1M) {
+#ifdef GUOMI_ENABLE_SM4
+            if (use_workspace) {
+                return sm4::gcm_encrypt(ws, gcm_key, gcm_iv, 12u, gcm_aad, 20u,
+                                        msgs.data(), out.data(), msgs.size(),
+                                        out.data() + msgs.size(), 16u) == Status::Ok;
+            }
+            return sm4::sm4_gcm_encrypt_cuda(gcm_key, gcm_iv, 12u, gcm_aad, 20u,
+                                             msgs.data(), out.data(), msgs.size(),
+                                             out.data() + msgs.size(), 16u);
+#else
+            return false;
+#endif
         }
         if (use_workspace) {
             return sm3::hash_messages_batch(ws, msgs.data(), moff.data(), mlen.data(), out.data(), n) == Status::Ok;
@@ -177,7 +214,7 @@ static WindowResult run_window(const Workload& w, int threads, bool use_ws, int 
 }
 
 static void verify_mpk_cache_controls() {
-    Workload a(true, 1u), b(true, 2u);
+    Workload a(BenchOp::Sm9IbsVerify, 1u), b(BenchOp::Sm9IbsVerify, 2u);
     GpuWorkspace ws;
     std::vector<uint8_t> out(64);
     for (Workload* p : {&a, &b, &a, &b}) {
@@ -195,6 +232,16 @@ static void verify_mpk_cache_controls() {
         }
         p->msgs[0] ^= 0x01u;
     }
+#ifdef GUOMI_ENABLE_SM4
+    Workload ga(BenchOp::Sm4Gcm_1M, 1u), gb(BenchOp::Sm4Gcm_1M, 2u);
+    std::vector<uint8_t> gout(ga.expected.size());
+    for (Workload* p : {&ga, &gb, &ga, &gb}) {
+        if (!p->execute(ws, true, gout) || gout != p->expected) {
+            std::fprintf(stderr, "ERROR: SM4-GCM A/B/A/B key cache switch control failed\n");
+            std::exit(1);
+        }
+    }
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -246,10 +293,19 @@ int main(int argc, char** argv) {
                 blocks, warmup);
     std::printf("==================================================================================\n");
 
-    for (bool is_sm9 : {false, true}) {
-        Workload w(is_sm9);
-        const char* op_name = is_sm9 ? "sm9_ibs_verify" : "sm3_1kb";
-        const int reps = is_sm9 ? 10 : 120;
+    std::vector<BenchOp> ops = {BenchOp::Sm3_1KB,
+#ifdef GUOMI_ENABLE_SM4
+                                BenchOp::Sm4Gcm_1M,
+#endif
+                                BenchOp::Sm9IbsVerify};
+    for (BenchOp which : ops) {
+        Workload w(which);
+        const char* op_name = (which == BenchOp::Sm9IbsVerify) ? "sm9_ibs_verify"
+                            : (which == BenchOp::Sm4Gcm_1M)    ? "sm4_gcm_1m"
+                                                                : "sm3_1kb";
+        const int reps = (which == BenchOp::Sm9IbsVerify) ? 10
+                       : (which == BenchOp::Sm4Gcm_1M)    ? 40
+                                                           : 120;
 
         for (int thr : {1, threads_multi}) {
             std::vector<double> leg_list, ws_list, ratios;

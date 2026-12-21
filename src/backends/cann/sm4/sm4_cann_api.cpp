@@ -36,13 +36,18 @@ const void* get_sm4_device_tables() {
         };
         auto rotl = [](uint32_t x, int n) { return (x << n) | (x >> (32 - n)); };
         auto L1 = [&](uint32_t b) { return b ^ rotl(b, 2) ^ rotl(b, 10) ^ rotl(b, 18) ^ rotl(b, 24); };
-        uint32_t tabs[4 * 256];
+        auto L2 = [&](uint32_t b) { return b ^ rotl(b, 13) ^ rotl(b, 23); };
+        uint32_t tabs[8 * 256];
         for (int i = 0; i < 256; ++i) {
             uint32_t s = SBOX[i];
             tabs[0 * 256 + i] = L1(s << 24);
             tabs[1 * 256 + i] = L1(s << 16);
             tabs[2 * 256 + i] = L1(s << 8);
             tabs[3 * 256 + i] = L1(s);
+            tabs[4 * 256 + i] = L2(s << 24);
+            tabs[5 * 256 + i] = L2(s << 16);
+            tabs[6 * 256 + i] = L2(s << 8);
+            tabs[7 * 256 + i] = L2(s);
         }
         if (aclrtMalloc(&d_tables, sizeof(tabs), ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS) {
             if (aclrtMemcpy(d_tables, sizeof(tabs), tabs, sizeof(tabs), ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
@@ -355,6 +360,550 @@ Status ctr_crypt(GpuWorkspace& ws, Sm4CtrState& st, const uint8_t* in, uint8_t* 
         st.ks_used = (uint32_t)tail_bytes;
     }
     return Status::Ok;
+}
+
+// ============================================================================
+// v13.2 SM4-GCM (AEAD) Host Helpers & Ascend CANN Single-Stream + Batch APIs
+// ============================================================================
+namespace {
+
+static constexpr uint64_t CANN_GCM_MAX_PAYLOAD_BYTES = ((1ULL << 32) - 2ULL) * 16ULL;
+
+inline bool cann_gcm_valid_tag_len(size_t tag_len) {
+    return tag_len >= 4u && tag_len <= 16u;
+}
+
+inline uint32_t bswap32_h(uint32_t x) {
+    return ((x & 0x000000FFu) << 24) | ((x & 0x0000FF00u) << 8) |
+           ((x & 0x00FF0000u) >> 8)  | ((x & 0xFF000000u) >> 24);
+}
+
+inline void gf128_mul_be_host(const uint32_t X[4], const uint32_t Y[4], uint32_t out[4]) {
+    uint32_t Z[4] = {0u, 0u, 0u, 0u};
+    uint32_t V[4] = {Y[0], Y[1], Y[2], Y[3]};
+    for (int i = 0; i < 128; ++i) {
+        if ((X[i >> 5] >> (31 - (i & 31))) & 1u) {
+            Z[0] ^= V[0]; Z[1] ^= V[1]; Z[2] ^= V[2]; Z[3] ^= V[3];
+        }
+        uint32_t lsb = V[3] & 1u;
+        V[3] = (V[3] >> 1) | (V[2] << 31);
+        V[2] = (V[2] >> 1) | (V[1] << 31);
+        V[1] = (V[1] >> 1) | (V[0] << 31);
+        V[0] = (V[0] >> 1) ^ (lsb ? 0xE1000000u : 0u);
+    }
+    out[0] = Z[0]; out[1] = Z[1]; out[2] = Z[2]; out[3] = Z[3];
+}
+
+inline void gf128_pow_be_host(const uint32_t H[4], uint64_t exp, uint32_t out[4]) {
+    uint32_t res[4] = {0x80000000u, 0u, 0u, 0u}; // 1 in GF(2^128)
+    uint32_t base[4] = {H[0], H[1], H[2], H[3]};
+    while (exp > 0ULL) {
+        if (exp & 1ULL) {
+            uint32_t tmp[4];
+            gf128_mul_be_host(res, base, tmp);
+            std::memcpy(res, tmp, sizeof(res));
+        }
+        exp >>= 1;
+        if (exp > 0ULL) {
+            uint32_t tmp[4];
+            gf128_mul_be_host(base, base, tmp);
+            std::memcpy(base, tmp, sizeof(base));
+        }
+    }
+    std::memcpy(out, res, sizeof(res));
+}
+
+// Build 64 KiB raw-LE byte table: tab[byte_pos 0..15][word 0..3][byte_val 0..255]
+// Maps byte_val at GM byte offset byte_pos directly to raw-LE u32 words of gf_mul(block, K_be)!
+void build_ghash_raw_byte_table(const uint32_t K_be[4], uint32_t* tab_out) {
+    for (int b = 0; b < 16; ++b) {
+        uint32_t basis[8][4];
+        for (int bit = 0; bit < 8; ++bit) {
+            uint8_t blk[16] = {0};
+            blk[b] = (uint8_t)(1u << bit);
+            uint32_t x_be[4] = {load_be32(blk), load_be32(blk + 4), load_be32(blk + 8), load_be32(blk + 12)};
+            uint32_t p_be[4];
+            gf128_mul_be_host(x_be, K_be, p_be);
+            basis[bit][0] = bswap32_h(p_be[0]);
+            basis[bit][1] = bswap32_h(p_be[1]);
+            basis[bit][2] = bswap32_h(p_be[2]);
+            basis[bit][3] = bswap32_h(p_be[3]);
+        }
+        uint32_t* tb0 = tab_out + b * 1024 + 0;
+        uint32_t* tb1 = tab_out + b * 1024 + 256;
+        uint32_t* tb2 = tab_out + b * 1024 + 512;
+        uint32_t* tb3 = tab_out + b * 1024 + 768;
+        tb0[0] = tb1[0] = tb2[0] = tb3[0] = 0u;
+        for (int bit = 0; bit < 8; ++bit) {
+            int step = 1 << bit;
+            uint32_t r0 = basis[bit][0], r1 = basis[bit][1], r2 = basis[bit][2], r3 = basis[bit][3];
+            for (int v = 0; v < step; ++v) {
+                tb0[step + v] = tb0[v] ^ r0;
+                tb1[step + v] = tb1[v] ^ r1;
+                tb2[step + v] = tb2[v] ^ r2;
+                tb3[step + v] = tb3[v] ^ r3;
+            }
+        }
+    }
+}
+
+void ghash_absorb_bytes_host(uint32_t Y_be[4], const uint32_t H_be[4], const uint8_t* data, size_t len) {
+    size_t pos = 0;
+    while (pos + 16u <= len) {
+        Y_be[0] ^= load_be32(data + pos + 0);
+        Y_be[1] ^= load_be32(data + pos + 4);
+        Y_be[2] ^= load_be32(data + pos + 8);
+        Y_be[3] ^= load_be32(data + pos + 12);
+        uint32_t tmp[4];
+        gf128_mul_be_host(Y_be, H_be, tmp);
+        std::memcpy(Y_be, tmp, sizeof(tmp));
+        pos += 16u;
+    }
+    if (pos < len) {
+        uint8_t pad[16] = {0};
+        std::memcpy(pad, data + pos, len - pos);
+        Y_be[0] ^= load_be32(pad + 0); Y_be[1] ^= load_be32(pad + 4);
+        Y_be[2] ^= load_be32(pad + 8); Y_be[3] ^= load_be32(pad + 12);
+        uint32_t tmp[4];
+        gf128_mul_be_host(Y_be, H_be, tmp);
+        std::memcpy(Y_be, tmp, sizeof(tmp));
+    }
+}
+
+void gcm_derive_j0_host(const uint32_t H_be[4], const uint8_t* iv, size_t iv_len, uint8_t j0[16]) {
+    if (iv_len == 12u) {
+        std::memcpy(j0, iv, 12u);
+        j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
+    } else {
+        uint32_t Y[4] = {0u, 0u, 0u, 0u};
+        ghash_absorb_bytes_host(Y, H_be, iv, iv_len);
+        uint64_t iv_bits = (uint64_t)iv_len << 3;
+        Y[2] ^= (uint32_t)(iv_bits >> 32);
+        Y[3] ^= (uint32_t)iv_bits;
+        uint32_t tmp[4];
+        gf128_mul_be_host(Y, H_be, tmp);
+        for (int w = 0; w < 4; ++w) store_be32(j0 + 4 * w, tmp[w]);
+    }
+}
+
+// Persistent per-key cache in GpuWorkspace::Impl::sm4_gcm_dev:
+// Layout: [0..64KB) = tab_hl (H^2048), [64KB..128KB) = tab_h1 (H^1), [128KB..128KB+128B) = rk[32]
+// Host cache stores H_be[4] in sm4_gcm_umask[0][0..3] and rk[32] in sm4_gcm_umask[1][0..31]!
+static constexpr size_t CANN_GCM_CACHE_BYTES = 2u * cann_impl::SM4_GHASH_TAB_BYTES + 256u;
+
+Status ensure_cann_gcm_key_cache(GpuWorkspace::Impl* impl, const uint8_t key[16],
+                                 uint32_t rk_out[32], uint32_t H_be_out[4],
+                                 uint8_t*& d_tab_hl, uint8_t*& d_tab_h1, uint32_t*& d_rk) {
+    if (impl->sm4_gcm_valid && impl->sm4_gcm_dev && impl->sm4_gcm_cap >= CANN_GCM_CACHE_BYTES &&
+        std::memcmp(impl->sm4_gcm_key, key, 16u) == 0) {
+        for (int i = 0; i < 4; ++i) H_be_out[i] = impl->sm4_gcm_umask[0][i];
+        for (int i = 0; i < 32; ++i) rk_out[i] = impl->sm4_gcm_umask[1][i];
+        d_tab_hl = impl->sm4_gcm_dev;
+        d_tab_h1 = impl->sm4_gcm_dev + cann_impl::SM4_GHASH_TAB_BYTES;
+        d_rk     = reinterpret_cast<uint32_t*>(impl->sm4_gcm_dev + 2u * cann_impl::SM4_GHASH_TAB_BYTES);
+        return Status::Ok;
+    }
+    Status st = impl->ensure_sm4_gcm_slab(CANN_GCM_CACHE_BYTES);
+    if (st != Status::Ok) return st;
+
+    sm4_set_key_cpu(key, rk_out, false);
+    uint8_t zero16[16] = {0}, h_bytes[16] = {0};
+    sm4_ecb_block_cpu(zero16, h_bytes, rk_out);
+    for (int i = 0; i < 4; ++i) H_be_out[i] = load_be32(h_bytes + 4 * i);
+
+    uint32_t HL_be[4];
+    gf128_pow_be_host(H_be_out, cann_impl::SM4_GHASH_VEC_L, HL_be);
+
+    std::vector<uint32_t> h_tabs(2u * 16384u);
+    build_ghash_raw_byte_table(HL_be, h_tabs.data());
+    build_ghash_raw_byte_table(H_be_out, h_tabs.data() + 16384u);
+
+    d_tab_hl = impl->sm4_gcm_dev;
+    d_tab_h1 = impl->sm4_gcm_dev + cann_impl::SM4_GHASH_TAB_BYTES;
+    d_rk     = reinterpret_cast<uint32_t*>(impl->sm4_gcm_dev + 2u * cann_impl::SM4_GHASH_TAB_BYTES);
+
+    aclError err = aclrtMemcpyAsync(d_tab_hl, 2u * cann_impl::SM4_GHASH_TAB_BYTES,
+                                    h_tabs.data(), 2u * cann_impl::SM4_GHASH_TAB_BYTES,
+                                    ACL_MEMCPY_HOST_TO_DEVICE, impl->stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    err = aclrtMemcpyAsync(d_rk, 32u * sizeof(uint32_t), rk_out, 32u * sizeof(uint32_t),
+                           ACL_MEMCPY_HOST_TO_DEVICE, impl->stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+
+    std::memcpy(impl->sm4_gcm_key, key, 16u);
+    for (int i = 0; i < 4; ++i) impl->sm4_gcm_umask[0][i] = H_be_out[i];
+    for (int i = 0; i < 32; ++i) impl->sm4_gcm_umask[1][i] = rk_out[i];
+    impl->sm4_gcm_valid = true;
+    return Status::Ok;
+}
+
+Status gcm_single_core_cann(GpuWorkspace& ws, const uint8_t key[16],
+                            const uint8_t* iv, size_t iv_len,
+                            const uint8_t* aad, size_t aad_len,
+                            const uint8_t* in, uint8_t* out, size_t len_bytes,
+                            uint8_t* tag_io, size_t tag_len, bool is_decrypt) {
+    if (!key || !iv || iv_len == 0u || !tag_io || !cann_gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (aad_len > 0u && !aad) return Status::InvalidArg;
+    if (len_bytes > 0u && (!in || !out)) return Status::InvalidArg;
+    if (iv_len >= (1ULL << 61) || aad_len >= (1ULL << 61) || len_bytes > CANN_GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+
+    // Small payload (< 64 KiB): CPU is faster than H2D/D2H roundtrip and preserves exact semantics
+    if (len_bytes < 65536u) {
+        if (!is_decrypt) {
+            return sm4_gcm_encrypt_cpu(key, iv, iv_len, aad, aad_len, in, out, len_bytes, tag_io, tag_len);
+        }
+        return sm4_gcm_decrypt_cpu(key, iv, iv_len, aad, aad_len, in, out, len_bytes, tag_io, tag_len);
+    }
+
+    if (!ws.is_valid()) return Status::NotAvailable;
+    const void* d_tab = cann_impl::get_sm4_device_tables();
+    if (!d_tab) return Status::NotAvailable;
+
+    auto* impl = ws.impl();
+    uint32_t rk[32], H_be[4];
+    SecureZeroGuard rk_g(rk, sizeof(rk));
+    SecureZeroGuard h_g(H_be, sizeof(H_be));
+    uint8_t* d_tab_hl = nullptr;
+    uint8_t* d_tab_h1 = nullptr;
+    uint32_t* d_rk = nullptr;
+    Status st = ensure_cann_gcm_key_cache(impl, key, rk, H_be, d_tab_hl, d_tab_h1, d_rk);
+    if (st != Status::Ok) return st;
+
+    uint8_t j0[16], j0_enc[16];
+    SecureZeroGuard j0_g(j0, sizeof(j0));
+    SecureZeroGuard j0e_g(j0_enc, sizeof(j0_enc));
+    gcm_derive_j0_host(H_be, iv, iv_len, j0);
+    sm4_ecb_block_cpu(j0, j0_enc, rk);
+
+    const uint64_t full_blocks = len_bytes / 16u;
+    const size_t full_bytes = (size_t)full_blocks * 16u;
+    const size_t tail_bytes = len_bytes - full_bytes;
+
+    const uint32_t n_cores = (uint32_t)cann::aiv_core_count();
+    const uint32_t ghash_cores = (full_blocks >= (uint64_t)cann_impl::SM4_GHASH_VEC_L * n_cores)
+                                 ? n_cores
+                                 : (uint32_t)std::max<uint64_t>(1ULL, std::min<uint64_t>(n_cores, (full_blocks + 255ULL) / 256ULL));
+
+    st = impl->ensure_dev_arena(full_bytes * 2u + (size_t)ghash_cores * 32u + 1024u);
+    if (st != Status::Ok) return st;
+    impl->begin_dev_frame();
+    uint8_t* d_in      = impl->bump_dev<uint8_t>(full_bytes);
+    uint8_t* d_out     = impl->bump_dev<uint8_t>(full_bytes);
+    uint8_t* d_partial = impl->bump_dev<uint8_t>((size_t)ghash_cores * 32u);
+
+    uint32_t iv0 = load_be32(j0 + 0), iv1 = load_be32(j0 + 4);
+    uint32_t iv2 = load_be32(j0 + 8), iv3 = load_be32(j0 + 12) + 1u; // CTR32 starts at inc32(J0)
+
+    // Save tail bytes BEFORE writing output (safe for in-place in==out!)
+    uint8_t tail_in[16] = {0}, tail_ct[16] = {0};
+    if (tail_bytes > 0u) std::memcpy(tail_in, in + full_bytes, tail_bytes);
+
+    aclrtStream stream = impl->stream;
+    aclError err = aclrtMemcpyAsync(d_in, full_bytes, in, full_bytes, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+
+    if (!is_decrypt) {
+        // Encrypt: SM4-CTR(d_in -> d_out), then Vector GHASH(d_out -> d_partial)
+        cann_impl::launch_sm4_ctr(d_in, d_out, d_rk, d_tab, iv0, iv1, iv2, iv3, 1u, full_blocks, (int)n_cores, stream);
+        cann_impl::launch_sm4_ghash_vec(d_out, d_tab_hl, d_tab_h1, d_partial, full_blocks, ghash_cores, stream);
+        std::vector<uint8_t> h_partial((size_t)ghash_cores * 32u);
+        err = aclrtMemcpyAsync(h_partial.data(), h_partial.size(), d_partial, h_partial.size(), ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtMemcpyAsync(out, full_bytes, d_out, full_bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtSynchronizeStream(stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+
+        // Encrypt partial tail block on CPU
+        if (tail_bytes > 0u) {
+            uint8_t tctr[16], ks[16];
+            std::memcpy(tctr, j0, 12u);
+            store_be32(tctr + 12, load_be32(j0 + 12) + 1u + (uint32_t)full_blocks);
+            sm4_ecb_block_cpu(tctr, ks, rk);
+            for (size_t i = 0; i < tail_bytes; ++i) {
+                tail_ct[i] = tail_in[i] ^ ks[i];
+                out[full_bytes + i] = tail_ct[i];
+            }
+        }
+        // Combine AAD + ghash_cores partials + tail_ct + len block
+        uint32_t Y[4] = {0u, 0u, 0u, 0u};
+        ghash_absorb_bytes_host(Y, H_be, aad, aad_len);
+        for (uint32_t b = 0; b < ghash_cores; ++b) {
+            uint64_t cs = (full_blocks * b) / ghash_cores;
+            uint64_t ce = (full_blocks * (b + 1ULL)) / ghash_cores;
+            uint64_t nl = ce - cs;
+            if (nl == 0ULL) continue;
+            uint32_t hp[4], tmp[4];
+            gf128_pow_be_host(H_be, nl, hp);
+            gf128_mul_be_host(Y, hp, tmp);
+            const uint8_t* pb = h_partial.data() + (size_t)b * 32u;
+            Y[0] = tmp[0] ^ load_be32(pb + 0); Y[1] = tmp[1] ^ load_be32(pb + 4);
+            Y[2] = tmp[2] ^ load_be32(pb + 8); Y[3] = tmp[3] ^ load_be32(pb + 12);
+        }
+        if (tail_bytes > 0u) ghash_absorb_bytes_host(Y, H_be, tail_ct, tail_bytes);
+        uint64_t abits = (uint64_t)aad_len << 3, cbits = (uint64_t)len_bytes << 3;
+        Y[0] ^= (uint32_t)(abits >> 32); Y[1] ^= (uint32_t)abits;
+        Y[2] ^= (uint32_t)(cbits >> 32); Y[3] ^= (uint32_t)cbits;
+        uint32_t fin[4];
+        gf128_mul_be_host(Y, H_be, fin);
+        uint8_t full_tag[16];
+        for (int w = 0; w < 4; ++w) store_be32(full_tag + 4 * w, fin[w]);
+        for (size_t i = 0; i < tag_len; ++i) tag_io[i] = full_tag[i] ^ j0_enc[i];
+        return Status::Ok;
+    } else {
+        // Atomic Decrypt: Vector GHASH(d_in -> d_partial) FIRST! Verify tag BEFORE touching out!
+        cann_impl::launch_sm4_ghash_vec(d_in, d_tab_hl, d_tab_h1, d_partial, full_blocks, ghash_cores, stream);
+        std::vector<uint8_t> h_partial((size_t)ghash_cores * 32u);
+        err = aclrtMemcpyAsync(h_partial.data(), h_partial.size(), d_partial, h_partial.size(), ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtSynchronizeStream(stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+
+        uint32_t Y[4] = {0u, 0u, 0u, 0u};
+        ghash_absorb_bytes_host(Y, H_be, aad, aad_len);
+        for (uint32_t b = 0; b < ghash_cores; ++b) {
+            uint64_t cs = (full_blocks * b) / ghash_cores;
+            uint64_t ce = (full_blocks * (b + 1ULL)) / ghash_cores;
+            uint64_t nl = ce - cs;
+            if (nl == 0ULL) continue;
+            uint32_t hp[4], tmp[4];
+            gf128_pow_be_host(H_be, nl, hp);
+            gf128_mul_be_host(Y, hp, tmp);
+            const uint8_t* pb = h_partial.data() + (size_t)b * 32u;
+            Y[0] = tmp[0] ^ load_be32(pb + 0); Y[1] = tmp[1] ^ load_be32(pb + 4);
+            Y[2] = tmp[2] ^ load_be32(pb + 8); Y[3] = tmp[3] ^ load_be32(pb + 12);
+        }
+        if (tail_bytes > 0u) ghash_absorb_bytes_host(Y, H_be, tail_in, tail_bytes);
+        uint64_t abits = (uint64_t)aad_len << 3, cbits = (uint64_t)len_bytes << 3;
+        Y[0] ^= (uint32_t)(abits >> 32); Y[1] ^= (uint32_t)abits;
+        Y[2] ^= (uint32_t)(cbits >> 32); Y[3] ^= (uint32_t)cbits;
+        uint32_t fin[4];
+        gf128_mul_be_host(Y, H_be, fin);
+        uint8_t full_tag[16];
+        for (int w = 0; w < 4; ++w) store_be32(full_tag + 4 * w, fin[w]);
+        uint32_t diff = 0u;
+        for (size_t i = 0; i < tag_len; ++i) diff |= (uint32_t)((full_tag[i] ^ j0_enc[i]) ^ tag_io[i]);
+        if (diff != 0u) return Status::VerifyFailed;
+
+        // Tag verified! Now run SM4-CTR decryption and copy plaintext out
+        cann_impl::launch_sm4_ctr(d_in, d_out, d_rk, d_tab, iv0, iv1, iv2, iv3, 1u, full_blocks, (int)n_cores, stream);
+        err = aclrtMemcpyAsync(out, full_bytes, d_out, full_bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtSynchronizeStream(stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        if (tail_bytes > 0u) {
+            uint8_t tctr[16], ks[16];
+            std::memcpy(tctr, j0, 12u);
+            store_be32(tctr + 12, load_be32(j0 + 12) + 1u + (uint32_t)full_blocks);
+            sm4_ecb_block_cpu(tctr, ks, rk);
+            for (size_t i = 0; i < tail_bytes; ++i) out[full_bytes + i] = tail_in[i] ^ ks[i];
+        }
+        return Status::Ok;
+    }
+}
+
+Status gcm_batch_core_cann(GpuWorkspace& ws,
+                           const uint8_t* keys16, const uint8_t* ivs12,
+                           const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                           const uint8_t* in_buf, uint8_t* out_buf,
+                           const size_t* msg_offsets, const size_t* msg_lengths,
+                           uint8_t* tags_io, size_t tag_len, uint8_t* valid_out,
+                           size_t n_msgs, bool is_decrypt) {
+    if (!cann_gcm_valid_tag_len(tag_len)) return Status::InvalidArg;
+    if (n_msgs == 0u) return Status::Ok;
+    if (!keys16 || !ivs12 || !aad_offsets || !aad_lengths || !msg_offsets || !msg_lengths || !tags_io)
+        return Status::InvalidArg;
+    if (is_decrypt && !valid_out) return Status::InvalidArg;
+    if (n_msgs > SIZE_MAX / 16u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+
+    size_t max_aad = 0, max_msg = 0;
+    bool u_aad = true, u_msg = true;
+    size_t u_alen = aad_lengths[0], u_mlen = msg_lengths[0];
+    for (size_t i = 0; i < n_msgs; ++i) {
+        if (aad_lengths[i] >= (1ULL << 61) || msg_lengths[i] > CANN_GCM_MAX_PAYLOAD_BYTES) return Status::Overflow;
+        if (aad_lengths[i] > 0u) {
+            if (!aads) return Status::InvalidArg;
+            if (aad_offsets[i] > SIZE_MAX - aad_lengths[i]) return Status::Overflow;
+            if (aad_offsets[i] + aad_lengths[i] > max_aad) max_aad = aad_offsets[i] + aad_lengths[i];
+        }
+        if (msg_lengths[i] > 0u) {
+            if (!in_buf || !out_buf) return Status::InvalidArg;
+            if (msg_offsets[i] > SIZE_MAX - msg_lengths[i]) return Status::Overflow;
+            if (msg_offsets[i] + msg_lengths[i] > max_msg) max_msg = msg_offsets[i] + msg_lengths[i];
+        }
+        if (u_aad && (aad_lengths[i] != u_alen || (u_alen > 0u && aad_offsets[i] != i * u_alen))) u_aad = false;
+        if (u_msg && (msg_lengths[i] != u_mlen || (u_mlen > 0u && msg_offsets[i] != i * u_mlen))) u_msg = false;
+    }
+
+    if (!ws.is_valid()) return Status::NotAvailable;
+    const void* d_tab = cann_impl::get_sm4_device_tables();
+    if (!d_tab) return Status::NotAvailable;
+
+    auto* impl = ws.impl();
+    const int n_cores = cann::aiv_core_count();
+    const bool use_uniform = u_aad && u_msg && (u_alen % 16u == 0u) && (u_mlen % 16u == 0u) && n_msgs >= 256u;
+
+    size_t keys_bytes = n_msgs * 16u;
+    size_t ivs_bytes  = n_msgs * 12u;
+    size_t tags_bytes = n_msgs * tag_len;
+    size_t dev_need = ivs_bytes + max_aad + max_msg * 2u + tags_bytes + (is_decrypt ? n_msgs : 0u) +
+                      (use_uniform ? 0u : n_msgs * 32u) + 4096u;
+    Status st = impl->ensure_dev_arena(dev_need);
+    if (st != Status::Ok) return st;
+    st = impl->ensure_secret_arena(keys_bytes + 512u);
+    if (st != Status::Ok) return st;
+
+    impl->begin_dev_frame();
+    impl->begin_secret_frame();
+    uint8_t* d_keys = impl->bump_secret<uint8_t>(keys_bytes);
+    uint8_t* d_ivs  = impl->bump_dev<uint8_t>(ivs_bytes);
+    uint8_t* d_aad  = max_aad ? impl->bump_dev<uint8_t>(max_aad) : nullptr;
+    uint8_t* d_in   = max_msg ? impl->bump_dev<uint8_t>(max_msg) : nullptr;
+    uint8_t* d_out  = max_msg ? impl->bump_dev<uint8_t>(max_msg) : nullptr;
+    uint8_t* d_tags = impl->bump_dev<uint8_t>(tags_bytes);
+    uint8_t* d_val  = is_decrypt ? impl->bump_dev<uint8_t>(n_msgs) : nullptr;
+
+    aclrtStream stream = impl->stream;
+    aclError err = aclrtMemcpyAsync(d_keys, keys_bytes, keys16, keys_bytes, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    err = aclrtMemcpyAsync(d_ivs, ivs_bytes, ivs12, ivs_bytes, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    if (max_aad) {
+        err = aclrtMemcpyAsync(d_aad, max_aad, aads, max_aad, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    }
+    if (max_msg) {
+        err = aclrtMemcpyAsync(d_in, max_msg, in_buf, max_msg, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    }
+    if (is_decrypt) {
+        err = aclrtMemcpyAsync(d_tags, tags_bytes, tags_io, tags_bytes, ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    }
+
+    if (use_uniform) {
+        cann_impl::launch_sm4_gcm_batch_uniform(d_keys, d_ivs, d_aad, d_in, d_out, d_tags, d_val, d_tab,
+                                                (uint64_t)n_msgs, (uint64_t)u_alen, (uint64_t)u_mlen,
+                                                (uint32_t)tag_len, is_decrypt ? 1u : 0u, n_cores, stream);
+    } else {
+        st = impl->ensure_host_arena(n_msgs * 32u + 1024u);
+        if (st != Status::Ok) return st;
+        impl->begin_host_frame();
+        uint64_t* h_ao = impl->bump_host<uint64_t>(n_msgs);
+        uint64_t* h_al = impl->bump_host<uint64_t>(n_msgs);
+        uint64_t* h_mo = impl->bump_host<uint64_t>(n_msgs);
+        uint64_t* h_ml = impl->bump_host<uint64_t>(n_msgs);
+        for (size_t i = 0; i < n_msgs; ++i) {
+            h_ao[i] = (uint64_t)aad_offsets[i]; h_al[i] = (uint64_t)aad_lengths[i];
+            h_mo[i] = (uint64_t)msg_offsets[i]; h_ml[i] = (uint64_t)msg_lengths[i];
+        }
+        uint64_t* d_ao = impl->bump_dev<uint64_t>(n_msgs);
+        uint64_t* d_al = impl->bump_dev<uint64_t>(n_msgs);
+        uint64_t* d_mo = impl->bump_dev<uint64_t>(n_msgs);
+        uint64_t* d_ml = impl->bump_dev<uint64_t>(n_msgs);
+        err = aclrtMemcpyAsync(d_ao, n_msgs * sizeof(uint64_t), h_ao, n_msgs * sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtMemcpyAsync(d_al, n_msgs * sizeof(uint64_t), h_al, n_msgs * sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtMemcpyAsync(d_mo, n_msgs * sizeof(uint64_t), h_mo, n_msgs * sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        err = aclrtMemcpyAsync(d_ml, n_msgs * sizeof(uint64_t), h_ml, n_msgs * sizeof(uint64_t), ACL_MEMCPY_HOST_TO_DEVICE, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+        cann_impl::launch_sm4_gcm_batch_var(d_keys, d_ivs, d_aad, d_ao, d_al, d_in, d_out, d_mo, d_ml,
+                                            d_tags, d_val, d_tab, (uint64_t)n_msgs, (uint32_t)tag_len,
+                                            is_decrypt ? 1u : 0u, n_cores, stream);
+    }
+
+    if (max_msg) {
+        err = aclrtMemcpyAsync(out_buf, max_msg, d_out, max_msg, ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    }
+    if (!is_decrypt) {
+        err = aclrtMemcpyAsync(tags_io, tags_bytes, d_tags, tags_bytes, ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    } else {
+        err = aclrtMemcpyAsync(valid_out, n_msgs, d_val, n_msgs, ACL_MEMCPY_DEVICE_TO_HOST, stream);
+        if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    }
+    impl->scrub_secret_async();
+    err = aclrtSynchronizeStream(stream);
+    if (err != ACL_SUCCESS) return cann::err_to_status(err);
+    return Status::Ok;
+}
+
+} // namespace
+
+bool sm4_gcm_encrypt_cuda(const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                          const uint8_t* aad, size_t aad_len,
+                          const uint8_t* pt, uint8_t* ct_out, size_t len_bytes,
+                          uint8_t* tag_out, size_t tag_len) {
+    GpuWorkspace ws;
+    return gcm_encrypt(ws, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len) == Status::Ok;
+}
+
+bool sm4_gcm_decrypt_cuda(const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                          const uint8_t* aad, size_t aad_len,
+                          const uint8_t* ct, uint8_t* pt_out, size_t len_bytes,
+                          const uint8_t* tag, size_t tag_len) {
+    GpuWorkspace ws;
+    return gcm_decrypt(ws, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len) == Status::Ok;
+}
+
+Status gcm_encrypt(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                   const uint8_t* aad, size_t aad_len,
+                   const uint8_t* pt, uint8_t* ct_out, size_t len_bytes,
+                   uint8_t* tag_out, size_t tag_len) {
+    return gcm_single_core_cann(ws, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len, false);
+}
+
+Status gcm_decrypt(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* iv, size_t iv_len,
+                   const uint8_t* aad, size_t aad_len,
+                   const uint8_t* ct, uint8_t* pt_out, size_t len_bytes,
+                   const uint8_t* tag, size_t tag_len) {
+    return gcm_single_core_cann(ws, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes,
+                                const_cast<uint8_t*>(tag), tag_len, true);
+}
+
+bool sm4_gcm_encrypt_batch_cuda(const uint8_t* keys16, const uint8_t* ivs12,
+                                const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                                const uint8_t* pts, uint8_t* cts_out,
+                                const size_t* msg_offsets, const size_t* msg_lengths,
+                                uint8_t* tags_out, size_t tag_len, size_t n_msgs) {
+    if (n_msgs == 0u) return true;
+    GpuWorkspace ws;
+    return gcm_encrypt_batch(ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                             pts, cts_out, msg_offsets, msg_lengths, tags_out, tag_len, n_msgs) == Status::Ok;
+}
+
+bool sm4_gcm_decrypt_batch_cuda(const uint8_t* keys16, const uint8_t* ivs12,
+                                const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                                const uint8_t* cts, uint8_t* pts_out,
+                                const size_t* msg_offsets, const size_t* msg_lengths,
+                                const uint8_t* tags, size_t tag_len, uint8_t* valid_out, size_t n_msgs) {
+    if (n_msgs == 0u) return true;
+    GpuWorkspace ws;
+    return gcm_decrypt_batch(ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                             cts, pts_out, msg_offsets, msg_lengths, tags, tag_len, valid_out, n_msgs) == Status::Ok;
+}
+
+Status gcm_encrypt_batch(GpuWorkspace& ws,
+                         const uint8_t* keys16, const uint8_t* ivs12,
+                         const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                         const uint8_t* pts, uint8_t* cts_out,
+                         const size_t* msg_offsets, const size_t* msg_lengths,
+                         uint8_t* tags_out, size_t tag_len, size_t n_msgs) {
+    return gcm_batch_core_cann(ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                               pts, cts_out, msg_offsets, msg_lengths, tags_out, tag_len, nullptr, n_msgs, false);
+}
+
+Status gcm_decrypt_batch(GpuWorkspace& ws,
+                         const uint8_t* keys16, const uint8_t* ivs12,
+                         const uint8_t* aads, const size_t* aad_offsets, const size_t* aad_lengths,
+                         const uint8_t* cts, uint8_t* pts_out,
+                         const size_t* msg_offsets, const size_t* msg_lengths,
+                         const uint8_t* tags, size_t tag_len, uint8_t* valid_out, size_t n_msgs) {
+    return gcm_batch_core_cann(ws, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                               cts, pts_out, msg_offsets, msg_lengths, const_cast<uint8_t*>(tags), tag_len, valid_out, n_msgs, true);
 }
 
 } // namespace sm4

@@ -182,14 +182,75 @@ bool verify_sm3_cuda(bool verbose) {
         }
     }
 
+    // Verify SM3-HMAC (GB/T 33560-2026): shared-key uniform + mixed + >64B key + multi-key uniform + mixed + edge cases
+    bool ok_hmac = true;
+    {
+        const uint8_t k32[32] = {
+            0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,0x0b,
+            0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff,0x00
+        };
+        uint8_t k131[131];
+        for (int i = 0; i < 131; ++i) k131[i] = (uint8_t)(i * 7u + 3u);
+
+        // Shared-key uniform vector (1100 x 1024B crossing 1024-lane + tail)
+        const size_t NH = 1100, LH = 1024;
+        std::vector<uint8_t> hmsgs(NH * LH), hmacs(NH * 32, 0), hkeys(NH * 32);
+        std::vector<size_t> hoffs(NH), hlens(NH, LH), hkoffs(NH), hklens(NH, 32);
+        for (size_t i = 0; i < hmsgs.size(); ++i) hmsgs[i] = (uint8_t)((i * 31u + 17u) & 0xFFu);
+        for (size_t i = 0; i < hkeys.size(); ++i) hkeys[i] = (uint8_t)((i * 47u + 9u) & 0xFFu);
+        for (size_t i = 0; i < NH; ++i) { hoffs[i] = i * LH; hkoffs[i] = i * 32; }
+
+        ok_hmac &= hmac_messages_batch_cuda(k32, 32, hmsgs.data(), hoffs.data(), hlens.data(), hmacs.data(), NH);
+        for (size_t i : {size_t(0), size_t(1), size_t(63), size_t(64), size_t(1023), size_t(1024), NH - 1}) {
+            uint8_t ref[32];
+            sm3_hmac_cpu(k32, 32, hmsgs.data() + i * LH, LH, ref);
+            if (std::memcmp(ref, hmacs.data() + i * 32, 32) != 0) ok_hmac = false;
+        }
+        // Long key (>64B) + mixed lengths
+        std::vector<uint8_t> mix_macs(n_cases * 32, 0);
+        ok_hmac &= hmac_messages_batch_cuda(k131, sizeof(k131), buf.data(), offs.data(), lens, mix_macs.data(), n_cases);
+        for (size_t i = 0; i < n_cases && ok_hmac; ++i) {
+            uint8_t ref[32];
+            sm3_hmac_cpu(k131, sizeof(k131), lens[i] ? (buf.data() + offs[i]) : nullptr, lens[i], ref);
+            if (std::memcmp(ref, mix_macs.data() + i * 32, 32) != 0) ok_hmac = false;
+        }
+        // Multi-key uniform vector (1100 x 32B key, 1024B msg)
+        std::fill(hmacs.begin(), hmacs.end(), 0);
+        ok_hmac &= hmac_multi_key_batch_cuda(hkeys.data(), hkoffs.data(), hklens.data(),
+                                             hmsgs.data(), hoffs.data(), hlens.data(), hmacs.data(), NH);
+        for (size_t i : {size_t(0), size_t(1), size_t(63), size_t(64), size_t(1023), size_t(1024), NH - 1}) {
+            uint8_t ref[32];
+            sm3_hmac_cpu(hkeys.data() + i * 32, 32, hmsgs.data() + i * LH, LH, ref);
+            if (std::memcmp(ref, hmacs.data() + i * 32, 32) != 0) ok_hmac = false;
+        }
+        // Multi-key mixed key lengths (0, 1, 32, 64, 65, 131)
+        const size_t mk_klens[] = {0, 1, 16, 32, 64, 65, 131, 32, 13};
+        std::vector<uint8_t> mk_kbuf;
+        std::vector<size_t> mk_koffs(n_cases);
+        for (size_t i = 0; i < n_cases; ++i) {
+            mk_koffs[i] = mk_kbuf.size();
+            for (size_t j = 0; j < mk_klens[i]; ++j) mk_kbuf.push_back((uint8_t)((i * 19u + j * 11u + 5u) & 0xFFu));
+        }
+        std::fill(mix_macs.begin(), mix_macs.end(), 0);
+        ok_hmac &= hmac_multi_key_batch_cuda(mk_kbuf.data(), mk_koffs.data(), mk_klens,
+                                             buf.data(), offs.data(), lens, mix_macs.data(), n_cases);
+        for (size_t i = 0; i < n_cases && ok_hmac; ++i) {
+            uint8_t ref[32];
+            sm3_hmac_cpu(mk_klens[i] ? (mk_kbuf.data() + mk_koffs[i]) : nullptr, mk_klens[i],
+                         lens[i] ? (buf.data() + offs[i]) : nullptr, lens[i], ref);
+            if (std::memcmp(ref, mix_macs.data() + i * 32, 32) != 0) ok_hmac = false;
+        }
+    }
+
     if (verbose) {
         printf("[SM3 Verify] GM/T 0004 Vector 1 (\"abc\")         : %s\n", ok1 ? "PASS" : "FAIL");
         printf("[SM3 Verify] GM/T 0004 Vector 2 (16x\"abcd\")     : %s\n", ok2 ? "PASS" : "FAIL");
         printf("[SM3 Verify] Full-Msg Batch (0..8192B + 1100vec): %s\n", ok_batch ? "PASS" : "FAIL");
         printf("[SM3 Verify] Tier-1 64B Batch == CPU (1101 blks): %s\n", ok_t1_64b ? "PASS" : "FAIL");
         printf("[SM3 Verify] Tier-1 Multi-Blk SoA == CPU(1120x4): %s\n", ok_t1_mb ? "PASS" : "FAIL");
+        printf("[SM3 Verify] SM3-HMAC Shared+Multi (GB/T 33560) : %s\n", ok_hmac ? "PASS" : "FAIL");
     }
-    return ok1 && ok2 && ok_batch && ok_t1_64b && ok_t1_mb;
+    return ok1 && ok2 && ok_batch && ok_t1_64b && ok_t1_mb && ok_hmac;
 }
 
 void run_sm3_benchmark(int runs) {
@@ -328,13 +389,108 @@ void run_sm3_benchmark(int runs) {
             if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
         }
         BenchLogRecord rec{};
-        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg"; rec.kernel_path = "AscendC-Uniform-L2W-3072L";
+        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "AscendC-Uniform-L2W-3072L";
         rec.verify_method = "cpu_ref_sampled";
         rec.batch_size = (size_t)N; rec.n_unique = (size_t)N;
         rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;
         rec.verified = ok; rec.res = r3;
         (void)append_bench_jsonl(rec);
         if (!ok) { fprintf(stderr, "FATAL: SM3 Full-Msg post-bench verify FAILED!\n"); exit(1); }
+    }
+
+    // Test 4: SM3-HMAC Shared-Key (131,072 x 1024B = 128 MiB, GB/T 33560-2026)
+    {
+        const uint64_t N = 131072ULL;
+        const uint64_t L = 1024ULL;
+        const size_t total_bytes = (size_t)(N * L);
+        const uint8_t key[32] = {
+            0x1e,0x22,0x5c,0xaf,0xb9,0x03,0x39,0xbb,0xa1,0xb2,0x40,0x76,0xd4,0x20,0x6c,0x3e,
+            0x79,0xc3,0x55,0x80,0x5d,0x85,0x16,0x82,0xbc,0x81,0x8b,0xaa,0x4f,0x5a,0x77,0x79
+        };
+        Sm3HmacKeyState kst{};
+        sm3_hmac_init_key(kst, key, sizeof(key));
+
+        cann::CannBuffer<uint8_t> d_msgs, d_macs, d_ws;
+        uint32_t blks = 1u, sl = 64u;
+        GUOMI_CANN_CHECK(d_msgs.alloc(total_bytes));
+        GUOMI_CANN_CHECK(d_macs.alloc((size_t)N * 32u));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(N, n_cores, blks, sl)));
+        cann_impl::launch_sm3_fill_random(d_msgs.get(), total_bytes / 4, 0x534D3334u, n_cores, s);
+        GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
+
+        auto r4 = cann::run_cann_benchmark("SM3-HMAC Shared-Key (128 MiB)", (size_t)N, (double)total_bytes,
+            [&](aclrtStream st) {
+                cann_impl::launch_sm3_hmac_shared_uniform(d_msgs.get(), d_macs.get(), d_ws.get(),
+                                                          N, L, kst.ipad_iv, kst.opad_iv, n_cores, st);
+            }, 5, runs, s);
+        printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+               r4.name.c_str(), r4.mean_ms, r4.median_ms, r4.p95_ms,
+               r4.throughput_gbps, r4.throughput_gbps / 8.0, r4.throughput_ops / 1e6, r4.cv_pct);
+
+        const uint64_t chk[] = {0, 1, 1023, 1024, N / 2, N - 1};
+        bool ok = true; size_t ok_cnt = 0;
+        std::vector<uint8_t> msg(L);
+        for (uint64_t idx : chk) {
+            uint8_t got[32], ref[32];
+            GUOMI_CANN_CHECK(aclrtMemcpy(msg.data(), L, d_msgs.get() + idx * L, L, ACL_MEMCPY_DEVICE_TO_HOST));
+            GUOMI_CANN_CHECK(aclrtMemcpy(got, 32, d_macs.get() + idx * 32, 32, ACL_MEMCPY_DEVICE_TO_HOST));
+            sm3_hmac_cpu(key, sizeof(key), msg.data(), L, ref);
+            if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
+        }
+        BenchLogRecord rec{};
+        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3-HMAC Shared-Key (1024B)"; rec.kernel_path = "AscendC-HMAC-Shared-L2W-3072L";
+        rec.verify_method = "cpu_ref_sampled";
+        rec.batch_size = (size_t)N; rec.n_unique = (size_t)N;
+        rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;
+        rec.verified = ok; rec.res = r4;
+        (void)append_bench_jsonl(rec);
+        if (!ok) { fprintf(stderr, "FATAL: SM3-HMAC Shared-Key post-bench verify FAILED!\n"); exit(1); }
+    }
+
+    // Test 5: SM3-HMAC Multi-Key (131,072 x 32B key / 1024B msg = 128 MiB, GB/T 33560-2026)
+    {
+        const uint64_t N = 131072ULL;
+        const uint64_t KL = 32ULL;
+        const uint64_t L = 1024ULL;
+        const size_t total_bytes = (size_t)(N * L);
+        cann::CannBuffer<uint8_t> d_keys(true), d_msgs, d_macs, d_ws(true);
+        uint32_t blks = 1u, sl = 64u;
+        GUOMI_CANN_CHECK(d_keys.alloc((size_t)(N * KL)));
+        GUOMI_CANN_CHECK(d_msgs.alloc(total_bytes));
+        GUOMI_CANN_CHECK(d_macs.alloc((size_t)N * 32u));
+        GUOMI_CANN_CHECK(d_ws.alloc(cann_impl::sm3_l2_ws_bytes(N, n_cores, blks, sl)));
+        cann_impl::launch_sm3_fill_random(d_keys.get(), (N * KL) / 4, 0x534D3335u, n_cores, s);
+        cann_impl::launch_sm3_fill_random(d_msgs.get(), total_bytes / 4, 0x534D3336u, n_cores, s);
+        GUOMI_CANN_CHECK(aclrtSynchronizeStream(s));
+
+        auto r5 = cann::run_cann_benchmark("SM3-HMAC Multi-Key (128 MiB)", (size_t)N, (double)total_bytes,
+            [&](aclrtStream st) {
+                cann_impl::launch_sm3_hmac_multikey_uniform(d_keys.get(), d_msgs.get(), d_macs.get(), d_ws.get(),
+                                                            N, KL, L, n_cores, st);
+            }, 5, runs, s);
+        printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+               r5.name.c_str(), r5.mean_ms, r5.median_ms, r5.p95_ms,
+               r5.throughput_gbps, r5.throughput_gbps / 8.0, r5.throughput_ops / 1e6, r5.cv_pct);
+
+        const uint64_t chk[] = {0, 1, 1023, 1024, N / 2, N - 1};
+        bool ok = true; size_t ok_cnt = 0;
+        std::vector<uint8_t> msg(L);
+        for (uint64_t idx : chk) {
+            uint8_t kb[32], got[32], ref[32];
+            GUOMI_CANN_CHECK(aclrtMemcpy(kb, 32, d_keys.get() + idx * KL, 32, ACL_MEMCPY_DEVICE_TO_HOST));
+            GUOMI_CANN_CHECK(aclrtMemcpy(msg.data(), L, d_msgs.get() + idx * L, L, ACL_MEMCPY_DEVICE_TO_HOST));
+            GUOMI_CANN_CHECK(aclrtMemcpy(got, 32, d_macs.get() + idx * 32, 32, ACL_MEMCPY_DEVICE_TO_HOST));
+            sm3_hmac_cpu(kb, 32, msg.data(), L, ref);
+            if (std::memcmp(ref, got, 32) != 0) ok = false; else ++ok_cnt;
+        }
+        BenchLogRecord rec{};
+        rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3-HMAC Multi-Key (1024B)"; rec.kernel_path = "AscendC-HMAC-Multi-L2W-3072L";
+        rec.verify_method = "cpu_ref_sampled";
+        rec.batch_size = (size_t)N; rec.n_unique = (size_t)N;
+        rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = total_bytes;
+        rec.verified = ok; rec.res = r5;
+        (void)append_bench_jsonl(rec);
+        if (!ok) { fprintf(stderr, "FATAL: SM3-HMAC Multi-Key post-bench verify FAILED!\n"); exit(1); }
     }
 
     (void)aclrtDestroyStream(s);

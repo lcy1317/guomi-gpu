@@ -846,6 +846,29 @@ static bool test_c_abi_sanity() {
         CHECK(opensmx_dispatcher_sm3_hash_batch(disp, ws, msg, &off, &len, d2, 1, nullptr, &dec) == OPENSMX_OK,
               "C dispatcher sm3");
         CHECK(std::memcmp(d1, d2, 32) == 0, "C dispatcher sm3 mismatch");
+
+        const uint8_t hk[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+        uint8_t m1[32] = {0}, m2[32] = {0};
+        CHECK(opensmx_sm3_hmac_cpu(hk, 16, msg, 3, m1) == OPENSMX_OK, "C sm3_hmac_cpu");
+        CHECK(opensmx_dispatcher_sm3_hmac_batch(disp, ws, hk, 16, msg, &off, &len, m2, 1, nullptr, &dec) == OPENSMX_OK,
+              "C dispatcher sm3_hmac");
+        CHECK(std::memcmp(m1, m2, 32) == 0, "C dispatcher sm3_hmac mismatch");
+    }
+
+    if (opensmx_has_component("sm4")) {
+        const uint8_t k[16] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
+        const uint8_t iv[12] = {0,0,0x12,0x34,0x56,0x78,0,0,0,0,0xab,0xcd};
+        const uint8_t pt[32] = "OpenSMX v13.2 SM4-GCM C99 check";
+        uint8_t ct[32] = {0}, rt[32] = {0}, tag[16] = {0};
+        opensmx_dispatch_decision_t dec{};
+        CHECK(opensmx_dispatcher_sm4_gcm_encrypt(disp, ws, k, iv, 12, nullptr, 0, pt, ct, 32, tag, 16, nullptr, &dec) == OPENSMX_OK,
+              "C dispatcher sm4_gcm_encrypt");
+        CHECK(opensmx_dispatcher_sm4_gcm_decrypt(disp, ws, k, iv, 12, nullptr, 0, ct, rt, 32, tag, 16, nullptr, &dec) == OPENSMX_OK,
+              "C dispatcher sm4_gcm_decrypt");
+        CHECK(std::memcmp(pt, rt, 32) == 0, "C dispatcher sm4_gcm roundtrip mismatch");
+        tag[0] ^= 1u;
+        CHECK(opensmx_dispatcher_sm4_gcm_decrypt(disp, ws, k, iv, 12, nullptr, 0, ct, rt, 32, tag, 16, nullptr, &dec) == OPENSMX_ERR_VERIFY_FAILED,
+              "C dispatcher sm4_gcm tamper reject");
     }
 
     opensmx_workspace_stats_t stats{};

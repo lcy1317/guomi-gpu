@@ -283,7 +283,59 @@ static void test_sm3_interop() {
         sm3_finish(&ctx, gm_dig);
         if (memcmp(gpu_dig.data() + i * 32, gm_dig, 32) != 0) ok = false;
     }
-    check(ok, "§2 SM3 Batched Full-Msg (0,1,55,56,63,64,65,1024,8192B mixed) == GmSSL");
+    check(ok, "§2.1 SM3 Batched Full-Msg (0,1,55,56,63,64,65,1024,8192B mixed) == GmSSL");
+
+    // 2.2 SM3-HMAC Shared-Key Batch across key sizes {0, 32, 64, 131} x mixed message lengths
+    {
+        const size_t klens[] = {0, 32, 64, 131};
+        bool ok_hmac_sk = true;
+        for (size_t kl : klens) {
+            std::vector<uint8_t> key(kl);
+            for (size_t i = 0; i < kl; ++i) key[i] = (uint8_t)((i * 29 + kl * 7 + 11) & 0xFF);
+            std::vector<uint8_t> gpu_mac(n * 32, 0);
+            ok_hmac_sk &= guomi::sm3::hmac_messages_batch_cuda(
+                key.data(), kl, buf.data(), offs.data(), lens, gpu_mac.data(), n);
+            for (size_t i = 0; i < n && ok_hmac_sk; ++i) {
+                SM3_HMAC_CTX hctx;
+                uint8_t gm_mac[32];
+                sm3_hmac_init(&hctx, key.data(), kl);
+                if (lens[i] > 0) sm3_hmac_update(&hctx, buf.data() + offs[i], lens[i]);
+                sm3_hmac_finish(&hctx, gm_mac);
+                if (memcmp(gpu_mac.data() + i * 32, gm_mac, 32) != 0) ok_hmac_sk = false;
+            }
+        }
+        check(ok_hmac_sk, "§2.2 SM3-HMAC Shared-Key (key=0,32,64,131B x mixed 0..8192B) == GmSSL");
+    }
+
+    // 2.3 SM3-HMAC Multi-Key Batch (N=37 distinct keys 0..131B x variable msgs)
+    {
+        const size_t N = 37;
+        std::vector<uint8_t> key_cat, msg_cat;
+        std::vector<size_t> koffs(N), klens(N), moffs(N), mlens(N);
+        for (size_t i = 0; i < N; ++i) {
+            size_t kl = (i == 0) ? 0 : (i == 1 ? 64 : (i == 2 ? 65 : (i == 3 ? 131 : ((i * 19) % 100 + 1))));
+            koffs[i] = key_cat.size();
+            klens[i] = kl;
+            for (size_t j = 0; j < kl; ++j) key_cat.push_back((uint8_t)((i * 37 + j * 13 + 9) & 0xFF));
+            size_t ml = (i == 0) ? 0 : ((i * 59) % 256 + 1);
+            moffs[i] = msg_cat.size();
+            mlens[i] = ml;
+            for (size_t j = 0; j < ml; ++j) msg_cat.push_back((uint8_t)((i * 23 + j * 41 + 3) & 0xFF));
+        }
+        std::vector<uint8_t> gpu_mac(N * 32, 0);
+        bool ok_hmac_mk = guomi::sm3::hmac_multi_key_batch_cuda(
+            key_cat.data(), koffs.data(), klens.data(),
+            msg_cat.data(), moffs.data(), mlens.data(), gpu_mac.data(), N);
+        for (size_t i = 0; i < N && ok_hmac_mk; ++i) {
+            SM3_HMAC_CTX hctx;
+            uint8_t gm_mac[32];
+            sm3_hmac_init(&hctx, key_cat.data() + koffs[i], klens[i]);
+            if (mlens[i] > 0) sm3_hmac_update(&hctx, msg_cat.data() + moffs[i], mlens[i]);
+            sm3_hmac_finish(&hctx, gm_mac);
+            if (memcmp(gpu_mac.data() + i * 32, gm_mac, 32) != 0) ok_hmac_mk = false;
+        }
+        check(ok_hmac_mk, "§2.3 SM3-HMAC Multi-Key Batch (N=37 independent keys 0..131B) == GmSSL");
+    }
 }
 
 // ============================================================================
@@ -476,10 +528,130 @@ static void test_sm4_interop() {
         ok_ecb &= !guomi::sm4::sm4_ecb_crypt_cuda(key, pt.data(), ct_gpu.data(), 17, false);
     }
 
-    check(ok_ctr128, "§4 SM4-CTR128 (0,1,15,16,17,31,32,33,1025B + 32b carry) == GmSSL");
-    check(ok_ctr32,  "§4 SM4-CTR32  (0,1,15,16,17,31,32,33,1025B + 32b wrap)  == GmSSL");
-    check(ok_seg,    "§4 SM4-CTR128 & CTR32 Segmented Streaming (1+15+17+34B) == GmSSL");
-    check(ok_ecb,    "§4 SM4-ECB Encrypt/Decrypt + Length Validation == GmSSL");
+    check(ok_ctr128, "§4.1 SM4-CTR128 (0,1,15,16,17,31,32,33,1025B + 32b carry) == GmSSL");
+    check(ok_ctr32,  "§4.1 SM4-CTR32  (0,1,15,16,17,31,32,33,1025B + 32b wrap)  == GmSSL");
+    check(ok_seg,    "§4.1 SM4-CTR128 & CTR32 Segmented Streaming (1+15+17+34B) == GmSSL");
+    check(ok_ecb,    "§4.1 SM4-ECB Encrypt/Decrypt + Length Validation == GmSSL");
+
+    // 4.2 SM4-GCM Single-Stream Bidirectional Interop (RFC 8998 A.1 + 0..65537B + non-12B IV + 12/16B tags)
+    {
+        bool ok_gcm_single = true;
+        struct GcmCase { size_t iv_len; size_t aad_len; size_t pt_len; size_t tag_len; };
+        const GcmCase cases[] = {
+            {12, 0,     0,     16},
+            {12, 20,    64,    16},
+            {12, 13,    1,     16},
+            {12, 16,    1025,  12},
+            {12, 20000, 65537, 16}, // Large AAD (>16KiB GPU GHASH) + large PT (>512 blocks)
+            {16, 37,    513,   16}, // Non-12B IV
+            {8,  0,     128,   16}, // Short non-12B IV
+        };
+        for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]) && ok_gcm_single; ++ci) {
+            const auto& c = cases[ci];
+            std::vector<uint8_t> iv_v(c.iv_len), aad_v(c.aad_len), pt_v(c.pt_len);
+            for (size_t i = 0; i < c.iv_len;  ++i) iv_v[i]  = (uint8_t)((ci * 31 + i * 7 + 5) & 0xFF);
+            for (size_t i = 0; i < c.aad_len; ++i) aad_v[i] = (uint8_t)((ci * 17 + i * 11 + 3) & 0xFF);
+            for (size_t i = 0; i < c.pt_len;  ++i) pt_v[i]  = (uint8_t)((ci * 53 + i * 23 + 9) & 0xFF);
+
+            std::vector<uint8_t> ct_gpu(c.pt_len), ct_gm(c.pt_len), dec_gpu(c.pt_len), dec_gm(c.pt_len);
+            uint8_t dummy_out = 0;
+            uint8_t* ct_gm_p  = c.pt_len ? ct_gm.data()  : &dummy_out;
+            uint8_t* dec_gm_p = c.pt_len ? dec_gm.data() : &dummy_out;
+            uint8_t tag_gpu[16] = {0}, tag_gm[16] = {0};
+
+            // (a) guomi-gpu encrypt -> compare CT & tag with GmSSL, and GmSSL decrypt
+            ok_gcm_single &= guomi::sm4::sm4_gcm_encrypt_cuda(
+                key, iv_v.data(), c.iv_len, aad_v.data(), c.aad_len,
+                pt_v.data(), ct_gpu.data(), c.pt_len, tag_gpu, c.tag_len);
+            if (sm4_gcm_encrypt(&gm_key, iv_v.data(), c.iv_len, aad_v.data(), c.aad_len,
+                                pt_v.data(), c.pt_len, ct_gm_p, c.tag_len, tag_gm) != 1)
+                ok_gcm_single = false;
+            if ((c.pt_len > 0 && memcmp(ct_gpu.data(), ct_gm.data(), c.pt_len) != 0) ||
+                memcmp(tag_gpu, tag_gm, c.tag_len) != 0)
+                ok_gcm_single = false;
+            if (sm4_gcm_decrypt(&gm_key, iv_v.data(), c.iv_len, aad_v.data(), c.aad_len,
+                                ct_gpu.data(), c.pt_len, tag_gpu, c.tag_len, dec_gm_p) != 1)
+                ok_gcm_single = false;
+            if (c.pt_len > 0 && memcmp(dec_gm.data(), pt_v.data(), c.pt_len) != 0)
+                ok_gcm_single = false;
+
+            // (b) GmSSL encrypt -> guomi-gpu decrypt
+            ok_gcm_single &= guomi::sm4::sm4_gcm_decrypt_cuda(
+                key, iv_v.data(), c.iv_len, aad_v.data(), c.aad_len,
+                ct_gm.data(), dec_gpu.data(), c.pt_len, tag_gm, c.tag_len);
+            if (c.pt_len > 0 && memcmp(dec_gpu.data(), pt_v.data(), c.pt_len) != 0)
+                ok_gcm_single = false;
+
+            // (c) Tampered tag rejected atomically (dec_gpu unchanged)
+            uint8_t bad_tag[16]; memcpy(bad_tag, tag_gm, c.tag_len); bad_tag[c.tag_len - 1] ^= 0x01;
+            std::vector<uint8_t> sentinel(c.pt_len, 0xA5);
+            if (guomi::sm4::sm4_gcm_decrypt_cuda(
+                    key, iv_v.data(), c.iv_len, aad_v.data(), c.aad_len,
+                    ct_gm.data(), sentinel.data(), c.pt_len, bad_tag, c.tag_len))
+                ok_gcm_single = false;
+            for (size_t i = 0; i < c.pt_len; ++i)
+                if (sentinel[i] != 0xA5) ok_gcm_single = false;
+        }
+        check(ok_gcm_single, "§4.2 SM4-GCM Single-Stream Bidirectional (0..65537B, 20KiB AAD, non-12B IV, tamper) <-> GmSSL");
+    }
+
+    // 4.3 SM4-GCM Batch Bidirectional Interop (N=37 independent keys/IVs/AADs/messages + tamper)
+    {
+        const size_t N = 37;
+        std::vector<uint8_t> keys(N * 16), ivs(N * 12), aad_cat, pt_cat;
+        std::vector<size_t> aoffs(N), alens(N), moffs(N), mlens(N);
+        for (size_t i = 0; i < N; ++i) {
+            for (size_t j = 0; j < 16; ++j) keys[i * 16 + j] = (uint8_t)((i * 29 + j * 7 + 1) & 0xFF);
+            for (size_t j = 0; j < 12; ++j) ivs[i * 12 + j]  = (uint8_t)((i * 13 + j * 19 + 5) & 0xFF);
+            size_t al = (i % 5 == 0) ? 0 : ((i * 17) % 80 + 1);
+            size_t ml = (i == 0) ? 0 : ((i * 53) % 512 + 1);
+            aoffs[i] = aad_cat.size(); alens[i] = al;
+            for (size_t j = 0; j < al; ++j) aad_cat.push_back((uint8_t)((i + j * 11) & 0xFF));
+            moffs[i] = pt_cat.size(); mlens[i] = ml;
+            for (size_t j = 0; j < ml; ++j) pt_cat.push_back((uint8_t)((i * 41 + j * 3) & 0xFF));
+        }
+        std::vector<uint8_t> ct_gpu(pt_cat.size(), 0), tags_gpu(N * 16, 0);
+        bool ok_gcm_batch = guomi::sm4::sm4_gcm_encrypt_batch_cuda(
+            keys.data(), ivs.data(), aad_cat.data(), aoffs.data(), alens.data(),
+            pt_cat.data(), ct_gpu.data(), moffs.data(), mlens.data(),
+            tags_gpu.data(), 16, N);
+
+        // Verify every item against GmSSL encrypt & decrypt
+        std::vector<uint8_t> ct_gm(pt_cat.size(), 0), tags_gm(N * 16, 0);
+        for (size_t i = 0; i < N && ok_gcm_batch; ++i) {
+            SM4_KEY k_i{};
+            sm4_set_encrypt_key(&k_i, keys.data() + i * 16);
+            if (sm4_gcm_encrypt(&k_i, ivs.data() + i * 12, 12,
+                                aad_cat.data() + aoffs[i], alens[i],
+                                pt_cat.data() + moffs[i], mlens[i],
+                                ct_gm.data() + moffs[i], 16, tags_gm.data() + i * 16) != 1)
+                ok_gcm_batch = false;
+            if ((mlens[i] > 0 && memcmp(ct_gpu.data() + moffs[i], ct_gm.data() + moffs[i], mlens[i]) != 0) ||
+                memcmp(tags_gpu.data() + i * 16, tags_gm.data() + i * 16, 16) != 0)
+                ok_gcm_batch = false;
+        }
+
+        // Batch decrypt GmSSL ciphertexts on GPU with item 13 tampered
+        tags_gm[13 * 16 + 7] ^= 0x80;
+        std::vector<uint8_t> pt_out(pt_cat.size(), 0xCC);
+        std::vector<uint8_t> valid(N, 0);
+        ok_gcm_batch &= guomi::sm4::sm4_gcm_decrypt_batch_cuda(
+            keys.data(), ivs.data(), aad_cat.data(), aoffs.data(), alens.data(),
+            ct_gm.data(), pt_out.data(), moffs.data(), mlens.data(),
+            tags_gm.data(), 16, valid.data(), N);
+        for (size_t i = 0; i < N && ok_gcm_batch; ++i) {
+            if (i == 13) {
+                if (valid[i] != 0) ok_gcm_batch = false;
+                for (size_t j = 0; j < mlens[i]; ++j)
+                    if (pt_out[moffs[i] + j] != 0) ok_gcm_batch = false;
+            } else {
+                if (valid[i] != 1) ok_gcm_batch = false;
+                if (mlens[i] > 0 && memcmp(pt_out.data() + moffs[i], pt_cat.data() + moffs[i], mlens[i]) != 0)
+                    ok_gcm_batch = false;
+            }
+        }
+        check(ok_gcm_batch, "§4.3 SM4-GCM Batch Bidirectional (N=37 distinct keys/IVs/AADs + RUP tamper) <-> GmSSL");
+    }
 }
 
 int main() {

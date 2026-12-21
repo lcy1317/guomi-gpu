@@ -41,11 +41,11 @@ int main() {
     }
     int sm9_pass = 0, sm9_skip = 0, sm9_fail = 0;
     guomi::sm9::last_verify_counts(sm9_pass, sm9_skip, sm9_fail);
-    // Unconditional internal checks outside SM9: SM2 (7) + SM3 (5) + SM4 (8) = 20
-    const int total_pass = (all_ok ? 20 : 0) + sm9_pass;
+    // Unconditional internal checks outside SM9: SM2 (7) + SM3 (7) + SM4 (10) = 24
+    const int total_pass = (all_ok ? 24 : 0) + sm9_pass;
     if (all_ok) {
         if (sm9_skip == 0) {
-            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, 0 SKIP, 0 FAIL (all 37 internal checks executed and passed)!\n",
+            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, 0 SKIP, 0 FAIL (all 41 internal checks executed and passed)!\n",
                    total_pass);
         } else {
             printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, %d SKIP (VRAM-gated SM9 checks), 0 FAIL "
