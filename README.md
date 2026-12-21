@@ -16,7 +16,7 @@
   - **可复用多流工作区与持久化缓存（[`benchmarks/results/v13_2_workspace_5060ti.csv`](benchmarks/results/v13_2_workspace_5060ti.csv)，`bench_workspace` 8 区块交替配对实测，逐轮全量输出校验）**：`GpuWorkspace`（每实例独立非阻塞 `cudaStream_t` + 256B 对齐显存/锁页内存池 + SM4-GCM 每密钥 76 KiB GHASH/BS32 表缓存 + SM9 主公钥表缓存，永不调用全局 `cudaDeviceSynchronize()`）在 RTX 5060 Ti 上实测：SM3（`N=1024 × 1 KiB`）单流 **`1.55×`**（`181.9 -> 117.8 µs/batch`）、4 流并发 **`3.02×`**（`7.15M -> 21.62M op/s`，注：多流 SM3 受宿主机内存/PCIe 拓扑影响，不同平台收益存在差异）；**SM4-GCM（`1 MiB` 单流 AEAD）**单流 **`1.29×`**（`900.4 -> 701.1 µs/batch`）、4 流并发 **`1.50×`**（`2,885 -> 4,315 op/s`，稳态 0 分配）；SM9-IBS 验签（`N=64`）单流 **`2.11×`**（`14.54 -> 6.91 ms/batch`）、4 流并发 **`8.47×`**（`4,401 -> 37,259 op/s`）。本机 5 算子（含 `sm3_hmac` 交叉点 `32` 条、`sm4_gcm` 交叉点 `256` 块 = `4 KiB`）校准归档于 [`benchmarks/results/v13_2_calibration_5060ti.json`](benchmarks/results/v13_2_calibration_5060ti.json)。
   - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`（含 SM3-HMAC / SM4-GCM 异步工作区与密钥切换、70 µs P95 预算与执行路径隔离回归、畸形 CSV/JSON 与跨机元数据负对照）、`compliance_all`（**`41`** 项标准检查，含 RFC 8998 / Wycheproof / 边界 IV·AAD·Tag·RUP 检验）、`v13_stability_soak`（15s 4 流并发完成 `5,879` 轮 SM3+SM3-HMAC+SM4-CTR/GCM+SM2+SM9 全校验周期，`p50 10.41 ms / p99 10.80 ms`，稳态工作区池新增分配 `0` 次、采样可用显存净下降 `0 bytes`、含 16 轮创建/销毁压力检验；无 GPU 时返回退出码 `77` 记为 `Skipped`）、`integration_demo` 与 `baseline_comparator_controls`（41 项对照，含 T1/T2 负载字节数语义检查）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) **`24`** 项互操作检查，含 SM3-HMAC 与 SM4-GCM 双向互验）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试，含 `EVP_MAC`/`EVP_sm4_gcm` 差分校验）。
 - **主机端到端 Tier-3 实测（RTX 5060 Ti, `v13.2`）**：SM3 1 KiB 完整填充 **`118.43 Gb/s`**、**SM3-HMAC 共享密钥 `120.14 Gb/s`** / **多密钥 `109.91 Gb/s`**（`N=65,536 × 1 KiB`）；**SM4-GCM 单流加密 `50.58 Gb/s` / 解密 `50.17 Gb/s`**（`64 MiB`）、**SM4-GCM 多密钥批量加密 `50.01 Gb/s` / 解密 `50.48 Gb/s`**（`16,384 × 1 KiB`）；SM2 64B 原文批量签名 **`6.86M op/s`**（`v13.1` 3 进程中位 `6.88M op/s`，`N=4,096`，中位批时延 `0.60 ms`）、验签 **`4.54M op/s`**；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**（`N=512` 胜率 `33/33`），峰值 **`4.22×`**（`N=16,384`）。
-- **14 加速器全量实测矩阵与双前端看板**：覆盖 12 款 NVIDIA GPU（`sm_86`、`sm_89`、`sm_100`、`sm_120`，360 行 = `204` 行 Tier-1 + `156` 行 Tier-2，**全部 12 卡均已完成 `v13.1` 统一复测**）、华为昇腾 **Ascend 910B2**（独立 `CANN` 分支，24 项 10-run 实测，仅使用 48 个 AIV 向量核、未使用 24 个 AIC 矩阵核，48 核 AIV 综合经验屋顶线 **95.49%**）及沐曦曦云 **MetaX C550**（独立 `MACA` 分支，30 项 10-run 实测，104 APs 第一性原理 24 算子综合经验屋顶线 **95.02%**，看板合计 **14 加速器 / 414 行**）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU 明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 完整报告 (`CANN` 分支)](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_1_ascend910b2_report.md) · [MetaX C550 完整报告 (`MACA` 分支)](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_1_metax_c550_report.md)。
+- **14 加速器全量实测矩阵与双前端看板（`v13.2`）**：覆盖 12 款 NVIDIA GPU（`sm_86`、`sm_89`、`sm_100`、`sm_120`，408 行 = `204` 行 Tier-1 + `204` 行 Tier-2，**全部 12 卡均已完成 `v13.2` 全 34 算子统一复测**）、华为昇腾 **Ascend 910B2**（独立 `CANN` 分支，28 项 10-run 实测，仅使用 48 个 AIV 向量核、未使用 24 个 AIC 矩阵核，26 项测得 UB 算子综合经验屋顶线 **95.60%**，含 SM3-HMAC `97.57% / 96.99%` UB 与 SM4-GCM `125.45 / 32.41 Gbps`）及沐曦曦云 **MetaX C550**（独立 `MACA` 分支，34 项 10-run 实测，104 APs 26 项综合屋顶线 **94.89%**、SM4-GCM 双算子均值 **97.26%** UB，看板合计 **14 加速器 / 470 行**）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU 明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 完整报告 (`CANN` 分支)](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_2_ascend910b2_report.md) · [MetaX C550 完整报告 (`MACA` 分支)](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_2_metax_c550_report.md)。
 
 ---
 
@@ -85,7 +85,7 @@ python3 scripts/verify_paired_csv.py paired_sm3.csv
 ./build_ext/bench_crossover --mode batch_sweep --reps 31 \
   --csv batch_sweep.csv --raw-csv batch_sweep_raw.csv
 
-# 6. 模块化裁剪、标准安装、find_package(OpenSMX)、pkg-config 与独立消费者测试（v13.1）
+# 6. 模块化裁剪、标准安装、find_package(OpenSMX)、pkg-config 与独立消费者测试（v13.2）
 #    6a. 仅构建并安装 SM3 组件（不编译 SM2/SM4/SM9 及基准驱动）
 cmake -B build_sm3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/opensmx_sm3 \
       -DCMAKE_CUDA_ARCHITECTURES=120 \
@@ -159,26 +159,28 @@ python3 tests/test_consumer_install.py --cuda-arch 120 --build-dir build
 - **同主机配对 CPU-vs-GPU SM3 交叉实验（[`benchmarks/results/v13_1_paired_sm3_5060ti.csv`](benchmarks/results/v13_1_paired_sm3_5060ti.csv)，1,287 行 = 3 进程 × 13 批量 × 11 轮 × 3 方法，RTX 5060 Ti + Core Ultra 7 265K 8 性能核 0–7 `OMP_PROC_BIND=close` + `OMP_WAIT_POLICY=ACTIVE`，OpenSSL 3.0.13）**：交叉区间按 CPU/GPU 中位耗时对比判定，加速比取 33 次试验内 `CPU_us / GPU_us` 逐对比值的中位数。`N <= 256` 时 8 线程 OpenSSL 更快（`N=256` 为 `68.7 µs` vs `112.8 µs`，GPU 胜 `0/33`）；首次中位交叉区间为 **`N=256–512`**（`N=512` 为 `132.5 µs` vs `140.9 µs`，GPU 胜 **`33/33`**，逐对中位倍率 `1.06×`）；`N >= 512` 起 GPU 全胜 `33/33`（`N=1,024` 为 `1.72×`），本组所测离散批量中观测到的最大逐对中位倍率为 **`4.22×`（`N=16,384`：`1.02 ms` vs `4.26 ms`，相对单线程 CPU `30.67×`）**，`N=65,536` 为 `2.95×`（相对单线程 CPU `21.63×`）。
 - **批量延迟扫描与 SM9 瞬态表门槛（[`benchmarks/results/v13_1_batch_sweep_5060ti.csv`](benchmarks/results/v13_1_batch_sweep_5060ti.csv) 与逐次原始样本 [`v13_1_batch_sweep_raw_5060ti.csv`](benchmarks/results/v13_1_batch_sweep_raw_5060ti.csv)）**：SM2 64B 签名由 `N=1` 的 `293.3 µs`（p95 `297.9 µs`）至 `N=4,096` 仅增至 `579.5 µs`（p95 `585.9 µs`，摊销 `0.14 µs/条`）；SM9-IBS 签名在 `n=16` 启用瞬态 GT 表时由 `N=15` 的 `10.19 ms` 降至 `N=16` 的 `8.54 ms`（`-16.2%`），在 `N=31 -> 32` 保持平稳（`8.55 ms`）。
 
-### 2.2 RTX 3080 (10 GB, `sm_86`, 68 SMs) `v13.1` Tier-1 对照
+### 2.2 RTX 3080 (10 GB, `sm_86`, 68 SMs) `v13.2` Tier-1 与 AEAD/MAC 对照
 
-GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs)** 上评测了 SM9 原语。在 10 GB RTX 3080（总显存 `< 11,264 MiB`）上，OpenSMX 自动启用 **`G1 w=22`**（705 MiB）、**`G2 w=22`**（768 MiB），并在可用显存 `>= 6,500 MiB`（`6.35 GiB`）时启用 **`GT25`**（4.51 GiB，否则降级至 `GT22` 1.125 GiB）。下表源自 `v13.1` 实测矩阵 [`guomi_v12_gpu_matrix.csv`](benchmarks/results/guomi_v12_gpu_matrix.csv)，严格区分**同型号文献参考值**与**同型号已验证开源基线**，且不对工作负载/模式不等价项（如 `SM3 Multi-Block` vs 64B 压缩、`SM4-ECB` vs CTR）计算倍率：
+GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs)** 上评测了 SM9 原语。在 10 GB RTX 3080（总显存 `< 11,264 MiB`）上，OpenSMX 自动启用 **`G1 w=22`**（705 MiB）、**`G2 w=22`**（768 MiB），并在可用显存 `>= 6,500 MiB`（`6.35 GiB`）时启用 **`GT25`**（4.51 GiB，否则降级至 `GT22` 1.125 GiB）。下表源自 `v13.2` 全量复测矩阵 [`guomi_v12_gpu_matrix.csv`](benchmarks/results/guomi_v12_gpu_matrix.csv)（Vast.ai Spain, 320W），严格区分**同型号文献参考值**与**同型号已验证开源基线**，且不对工作负载/模式不等价项（如 `SM3 Multi-Block`、SM3-HMAC 与 SM4-GCM）计算倍率：
 
-| Tier-1 算子（RTX 3080 实际执行路径） | 对照基线（口径） | **OpenSMX `v13.1` 实测（RTX 3080）** | 比值 | 延迟 (ms) | CV |
+| 算子（RTX 3080 实际执行路径） | 对照基线（口径） | **OpenSMX `v13.2` 实测（RTX 3080）** | 比值 | 延迟 (ms) | CV |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **SM9 Pairing `e(P1, P2)`** *(Coop3)* | 158,991.15 op/s *(GAPS T4, 同型号文献)* | **942,712 op/s** | **5.93×** | 221.59 | 0.271% |
-| **SM9 G1 PM (GLV)** | 2,585,630.99 op/s *(GAPS T4, 同型号文献)* | **15,420,317 op/s** | **5.96×** | 27.09 | 0.057% |
-| **SM9 G1 fixed PM (`w=22`, 705 MiB)** | 26,870,530.82 op/s *(GAPS T4, 同型号文献)* | **202,360,361 op/s** | **7.53×** | 11.70 | 1.184% |
-| **SM9 G2 PM (GLS)** | 633,402.68 op/s *(GAPS T4, 同型号文献)* | **5,714,782 op/s** | **9.02×** | 73.11 | 0.056% |
-| **SM9 G2 fixed PM (`w=22`, 768 MiB)** | 5,189,675.14 op/s *(GAPS T4, 同型号文献)* | **66,536,203 op/s** | **12.82×** | 27.21 | 2.874% |
-| **SM9 GT Exp (GLS)** | 313,821.32 op/s *(GAPS T4, 同型号文献)* | **4,089,869 op/s** | **13.03×** | 51.08 | 0.083% |
-| **SM9 GT fixed Exp (`GT25`, 4.51 GiB)** | 936,094.84 op/s *(GAPS T4, 同型号文献)* | **29,834,023 op/s** | **31.87×** | 30.34 | 0.046% |
-| **SM2 摘要签名 (`w=24`, 5.00 GiB)** | 8,211,450.5 op/s *(gECC, 同型号基线)* | **294,918,880 op/s** | **35.92×** | 15.11 | 0.044% |
-| **SM2 Fixed PMul (`w=24`)** | 8,279,557.5 op/s *(gECC, 同型号基线)* | **290,160,417 op/s** | **35.05×** | 15.36 | 0.017% |
-| **SM2 Verify (`0-inv`)** | 3,081,098.4 op/s *(gECC, 同型号基线)* | **11,520,152 op/s** | **3.74×** | 48.35 | 0.931% |
-| **SM2 Unknown PMul** | 4,615,493.8 op/s *(gECC, 同型号基线)* | **12,122,293 op/s** | **2.63×** | 91.91 | 0.221% |
-| **SM3 64B Block (64 MiB)** | 252.01 Gbps *(firefrogliu 64B, 同型号基线)* | **2,748.20 Gbps** | **10.91×** | 0.195 | 0.572% |
-| **SM3 Multi-Block (425 MiB)** | — *(1 KiB 多块与 64B 基线口径不同)* | **3,186.53 Gbps** | — | 1.119 | 1.159% |
-| **SM4-CTR (0-BC 32KB)** | 1,203.32 Gbps *(caixianzhang CTR, 同型号基线)* | **1,765.93 Gbps** | **1.47×** | 0.525 | 0.698% |
+| **SM9 Pairing `e(P1, P2)`** *(Coop3)* | 158,991.15 op/s *(GAPS T4, 同型号文献)* | **898,851 op/s** | **5.65×** | 232.40 | 0.060% |
+| **SM9 G1 PM (GLV)** | 2,585,630.99 op/s *(GAPS T4, 同型号文献)* | **15,105,871 op/s** | **5.84×** | 27.66 | 0.057% |
+| **SM9 G1 fixed PM (`w=22`, 705 MiB)** | 26,870,530.82 op/s *(GAPS T4, 同型号文献)* | **197,082,495 op/s** | **7.33×** | 12.01 | 0.050% |
+| **SM9 G2 PM (GLS)** | 633,402.68 op/s *(GAPS T4, 同型号文献)* | **5,489,836 op/s** | **8.67×** | 76.10 | 0.046% |
+| **SM9 G2 fixed PM (`w=22`, 768 MiB)** | 5,189,675.14 op/s *(GAPS T4, 同型号文献)* | **62,837,527 op/s** | **12.11×** | 28.81 | 11.504% |
+| **SM9 GT Exp (GLS)** | 313,821.32 op/s *(GAPS T4, 同型号文献)* | **3,955,284 op/s** | **12.60×** | 52.81 | 1.490% |
+| **SM9 GT fixed Exp (`GT25`, 4.51 GiB)** | 936,094.84 op/s *(GAPS T4, 同型号文献)* | **29,359,212 op/s** | **31.36×** | 30.83 | 0.152% |
+| **SM2 摘要签名 (`w=24`, 5.00 GiB)** | 8,211,450.5 op/s *(gECC, 同型号基线)* | **289,101,904 op/s** | **35.21×** | 15.41 | 0.360% |
+| **SM2 Fixed PMul (`w=24`)** | 8,279,557.5 op/s *(gECC, 同型号基线)* | **282,493,472 op/s** | **34.12×** | 15.78 | 0.089% |
+| **SM2 Verify (`0-inv`)** | 3,081,098.4 op/s *(gECC, 同型号基线)* | **11,288,593 op/s** | **3.66×** | 49.35 | 0.578% |
+| **SM2 Unknown PMul** | 4,615,493.8 op/s *(gECC, 同型号基线)* | **11,848,658 op/s** | **2.57×** | 94.03 | 0.364% |
+| **SM3 64B Block (64 MiB)** | 252.01 Gbps *(firefrogliu 64B, 同型号基线)* | **2,713.14 Gbps** | **10.77×** | 0.198 | 0.662% |
+| **SM3 Multi-Block (425 MiB)** | — *(1 KiB 多块与 64B 基线口径不同)* | **3,056.20 Gbps** | — | 1.167 | 0.172% |
+| **SM3-HMAC Shared / Multi (1 KiB)** *(T2)* | — *(无同口径 CUDA HMAC 基线)* | **2,705.80 / 2,471.86 Gbps** | — | 0.794 / 0.869 | 1.854% / 0.465% |
+| **SM4-CTR (0-BC 32KB)** | 1,203.32 Gbps *(caixianzhang CTR, 同型号基线)* | **1,722.17 Gbps** | **1.43×** | 0.538 | 0.287% |
+| **SM4-GCM Single / Batch (AEAD)** *(T2)* | — *(含 GHASH，与纯 CTR 口径不同)* | **1,435.22 / 638.60 Gbps** | — | 0.646 / 0.841 | 1.184% / 0.161% |
 
 > **口径说明**：（1）Tier-1 SM2 摘要签名预生成设备端摘要/nonce、使用 5.00 GiB（5,124 MiB）`w=24` 固定表并复用密钥预处理逆元，与 2.1 节主机端完整消息签名口径不同；（2）`caixianzhang/SM4-GCM` 仅测其共享内存 SM4-CTR 内核（不含 GHASH）；（3）历史 `v12.0` 第三方对照的原始构建提交号未在当时归档，建议以 2.1 节可完全复放的公开 API 与 OpenSSL 3 配对实验作为主复现路径。
 
@@ -186,7 +188,7 @@ GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs
 
 在 16 GB RTX 5060 Ti（`sm_120`, 36 SMs, CUDA 13.2.78，孤立读写 HBM 实测 `384.4 GB/s`）上运行 `bench_all --runs 10 --json benchmarks/results/v13_2_bench_all_5060ti.jsonl`（**36/36 全验**）与 `bench_e2e --runs 10 --json benchmarks/results/v13_2_bench_e2e_5060ti.jsonl`（**39/39 全验**）：
 
-- **原有 30 项共同算子零退化**：沿用 `G1-w26`（8,625 MiB）、`G2-w26+J12`（11,795 MiB）、`GT26J`（14,237 MiB）与 `360 MiB` SM3 Multi-Block（`v13.1` 24 项去重经验屋顶线均值 **`95.32%`**；`v13.2` 复测 SM2 Sign `265.3M op/s`、SM2 Verify `11.28M op/s`、SM3 Multi-Block `2,843.1 Gbps`、SM4-CTR BS32 `1,493.7 Gbps`、SM9 Pairing `1.475M op/s`、G2 fixed PM `69.21M op/s`、GT fixed Exp `34.03M op/s`）。
+- **原有 30 项共同算子零退化**：沿用 `G1-w26`（8,625 MiB）、`G2-w26+J12`（11,795 MiB）、`GT26J`（14,237 MiB）与 `360 MiB` SM3 Multi-Block（`v13.2` 24 项去重经验屋顶线均值 **`95.45%`** [`87.38%–99.09%`]，与 5 项新增/升级 AEAD·MAC 算子合并 29 项综合均值 **`95.58%`**；`v13.2` 复测 SM2 Sign `265.3M op/s`、SM2 Verify `11.28M op/s`、SM3 Multi-Block `2,843.1 Gbps`、SM4-CTR BS32 `1,493.7 Gbps`、SM9 Pairing `1.475M op/s`、G2 fixed PM `69.21M op/s`、GT fixed Exp `34.03M op/s`）。
 - **`v13.2` 新增 SM4-GCM（AEAD）与批量 SM3-HMAC 微架构与第一性原理硅片屋顶线**：
   - **SM3 Full-Msg / SM3-HMAC（共享密钥与多密钥）**：采用 128B 完整 L2 缓存行 Warp 协作加载（`ld.global.L1::no_allocate.L2::evict_first.v4.b64`）+ 0-Bank-Conflict `swiz4` 共享内存转置 + Dual-DC FMA-pipe SM3 压缩（0 字节栈帧、0 寄存器溢出），将 `SM3 Full-Msg Padded (1024B)` 较 `v13.1`（`1,036 Gbps`）提升 **`2.43×`**。
   - **SM4-GCM 单流 AEAD**：Hopper/Blackwell（`sm_90+`）专用路径将 32 轮 Bitsliced-32 `U_MASK` 放入 32 KiB 发射级常量参数区（`__grid_constant__`）以消除 BS32 对共享内存端口的竞争，配合 96 KiB 共享内存（64 KiB `M_H64` AoS `uint4` 查找表 + 32 KiB 双级乒乓 `cp.async` DMA 流水线）与独立 1-CTA 尾块内核；Ampere/Ada（`sm_80..89`）自动回退 92 KiB 通用共享内存实现，全架构 fatbin 无缝兼容。
@@ -204,30 +206,47 @@ GAPS 论文（*Cybersecurity* 2024，Table 3–4）在 **RTX 3080 (10 GB, 68 SMs
 
 ---
 
-## 3. 12 款 NVIDIA GPU `v13.1` 全量实测矩阵（`sm_86`–`sm_120`）
+## 3. 12 款 NVIDIA GPU `v13.2` 全量实测矩阵（`sm_86`–`sm_120`）
 
-- **完整数据与双前端看板**：**[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [360 行明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [`docs/index.html`](docs/index.html)
-- **说明**：全部 **12 款 GPU（共 360 行 = `204` 行 Tier-1 原语 + `156` 行 Tier-2 显存驻留方案）均已基于 `v13.1` 全量实测并校验通过**（7 款裸机 + 5 款云端实例）。受频点、功耗墙与显存带宽差异影响，`sm_120` 各型号单 SM 吞吐存在 `1.21×–1.31×` 波动；不同宿主机/驱动的 RTX 4090 复测在显存带宽受限内核上也观测到约 9%–13% 差异（计算受限内核为 +2%–5%），请使用 `--json` 记录完整硬件与逐轮原始耗时。
+- **完整数据与双前端看板**：**[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [408 行明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [`docs/index.html`](docs/index.html)
+- **说明**：全部 **12 款 GPU（共 408 行 = `204` 行 Tier-1 原语 + `204` 行 Tier-2 显存驻留方案/AEAD/HMAC）均已基于 `v13.2` 全量实测并校验通过**（7 款裸机 + 5 款云端实例）。受频点、功耗墙与显存带宽差异影响，同架构不同实例间存在一定性能浮动，请使用 `--json` 记录完整硬件与逐轮原始耗时。
 
 | GPU 型号 | 环境 | 架构 / SMs / VRAM | SM3 Multi | SM4-CTR 最强 | SM2 摘要签名 | SM2 Verify | SM9 Pairing | SM9-IBS Verify (cached / Full) |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **RTX 3080** | Vast.ai (320W) | `sm_86` · 68 · 10GB | **3,186.5 Gbps** | **1,765.9 Gbps** | **294.9M** | **11.52M** | **0.94M** | **0.91M** / `0.89M` |
-| **RTX 4060 Ti** | 裸机 | `sm_89` · 34 · 8GB | **2,062.8 Gbps** | **1,007.6 Gbps** | **169.0M** | **8.47M** | **1.09M** | **1.04M** / `1.01M` |
-| **RTX 4070 SUPER** | 裸机 | `sm_89` · 56 · 12GB | **3,220.2 Gbps** | **1,741.0 Gbps** | **274.3M** | **14.34M** | **1.84M** | **1.75M** / `1.71M` |
-| **RTX 4080 SUPER** | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,823.2 Gbps** | **2,527.8 Gbps** | **359.5M** | **20.65M** | **2.61M** | **2.47M** / `2.41M` |
-| **RTX 4090** | 裸机 | `sm_89` · 128 · 24GB | **6,897.8 Gbps** | **3,701.4 Gbps** | **531.9M** | **29.95M** | **3.92M** | **3.74M** / `3.58M` |
-| **RTX 5060** | 裸机 | `sm_120` · 30 · 8GB | **2,155.4 Gbps** | **1,237.1 Gbps** | **223.4M** | **9.07M** | **1.18M** | **1.12M** / `1.08M` |
-| **RTX 5060 Ti** | 裸机 | `sm_120` · 36 · 16GB | **2,837.7 Gbps** | **1,495.0 Gbps** | **264.9M** | **11.28M** | **1.47M** | **1.40M** / `1.35M` |
-| **RTX 5070** | Vast.ai (180W) | `sm_120` · 48 · 12GB | **3,451.7 Gbps** | **1,950.4 Gbps** | **335.6M** | **14.07M** | **1.85M** | **1.74M** / `1.70M` |
-| **RTX 5070 Ti** | 裸机 | `sm_120` · 70 · 16GB | **5,150.9 Gbps** | **2,825.9 Gbps** | **481.7M** | **20.61M** | **2.71M** | **2.54M** / `2.47M` |
-| **RTX 5080** | 裸机 | `sm_120` · 84 · 16GB | **5,692.1 Gbps** | **3,205.9 Gbps** | **519.1M** | **23.23M** | **3.03M** | **2.84M** / `2.76M` |
-| **RTX 5090** | Vast.ai (500W) | `sm_120` · 170 · 32GB | **10,596.3 Gbps** | **5,890.8 Gbps** | **868.5M** | **42.57M** | **5.74M** | **5.44M** / `5.23M` |
-| **B200** | Vast.ai (1000W) | `sm_100` · 148 · 178GB | **8,251.9 Gbps** | **4,531.6 Gbps** | **752.9M** | **24.02M** | **3.45M** | **3.29M** / `3.20M` |
+| **RTX 3080** | Vast.ai (320W) | `sm_86` · 68 · 10GB | **3,056.2 Gbps** | **1,722.2 Gbps** | **289.1M** | **11.29M** | **0.90M** | **0.89M** / `0.83M` |
+| **RTX 4060 Ti** | 裸机 | `sm_89` · 34 · 8GB | **1,321.9 Gbps** | **1,028.3 Gbps** | **134.1M** | **7.14M** | **0.93M** | **0.88M** / `0.86M` |
+| **RTX 4070 SUPER** | 裸机 | `sm_89` · 56 · 12GB | **3,527.1 Gbps** | **1,748.2 Gbps** | **273.8M** | **14.36M** | **1.84M** | **1.75M** / `1.70M` |
+| **RTX 4080 SUPER** | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,800.0 Gbps** | **2,525.5 Gbps** | **367.2M** | **19.63M** | **2.47M** | **2.37M** / `2.28M` |
+| **RTX 4090** | 裸机 | `sm_89` · 128 · 24GB | **6,900.3 Gbps** | **3,674.7 Gbps** | **531.9M** | **29.99M** | **3.90M** | **3.73M** / `3.57M` |
+| **RTX 5060** | 裸机 | `sm_120` · 30 · 8GB | **2,245.7 Gbps** | **1,237.1 Gbps** | **224.9M** | **9.08M** | **1.18M** | **1.12M** / `1.08M` |
+| **RTX 5060 Ti** | 裸机 | `sm_120` · 36 · 16GB | **2,843.1 Gbps** | **1,493.7 Gbps** | **265.3M** | **11.28M** | **1.47M** | **1.40M** / `1.36M` |
+| **RTX 5070** | Vast.ai (180W) | `sm_120` · 48 · 12GB | **3,546.1 Gbps** | **1,979.2 Gbps** | **341.8M** | **14.32M** | **1.86M** | **1.76M** / `1.71M` |
+| **RTX 5070 Ti** | 裸机 | `sm_120` · 70 · 16GB | **5,167.1 Gbps** | **2,829.9 Gbps** | **479.0M** | **20.58M** | **2.69M** | **2.54M** / `2.47M` |
+| **RTX 5080** | 裸机 | `sm_120` · 84 · 16GB | **5,663.7 Gbps** | **3,189.4 Gbps** | **516.4M** | **23.13M** | **2.99M** | **2.85M** / `2.76M` |
+| **RTX 5090** | Vast.ai (520W) | `sm_120` · 170 · 32GB | **11,235.4 Gbps** | **6,266.2 Gbps** | **934.9M** | **45.97M** | **6.15M** | **5.82M** / `5.61M` |
+| **B200** | Vast.ai (1000W) | `sm_100` · 148 · 178GB | **8,255.6 Gbps** | **4,530.7 Gbps** | **753.2M** | **24.05M** | **3.45M** | **3.30M** / `3.20M` |
 
-### 3.1 华为昇腾 Ascend 910B2 NPU（独立 `CANN` 分支 · 纯 AIV 向量核实现）
+**12 款 NVIDIA GPU `v13.2` 新增 AEAD / HMAC 与 1 KiB 完整填充实测（Tier-2，10 轮均值，Gbps）**：
 
-- **分支隔离策略**：华为昇腾 Ascend C / CANN 后端完整维护在独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支（提供与 CUDA 后端一致的 C++17 公开接口、多流 `GpuWorkspace`、`DynamicDispatcher` 与 C99 ABI），默认 `main` 分支保持零 CANN 依赖的原生 CUDA / CPU 构建，二者共用统一的交互看板数据展示（[`docs/index.html`](docs/index.html) / [在线看板](https://lcy1317.github.io/guomi-gpu/#sec-ascend)）。
-- **架构与矩阵核（AIC）使用边界**：Ascend 910B2（`dav-2201` @ 1.80 GHz）采用 **48 个 AI Vector（AIV）向量核 + 24 个 AI Cube（AIC）矩阵核** 的分离式达芬奇架构。当前 `CANN` 后端**仅在全部 48 个 AIV 向量核上满核执行，未启用 24 个 AIC 矩阵核（AIC 利用率为 0%）**——原因在于 SM3/SM4 的位运算与 S-Box 查表，以及 SM2/SM9 的 256-bit 精确大数模算术无法直接映射至 FP16/BF16/INT8 脉动矩阵乘法单元（利用 INT8 Cube 协同加速大数多项式乘法属于后续跨核协同研究方向）。因此，下表给出的 **95.49%** 综合屋顶线利用率严格对应 **48 核 AIV 实测孤立原语上限**（48 AIV `int32` 向量乘实测峰值 `2.60 TOPS`，192 MiB 共享 L2 实测 `6,119.2 GB/s`，64 GiB HBM2e 实测 `1,322.3 GB/s`），并不代表整卡含 AIC 矩阵单元的 TDP 满载。
+| GPU 型号 | SM3 Full-Msg (1 KiB) | SM3-HMAC Shared (1 KiB) | SM3-HMAC Multi (1 KiB) | SM4-GCM Single-Stream | SM4-GCM Batch (1 KiB) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **RTX 3080** | **2,767.0** | **2,705.8** | **2,471.9** | **1,435.2** | **638.6** |
+| **RTX 4060 Ti** | **1,189.2** | **1,184.1** | **1,125.4** | **693.0** | **509.3** |
+| **RTX 4070 SUPER** | **3,386.9** | **3,232.2** | **2,966.7** | **1,599.6** | **752.0** |
+| **RTX 4080 SUPER** | **4,550.6** | **4,417.3** | **4,148.2** | **2,331.0** | **1,013.4** |
+| **RTX 4090** | **6,372.7** | **6,010.2** | **5,712.3** | **3,300.2** | **1,466.4** |
+| **RTX 5060** | **1,929.8** | **1,781.8** | **1,640.4** | **996.2** | **535.5** |
+| **RTX 5060 Ti** | **2,514.3** | **2,342.6** | **2,133.3** | **1,225.9** | **603.5** |
+| **RTX 5070** | **3,132.5** | **2,951.6** | **2,710.8** | **1,559.7** | **797.5** |
+| **RTX 5070 Ti** | **4,465.1** | **4,179.0** | **3,875.8** | **2,200.9** | **1,110.8** |
+| **RTX 5080** | **4,939.8** | **4,640.4** | **4,329.6** | **2,524.3** | **1,119.2** |
+| **RTX 5090** | **9,407.2** | **8,945.0** | **8,373.4** | **4,888.3** | **2,078.1** |
+| **B200** | **7,215.1** | **6,847.5** | **6,084.5** | **2,724.9** | **1,431.7** |
+
+### 3.1 华为昇腾 Ascend 910B2 NPU（独立 `CANN` 分支 · 纯 AIV 向量核实现 · `v13.2`）
+
+- **分支隔离策略**：华为昇腾 Ascend C / CANN 后端完整维护在独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支（`v13.2.0` 已与 CUDA 后端同步补齐 **SM4-GCM AEAD** 与 **SM3-HMAC** 同步/异步公开接口、多流 `GpuWorkspace`、`DynamicDispatcher` 与 69 符号 C99 ABI），默认 `main` 分支保持零 CANN 依赖的原生 CUDA / CPU 构建，二者共用统一的交互看板数据展示（[`docs/index.html`](docs/index.html) / [在线看板](https://lcy1317.github.io/guomi-gpu/#sec-ascend)）。
+- **架构与矩阵核（AIC）使用边界**：Ascend 910B2（`dav-2201` @ 1.80 GHz）采用 **48 个 AI Vector（AIV）向量核 + 24 个 AI Cube（AIC）矩阵核** 的分离式达芬奇架构。当前 `CANN` 后端**仅在全部 48 个 AIV 向量核上满核执行，未启用 24 个 AIC 矩阵核（AIC 利用率为 0%）**——原因在于 SM3/SM4 的位运算与 S-Box 查表，以及 SM2/SM9 的 256-bit 精确大数模算术无法直接映射至 FP16/BF16/INT8 脉动矩阵乘法单元（利用 INT8 Cube 协同加速大数多项式乘法属于后续跨核协同研究方向）。因此，下表给出的 **95.60%** 综合屋顶线利用率严格对应 **48 核 AIV 实测孤立原语上限**（48 AIV `int32` 向量乘实测峰值 `2.60 TOPS`，192 MiB 共享 L2 实测 `6,119.2 GB/s`，64 GiB HBM2e 实测 `1,322.3 GB/s`），并不代表整卡含 AIC 矩阵单元的 TDP 满载。
 - **验证与复现**（需先切换至 `CANN` 分支并在安装 CANN 9.0.0 的昇腾设备上编译）：
 
 ```bash
@@ -235,25 +254,25 @@ git checkout CANN
 cmake -B build_cann -DCMAKE_BUILD_TYPE=Release \
       -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_CANN=ON -DGUOMI_CANN_ARCH=dav-2201
 cmake --build build_cann -j$(nproc)
-ctest --test-dir build_cann --output-on-failure   # 6/6 CTest PASS（含 33/33 合规检查与 4 流稳定性长测）
+ctest --test-dir build_cann --output-on-failure   # 6/6 CTest PASS（含 SM3-HMAC / SM4-GCM 全量合规与 4 流稳定性长测）
 ```
 
-- **Ascend 910B2 实测汇总（`v13.1.1` · CANN 9.0.0 · 48 AIV · 10 轮均值，完整 24 算子与 Tier-3 报告见 [`v13_1_ascend910b2_report.md`](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_1_ascend910b2_report.md)）**：
-  - 全 24 项算子均严格 `<= 97.75%` 48-AIV 孤立硬件上限，综合均值 **`95.49%`**（相对初版移植最高 **`3.33×`**），不与 NVIDIA 同卡 CUDA 基线混算加速比：
+- **Ascend 910B2 实测汇总（`v13.2.0` · CANN 9.0.0 · 48 AIV · 10 轮均值，完整 28 算子与 39 项 Tier-3 报告见 [`v13_2_ascend910b2_report.md`](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_2_ascend910b2_report.md)）**：
+  - 26 项具备独立硬件上限的算子（原 24 项 + 2 项 SM3-HMAC）均严格 `<= 97.81%` 48-AIV 孤立上限，综合均值 **`95.60%`**（原 24 项均值 `95.46%`）；新增 2 项 SM4-GCM 算子以实测绝对吞吐如实列报（不捏造未测 UB），且不与 NVIDIA 同卡 CUDA 基线混算加速比：
 
 | 算法族 | 算子数 | 关键实测吞吐（48 AIV, 10-run 均值） | 48-AIV 硬件 UB 均值（区间） |
 | :--- | :---: | :--- | :---: |
-| **SM4** | 2 | CTR **`189.10 Gbps`** (`97.47%`) · ECB **`185.36 Gbps`** (`95.94%`) | **96.70%** (`95.94%–97.47%`) |
-| **SM3** | 3 | Multi-Block **`282.31 Gbps`** (`97.07%`) · 1 KiB Padded **`253.32 Gbps`** (`97.43%`) · 64B **`250.06 Gbps`** (`95.81%`) | **96.77%** (`95.81%–97.43%`) |
-| **SM2** | 4 | Sign **`9.39M op/s`** (`90.39%`) · Fixed PMul **`9.27M`** (`88.21%`) · Unknown PMul **`598.8K`** (`97.61%`) · Verify **`559.3K`** (`96.32%`) | **93.13%** (`88.21%–97.61%`) |
-| **SM9 Core** | 7 | Pairing **`84.98K op/s`** (`96.95%`) · `G1` Fix **`7.32M`** / GLV **`707.3K`** · `G2` Fix **`2.39M`** (`97.75%`) / GLS **`329.0K`** · `GT` Fix **`1.14M`** / GLS **`191.5K`** | **95.88%** (`90.38%–97.75%`) |
-| **SM9 Schemes** | 8 | IBS KeyGen **`6.45M`** / Sign **`431.0K`** / Verify **`78.41K`** (`Full 75.56K`) · IBE KeyGen **`2.29M`** / Encap **`431.6K`** (`Full 402.3K`) / Decap **`84.76K`** | **95.56%** (`90.22%–97.40%`) |
-| **Tier-3 E2E & Workspace** | 14 | 公开 API 端到端 30/30 校验（SM3 1 KiB **`75.75 Gbps`**、SM4-CTR **`44.62 Gbps`**、SM2 原文签名 **`435.1K op/s`**）；`GpuWorkspace` SM3 单/4 流 **`1.356× / 1.310×`**（稳态 0 分配）；4 流长测 0 HBM 泄漏 | **综合 95.49%** (24 项) |
+| **SM4 & SM4-GCM** | 4 | CTR **`188.91 Gbps`** (`97.37%`) · ECB **`185.22 Gbps`** (`95.87%`) · **GCM Single `125.45 Gbps`** (CTR `97.4%` + 48-AIV VecGHASH) · **GCM Batch `32.41 Gbps`** (`2.48×` 2D 跨步 DMA) | **96.62%** (CTR/ECB) *(GCM 绝对值实测)* |
+| **SM3 & SM3-HMAC** | 5 | Multi-Block **`282.00 Gbps`** (`96.96%`) · 1 KiB Padded **`253.61 Gbps`** (`97.54%`) · 64B **`247.39 Gbps`** (`94.78%`) · **HMAC Shared `240.27 Gbps`** (**`97.57%`**) · **HMAC Multi `215.98 Gbps`** (**`96.99%`**) | **96.77%** (`94.78%–97.57%`) |
+| **SM2** | 4 | Sign **`9.39M op/s`** (`90.39%`) · Fixed PMul **`9.26M`** (`88.17%`) · Unknown PMul **`599.1K`** (`97.66%`) · Verify **`559.0K`** (`96.27%`) | **93.12%** (`88.17%–97.66%`) |
+| **SM9 Core** | 7 | Pairing **`84.97K op/s`** (`96.94%`) · `G1` Fix **`7.32M`** / GLV **`706.1K`** · `G2` Fix **`2.39M`** (`97.81%`) / GLS **`328.9K`** · `GT` Fix **`1.14M`** / GLS **`191.7K`** | **95.91%** (`90.43%–97.81%`) |
+| **SM9 Schemes** | 8 | IBS KeyGen **`6.44M`** / Sign **`431.2K`** / Verify **`78.40K`** (`Full 75.57K`) · IBE KeyGen **`2.29M`** / Encap **`431.7K`** (`Full 402.5K`) / Decap **`84.86K`** | **95.59%** (`90.20%–97.40%`) |
+| **Tier-3 E2E & Workspace** | 39 | 公开 API 端到端 39/39 校验（SM3 1 KiB **`69.23`**、**SM3-HMAC `68.27 / 46.37`**、SM4-CTR **`37.35`**、**SM4-GCM Single `32.55 / 33.28`**、**Batch `12.53 / 11.82 Gbps`**、SM2 签名 **`454.4K op/s`**）；`GpuWorkspace` SM3 单/4 流 **`1.460× / 1.369×`**、**SM4-GCM 单/4 流 `1.700× / 1.610×`**（稳态 0 分配） | **综合 95.60%** (26 项测得 UB · 28/28 全验) |
 
-### 3.2 沐曦曦云 MetaX C550 GPU（独立 `MACA` 分支 · MACA 3.10.2）
+### 3.2 沐曦曦云 MetaX C550 GPU（独立 `MACA` 分支 · MACA 3.10.2 · `v13.2`）
 
-- **分支隔离策略**：沐曦曦云 MetaX MACA GPU 后端完整维护在独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支（提供与 CUDA 后端一致的 C++17 公开接口、全部 30 项 Tier-1/Tier-2 算子、多流 `GpuWorkspace`、`DynamicDispatcher` 与 C99 ABI），默认 `main` 分支保持零 MACA 依赖的原生 CUDA / CPU 构建，三分支共用统一的交互看板数据展示（[`docs/index.html`](docs/index.html) / [在线看板](https://lcy1317.github.io/guomi-gpu/#sec-maca)）。
-- **硬件架构与第一性原理屋顶线口径**：MetaX C550（`xcore1002`）具备 **104 个 AP（每 AP 4 个 PEU，主频 1.60 GHz，原生 wave64 执行）**、**8.0 MiB 共享 L2**（孤立只读带宽实测 `4,228.39 GB/s`）与 **64 GiB HBM2e**（只读流带宽实测 `1,612.45 GB/s`、读写拷贝 `1,408.71 GB/s`）。下表 24 项规范去重算子的硬件上限（UB）全部由同机独立微基准测试直接测量（零人工经验系数），全部 24 项均严格 `<= 98.66%` UB，综合均值 **`95.02%`**（不与 NVIDIA 同卡 CUDA 基线混算加速比）。
+- **分支隔离策略**：沐曦曦云 MetaX MACA GPU 后端完整维护在独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支（`v13.2.0` 提供与 CUDA 后端完全对齐的 C++17 公开接口、全部 34 项 Tier-1/Tier-2 算子含 **SM4-GCM AEAD** 与 **SM3-HMAC**、多流 `GpuWorkspace`、`DynamicDispatcher` 与 69 符号 C99 ABI），默认 `main` 分支保持零 MACA 依赖的原生 CUDA / CPU 构建，三分支共用统一的交互看板数据展示（[`docs/index.html`](docs/index.html) / [在线看板](https://lcy1317.github.io/guomi-gpu/#sec-maca)）。
+- **硬件架构与第一性原理屋顶线口径**：MetaX C550（`xcore1002`）具备 **104 个 AP（每 AP 4 个 PEU，主频 1.60 GHz，原生 wave64 执行）**、**8.0 MiB 共享 L2**（孤立只读带宽实测 `4,228.39 GB/s`）与 **64 GiB HBM2e**（只读流带宽实测 `1,612.45 GB/s`、读写拷贝 `1,408.71 GB/s`）。下表全部硬件上限（UB）均由同机独立微基准直接测量（零人工经验系数）：原 24 项规范算子均值 **`94.69%`**，2 项新增 **SM4-GCM AEAD** 算子分别达 **`96.63%`**（52 KiB LDS OptD，`+58.2%` vs BS32）与 **`97.88%`**（64 KiB 0-BC 零溢出 Shoup4，`3.04×` vs Karatsuba），**26 项综合均值 `94.89%`**（全项 `<= 98.58%` UB；SM3-HMAC 达 `100.5% / 101.0%` 理想压缩次数缩放，零包装开销），不与 NVIDIA 同卡 CUDA 基线混算加速比。
 - **验证与复现**（需先切换至 `MACA` 分支并在安装 MACA 3.10.2 SDK 的曦云设备上编译）：
 
 ```bash
@@ -261,19 +280,19 @@ git checkout MACA
 cmake -B build_maca -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DGUOMI_ENABLE_CUDA=OFF -DGUOMI_ENABLE_MACA=ON
 cmake --build build_maca -j$(nproc)
-ctest --test-dir build_maca --output-on-failure   # 6/6 CTest PASS（含 37/37 合规检查 [0 SKIP] 与 15s 4 流稳定性长测）
+ctest --test-dir build_maca --output-on-failure   # 6/6 CTest PASS（含 41/41 合规检查 [0 SKIP] 与 4 流稳定性长测）
 ```
 
-- **MetaX C550 实测汇总（`v13.1.1` · MACA 3.10.2 · 104 APs · 10 轮均值，完整 30 算子与 Tier-3 报告见 [`v13_1_metax_c550_report.md`](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_1_metax_c550_report.md)）**：
+- **MetaX C550 实测汇总（`v13.2.0` · MACA 3.10.2 · 104 APs · 10 轮均值，完整 34 算子与 39 项 Tier-3 报告见 [`v13_2_metax_c550_report.md`](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_2_metax_c550_report.md)）**：
 
 | 算法族 | 算子数 | 关键实测吞吐（104 APs, 10-run 均值） | 第一性原理硬件 UB 均值（区间） |
 | :--- | :---: | :--- | :---: |
-| **SM4** | 2 *(+2 BS32)* | CTR **`2,125.55 Gbps`** (`95.50%`) · ECB **`2,124.73 Gbps`** (`95.46%`)；BS32 CTR `1,614.94` / ECB `1,446.25 Gbps` | **95.48%** (`95.46%–95.50%`) |
-| **SM3** | 2 *(+1 1KiB)* | 64B **`2,358.21 Gbps`** (`95.51%`, `1.08×`) · Multi-Block **`2,659.03 Gbps`** (`95.44%`) · 1 KiB Padded **`2,378.94 Gbps`** (`90.72%`) | **95.47%** (`95.44%–95.51%`) |
-| **SM2** | 4 | Sign **`203.25M op/s`** (`90.30%`) · Fixed PMul **`170.49M`** (`88.52%`) · Unknown PMul **`8.92M`** (`96.22%`) · Verify **`8.57M`** (`95.15%`) | **92.55%** (`88.52%–96.22%`) |
-| **SM9 Core** | 7 | Pairing **`1.377M op/s`** (`98.66%`, `1.19×`) · `G1` Fix **`200.73M`** / GLV **`14.17M`** · `G2` Fix **`76.53M`** / GLS **`5.29M`** · `GT` Fix **`32.83M`** / GLS **`3.36M`** (`95.04%`, `1.82×`) | **95.12%** (`92.70%–98.66%`) |
-| **SM9 Schemes** | 9 *(+3 Full)* | IBS KeyGen **`178.02M`** / Sign **`9.89M`** / Verify **`1.306M`** (`Full 1.265M`) · IBE KeyGen **`72.44M`** / Encap **`9.89M`** (`Full 8.65M`) / Decap **`1.367M`** (`98.26%`) · KA KeyGen **`72.45M`** / MsgExch **`14.17M`** (`Full 13.07M`) / SKeyGen **`940.2K`** (`1.37×`) | **95.83%** (`93.79%–98.26%`) |
-| **Tier-3 E2E & Workspace** | 30 | 公开 API 端到端 30/30 校验（SM3 1 KiB **`72.61 Gbps`**、SM4-CTR **`47.93 Gbps`**、SM2 原文签名 **`1.92M op/s`**、验签 **`817.1K op/s`**）；`GpuWorkspace` SM3 单/4 流 **`1.46× / 5.98×`**、SM9-IBS 验签单/4 流 **`1.91× / 7.61×`**（稳态 0 分配）；15s 4 流长测 569 周期 0 HBM 泄漏 | **综合 95.02%** (24 项规范集) |
+| **SM4 & SM4-GCM** | 4 *(+2 BS32)* | CTR **`2,108.41 Gbps`** (`94.73%`) · ECB **`2,111.24 Gbps`** (`94.86%`) · **GCM Single `1,054.29 Gbps`** (**`96.63%`**) · **GCM Batch `397.78 Gbps`** (**`97.88%`**, `3.04×`)；BS32 `1,622.9 / 1,451.3 Gbps` | **CTR/ECB 94.79% · GCM 97.26%** (`94.73%–97.88%`) |
+| **SM3 & SM3-HMAC** | 5 | 64B **`2,291.72 Gbps`** (`92.82%`) · Multi-Block **`2,648.25 Gbps`** (`95.05%`) · 1 KiB Padded **`2,263.83 Gbps`** (`86.33%` 0-LDS) · **HMAC Shared `2,148.50 Gbps`** (`100.5%` 压缩缩放) · **HMAC Multi `1,943.25 Gbps`** (`101.0%`) | **93.93%** (T1) · **86.75% / 87.18%** (0-LDS ALU) |
+| **SM2** | 4 | Sign **`202.75M op/s`** (`90.08%`) · Fixed PMul **`169.93M`** (`88.23%`) · Unknown PMul **`8.90M`** (`96.06%`) · Verify **`8.55M`** (`94.93%`) | **92.32%** (`88.23%–96.06%`) |
+| **SM9 Core** | 7 | Pairing **`1.375M op/s`** (`98.58%`) · `G1` Fix **`200.32M`** / GLV **`14.13M`** · `G2` Fix **`76.40M`** / GLS **`5.30M`** · `GT` Fix **`32.73M`** / GLS **`3.36M`** | **94.98%** (`92.80%–98.58%`) |
+| **SM9 Schemes** | 9 *(+3 Full)* | IBS KeyGen **`177.86M`** / Sign **`9.86M`** / Verify **`1.305M`** (`Full 1.266M`) · IBE KeyGen **`72.31M`** / Encap **`9.86M`** (`Full 8.57M`) / Decap **`1.366M`** (`98.16%`) · KA KeyGen **`72.41M`** / MsgExch **`14.14M`** (`Full 13.04M`) / SKeyGen **`938.8K`** | **95.67%** (`93.62%–98.16%`) |
+| **Tier-3 E2E & Workspace** | 39 | 公开 API 端到端 39/39 校验（SM3 1 KiB **`58.94`**、**SM3-HMAC `58.99 / 54.50`**、SM4-CTR **`31.75`**、**SM4-GCM Single `23.01 / 23.02`**、**Batch `26.83 / 26.40 Gbps`**、SM2 签名 **`1.95M op/s`**）；`GpuWorkspace` SM3 单/4 流 **`1.328× / 5.526×`**、**SM4-GCM `1.414× / 1.932×`**、SM9-IBS 验签 **`1.909× / 3.824×`**（稳态 0 分配） | **综合 94.89%** (26 项含 GCM · 34/34 全验) |
 
 ---
 
@@ -284,8 +303,8 @@ ctest --test-dir build_maca --output-on-failure   # 6/6 CTest PASS（含 37/37 �
 | 后端 | 编译条件 | 可调用能力 | 自动化验证 | 状态 |
 | :--- | :--- | :--- | :--- | :---: |
 | `cuda` | `-DGUOMI_ENABLE_CUDA=ON`（`main` 默认） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3 + **SM3-HMAC**（共享/多密钥批量）、SM4（`CTR128`/`CTR32`, `ECB`, **单流/多密钥批量 `GCM` AEAD**）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口，`GpuWorkspace` 多流工作区与 SM4-GCM / SM9 表缓存，`OpenSMX::c_api` C99 ABI（`69` 符号） | `test_all`（41 项）、`test_v13_engineering`、`test_stability_soak`、`demo_guomi`、`test_consumer_install.py`（71/71 头文件 + 69/69 ABI）、可选 `gmssl_interop`（24 项）与 `openssl_diff` | **已实现** |
-| `cann` | 独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支（`-DGUOMI_ENABLE_CANN=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2、SM3、SM4、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM9 主公钥缓存、`OpenSMX::c_api` C99 ABI（**仅使用 48 AIV 向量核，未使用 24 AIC 矩阵核**） | `6/6` CTest PASS（`compliance_all` 33/33、4 流稳定性长测 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
-| `maca` | 独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支（`-DGUOMI_ENABLE_MACA=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3、SM4（`CTR128`/`CTR32`, `ECB`）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM9 主公钥缓存、`OpenSMX::c_api` C99 ABI | `6/6` CTest PASS（`compliance_all` 37/37 [0 SKIP]、15s 4 流稳定性长测 569 周期 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
+| `cann` | 独立 [`CANN`](https://github.com/lcy1317/guomi-gpu/tree/CANN) 分支（`-DGUOMI_ENABLE_CANN=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2、SM3 + **SM3-HMAC**、SM4（`CTR`/`ECB` + **单流/批量 `GCM` AEAD**）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM9 主公钥缓存、`OpenSMX::c_api` C99 ABI（`69` 符号，**仅使用 48 AIV 向量核，未使用 24 AIC 矩阵核**） | `6/6` CTest PASS（`compliance_all` 含 SM3-HMAC / SM4-GCM 0 FAIL、4 流稳定性长测 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
+| `maca` | 独立 [`MACA`](https://github.com/lcy1317/guomi-gpu/tree/MACA) 分支（`-DGUOMI_ENABLE_MACA=ON -DGUOMI_ENABLE_CUDA=OFF`；`main` 不包含） | 完整 SM2（含 DER-to-bitmap 批验签）、SM3 + **SM3-HMAC**、SM4（`CTR128`/`CTR32`, `ECB`, **单流/批量 `GCM` AEAD**）、SM9（`H1`、IBS、IBE-KEM、KA）同步/异步批量接口、多流 `GpuWorkspace` 与 SM4-GCM/SM9 缓存、`OpenSMX::c_api` C99 ABI（`69` 符号） | `6/6` CTest PASS（`compliance_all` 41/41 [0 SKIP]、4 流稳定性长测 0 HBM 泄漏）+ `3/3` 纯 CPU 回归 | **独立分支已实现** |
 | `cpu` | 始终编译（`ON`/`OFF`） | `sm3_cpu`、`hash_messages_batch_cpu`、**`sm3_hmac_cpu` / `hmac_*_batch_cpu`**、`sm4_set_key_cpu`、`sm4_ecb_block_cpu`、`sm4_ctr_*_cpu`、`sm4_ecb_crypt_cpu`、**`sm4_gcm_encrypt/decrypt_cpu[_batch]`**、SM2 `compute_za_cpu[_checked]`、`compute_msg_digest_cpu[_checked]`、严格 DER 编解码、`DynamicDispatcher` | `test_cpu_smoke`、`test_v13_engineering`、`baseline_comparator_controls`（41 项） | **参考实现** |
 | `opencl` | Stub 编译 | `is_available()` 返回 `false` | `test_all` 探测 | 计划中 |
 | `kuda` | `main` 为 Stub；实验分支见 `KUDA` | `main` 上 `is_available()` 返回 `false` | `test_all` 探测 | 计划中 |
