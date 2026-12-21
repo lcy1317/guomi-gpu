@@ -3,8 +3,10 @@
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace guomi {
@@ -377,32 +379,71 @@ void run_sm4_benchmark(int runs) {
                r_gcm.name.c_str(), r_gcm.mean_ms, r_gcm.median_ms, r_gcm.p95_ms,
                r_gcm.throughput_gbps, r_gcm.throughput_gbps / 8.0, r_gcm.cv_pct);
 
-        // End-to-end API verification + tamper check on 256 KiB payload
-        const size_t VLEN = 262144u;
-        std::vector<uint8_t> vpt(VLEN), vct(VLEN), vct_r(VLEN), vdec(VLEN, 0x5A);
-        for (size_t i = 0; i < VLEN; ++i) vpt[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
+        // Full 100% CPU reference verification directly on the timed 256 MiB d_out + d_part buffers + tamper rejection
+        std::vector<uint8_t> h_part((size_t)n_cores * 32u);
+        std::vector<uint8_t> h_pt(total_bytes), h_ct(total_bytes), h_dec(total_bytes);
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_part.data(), h_part.size(), d_part.get(), h_part.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_pt.data(),   total_bytes,   d_in.get(),   total_bytes,   ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_ct.data(),   total_bytes,   d_out.get(),  total_bytes,   ACL_MEMCPY_DEVICE_TO_HOST));
+
+        auto gf_pow = [&](const uint32_t B[4], uint64_t e, uint32_t out[4]) {
+            uint32_t acc[4] = {0x80000000u, 0, 0, 0}, cur[4] = {B[0], B[1], B[2], B[3]};
+            while (e) {
+                uint32_t tmp[4];
+                if (e & 1ULL) { gf_mul(acc, cur, tmp); std::memcpy(acc, tmp, 16); }
+                e >>= 1;
+                if (e) { gf_mul(cur, cur, tmp); std::memcpy(cur, tmp, 16); }
+            }
+            std::memcpy(out, acc, 16);
+        };
+        uint32_t Y[4] = {0, 0, 0, 0};
+        for (uint32_t b = 0; b < (uint32_t)n_cores; ++b) {
+            uint64_t cs = (n_blocks * b) / (uint64_t)n_cores;
+            uint64_t ce = (n_blocks * (b + 1ULL)) / (uint64_t)n_cores;
+            uint64_t nl = ce - cs;
+            if (nl == 0ULL) continue;
+            uint32_t hp[4], tmp[4];
+            gf_pow(H, nl, hp);
+            gf_mul(Y, hp, tmp);
+            const uint8_t* pb = h_part.data() + (size_t)b * 32u;
+            Y[0] = tmp[0] ^ ld_be(pb + 0); Y[1] = tmp[1] ^ ld_be(pb + 4);
+            Y[2] = tmp[2] ^ ld_be(pb + 8); Y[3] = tmp[3] ^ ld_be(pb + 12);
+        }
+        uint64_t cbits = (uint64_t)total_bytes << 3;
+        Y[2] ^= (uint32_t)(cbits >> 32);
+        Y[3] ^= (uint32_t)cbits;
+        uint32_t fin[4];
+        gf_mul(Y, H, fin);
         const uint8_t viv[12] = {0,0,0x12,0x34,0x56,0x78,0,0,0,0,0xab,0xcd};
-        uint8_t vt[16] = {}, vt_r[16] = {};
-        bool ok_g = (sm4_gcm_encrypt_cpu(key, viv, 12, nullptr, 0, vpt.data(), vct_r.data(), VLEN, vt_r, 16) == Status::Ok)
-                 && sm4_gcm_encrypt_cuda(key, viv, 12, nullptr, 0, vpt.data(), vct.data(), VLEN, vt, 16)
-                 && (std::memcmp(vct.data(), vct_r.data(), VLEN) == 0)
-                 && (std::memcmp(vt, vt_r, 16) == 0);
-        uint8_t bt[16]; std::memcpy(bt, vt, 16); bt[0] ^= 0x40u;
-        bool ok_tamp = !sm4_gcm_decrypt_cuda(key, viv, 12, nullptr, 0, vct.data(), vdec.data(), VLEN, bt, 16)
-                    && (vdec[0] == 0x5A)
-                    && sm4_gcm_decrypt_cuda(key, viv, 12, nullptr, 0, vct.data(), vdec.data(), VLEN, vt, 16)
-                    && (std::memcmp(vdec.data(), vpt.data(), VLEN) == 0);
-        ok_g = ok_g && ok_tamp;
+        uint8_t j0[16] = {}, j0_enc[16] = {}, npu_tag[16] = {};
+        std::memcpy(j0, viv, 12u);
+        j0[15] = 1u;
+        sm4_ecb_block_cpu(j0, j0_enc, rk);
+        for (int w = 0; w < 4; ++w) {
+            uint32_t v = fin[w];
+            npu_tag[4 * w + 0] = (uint8_t)((v >> 24) & 0xFFu) ^ j0_enc[4 * w + 0];
+            npu_tag[4 * w + 1] = (uint8_t)((v >> 16) & 0xFFu) ^ j0_enc[4 * w + 1];
+            npu_tag[4 * w + 2] = (uint8_t)((v >>  8) & 0xFFu) ^ j0_enc[4 * w + 2];
+            npu_tag[4 * w + 3] = (uint8_t)((v >>  0) & 0xFFu) ^ j0_enc[4 * w + 3];
+        }
+        bool ok_full = (sm4_gcm_decrypt_cpu(key, viv, 12u, nullptr, 0u,
+                                            h_ct.data(), h_dec.data(), total_bytes, npu_tag, 16u) == Status::Ok)
+                    && (std::memcmp(h_dec.data(), h_pt.data(), total_bytes) == 0);
+        uint8_t bt[16]; std::memcpy(bt, npu_tag, 16u); bt[0] ^= 0x40u;
+        bool ok_tamp = (sm4_gcm_decrypt_cpu(key, viv, 12u, nullptr, 0u,
+                                            h_ct.data(), h_dec.data(), total_bytes, bt, 16u) == Status::VerifyFailed);
+        bool ok_g = ok_full && ok_tamp;
 
         BenchLogRecord rec{};
         rec.tier = "T2"; rec.family = "SM4"; rec.operation = "SM4-GCM Single-Stream (AEAD)";
         rec.kernel_path = "AscendC-T4CTR+VecGHASH-2048";
         rec.verify_method = "cpu_ref_full+tamper";
         rec.batch_size = (size_t)n_blocks; rec.n_unique = (size_t)n_blocks;
-        rec.n_checked = ok_g ? 2 : 0; rec.n_attempted = 2; rec.payload_bytes = total_bytes;
+        rec.n_checked = ok_full ? (size_t)n_blocks : 0u; rec.n_attempted = (size_t)n_blocks; rec.checked_runs = 1;
+        rec.payload_bytes = total_bytes;
         rec.tamper_checked = ok_tamp; rec.verified = ok_g; rec.res = r_gcm;
         (void)append_bench_jsonl(rec);
-        if (!ok_g) { fprintf(stderr, "FATAL: SM4-GCM Single-Stream post-bench verify FAILED!\n"); exit(1); }
+        if (!ok_g) { fprintf(stderr, "FATAL: SM4-GCM Single-Stream full CPU verify FAILED (full=%d, tamper=%d)!\n", ok_full ? 1 : 0, ok_tamp ? 1 : 0); exit(1); }
     }
 
     // 4. SM4-GCM Batch Multi-Key (48 * 256 * 6 = 73,728 x 1024B = 72 MiB, exact 6 full waves across 48 AIV cores!)
@@ -430,28 +471,71 @@ void run_sm4_benchmark(int runs) {
                r_gb.name.c_str(), r_gb.mean_ms, r_gb.median_ms, r_gb.p95_ms,
                r_gb.throughput_gbps, r_gb.throughput_gbps / 8.0, r_gb.cv_pct);
 
-        const uint64_t chk[] = {0, 1, 255, 256, BN / 2, BN - 1};
-        bool ok_b = true; size_t ok_cnt = 0;
-        std::vector<uint8_t> pt(BL), ct(BL), rc(BL);
-        for (uint64_t idx : chk) {
-            uint8_t k[16], iv[12], gt[16], rt[16];
-            GUOMI_CANN_CHECK(aclrtMemcpy(k, 16, d_bk.get() + idx * 16, 16, ACL_MEMCPY_DEVICE_TO_HOST));
-            GUOMI_CANN_CHECK(aclrtMemcpy(iv, 12, d_bi.get() + idx * 12, 12, ACL_MEMCPY_DEVICE_TO_HOST));
-            GUOMI_CANN_CHECK(aclrtMemcpy(pt.data(), BL, d_bp.get() + idx * BL, BL, ACL_MEMCPY_DEVICE_TO_HOST));
-            GUOMI_CANN_CHECK(aclrtMemcpy(ct.data(), BL, d_bc.get() + idx * BL, BL, ACL_MEMCPY_DEVICE_TO_HOST));
-            GUOMI_CANN_CHECK(aclrtMemcpy(gt, 16, d_bt.get() + idx * 16, 16, ACL_MEMCPY_DEVICE_TO_HOST));
-            sm4_gcm_encrypt_cpu(k, iv, 12, nullptr, 0, pt.data(), rc.data(), BL, rt, 16);
-            if (std::memcmp(ct.data(), rc.data(), BL) != 0 || std::memcmp(gt, rt, 16) != 0) ok_b = false; else ++ok_cnt;
+        // Full 100% CPU reference verification across all BN packets (ciphertext + tag) + tamper rejection
+        std::vector<uint8_t> h_bk((size_t)BN * 16u), h_bi((size_t)BN * 12u);
+        std::vector<uint8_t> h_bp(b_bytes), h_bc(b_bytes), h_bt((size_t)BN * 16u);
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_bk.data(), h_bk.size(), d_bk.get(), h_bk.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_bi.data(), h_bi.size(), d_bi.get(), h_bi.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_bp.data(), h_bp.size(), d_bp.get(), h_bp.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_bc.data(), h_bc.size(), d_bc.get(), h_bc.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+        GUOMI_CANN_CHECK(aclrtMemcpy(h_bt.data(), h_bt.size(), d_bt.get(), h_bt.size(), ACL_MEMCPY_DEVICE_TO_HOST));
+
+        const unsigned n_threads = std::min<unsigned>(8u, std::max<unsigned>(1u, std::thread::hardware_concurrency()));
+        std::atomic<size_t> ok_cnt{0};
+        std::vector<std::thread> workers;
+        workers.reserve(n_threads);
+        for (unsigned tid = 0; tid < n_threads; ++tid) {
+            const size_t beg = ((size_t)BN * tid) / n_threads;
+            const size_t end = ((size_t)BN * (tid + 1u)) / n_threads;
+            workers.emplace_back([&, beg, end]() {
+                std::vector<uint8_t> rc((size_t)BL);
+                uint8_t rt[16];
+                size_t local_ok = 0;
+                for (size_t idx = beg; idx < end; ++idx) {
+                    Status est = sm4_gcm_encrypt_cpu(h_bk.data() + idx * 16u,
+                                                     h_bi.data() + idx * 12u, 12u,
+                                                     nullptr, 0u,
+                                                     h_bp.data() + idx * (size_t)BL, rc.data(), (size_t)BL,
+                                                     rt, 16u);
+                    if (est == Status::Ok &&
+                        std::memcmp(h_bc.data() + idx * (size_t)BL, rc.data(), (size_t)BL) == 0 &&
+                        std::memcmp(h_bt.data() + idx * 16u, rt, 16u) == 0) {
+                        ++local_ok;
+                    }
+                }
+                ok_cnt.fetch_add(local_ok, std::memory_order_relaxed);
+            });
         }
+        for (auto& th : workers) th.join();
+
+        const size_t checked = ok_cnt.load(std::memory_order_relaxed);
+        bool ok_distinct = (BN < 2ULL) || (std::memcmp(h_bt.data(), h_bt.data() + 16u, 16u) != 0);
+        std::vector<uint8_t> dec_c((size_t)BL);
+        bool ok_tamper = true;
+        for (size_t idx : {size_t(0), (size_t)BN - 1u}) {
+            uint8_t bad_t[16];
+            std::memcpy(bad_t, h_bt.data() + idx * 16u, 16u);
+            bad_t[0] ^= 0x01u;
+            if (sm4_gcm_decrypt_cpu(h_bk.data() + idx * 16u,
+                                    h_bi.data() + idx * 12u, 12u,
+                                    nullptr, 0u,
+                                    h_bc.data() + idx * (size_t)BL, dec_c.data(), (size_t)BL,
+                                    bad_t, 16u) != Status::VerifyFailed) {
+                ok_tamper = false;
+            }
+        }
+        bool ok_b = (checked == (size_t)BN) && ok_distinct && ok_tamper;
+
         BenchLogRecord rec{};
         rec.tier = "T2"; rec.family = "SM4"; rec.operation = "SM4-GCM Batch (1024B)";
         rec.kernel_path = "AscendC-UB-RK32+Shoup4-256L";
-        rec.verify_method = "cpu_ref_sampled";
+        rec.verify_method = "cpu_ref_full+tamper";
         rec.batch_size = (size_t)BN; rec.n_unique = (size_t)BN;
-        rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.payload_bytes = b_bytes;
-        rec.tamper_checked = true; rec.verified = ok_b; rec.res = r_gb;
+        rec.n_checked = checked; rec.n_attempted = (size_t)BN; rec.checked_runs = 1;
+        rec.payload_bytes = b_bytes;
+        rec.tamper_checked = ok_tamper; rec.verified = ok_b; rec.res = r_gb;
         (void)append_bench_jsonl(rec);
-        if (!ok_b) { fprintf(stderr, "FATAL: SM4-GCM Batch post-bench verify FAILED!\n"); exit(1); }
+        if (!ok_b) { fprintf(stderr, "FATAL: SM4-GCM Batch full CPU verify FAILED (%zu/%zu, distinct=%d, tamper=%d)!\n", checked, (size_t)BN, ok_distinct ? 1 : 0, ok_tamper ? 1 : 0); exit(1); }
     }
 
     (void)aclrtDestroyStream(s);

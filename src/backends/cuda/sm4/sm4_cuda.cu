@@ -1,8 +1,11 @@
 #include "guomi_gpu/sm4.h"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace guomi {
@@ -1194,9 +1197,11 @@ void run_sm4_benchmark(int runs) {
     }
 
     // Test 8 (Tier-2): SM4-GCM Batch Multi-Key AEAD (64K distinct 16B keys, 12B IVs, 16B AADs, 1024B payloads = 64 MiB)
+    size_t gcm_batch_checked = 0, gcm_batch_total = 0;
     {
         const size_t n_gb = 65536u, len_gb = 1024u, aad_gb = 16u;
         const size_t bytes_gb = n_gb * len_gb;
+        gcm_batch_total = n_gb;
         uint8_t *d_bk = nullptr, *d_biv = nullptr, *d_baad = nullptr, *d_bpt = nullptr, *d_bct = nullptr, *d_btag = nullptr;
         size_t *d_bao = nullptr, *d_bal = nullptr, *d_bmo = nullptr, *d_bml = nullptr;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_bk,   n_gb * 16u));
@@ -1231,46 +1236,80 @@ void run_sm4_benchmark(int runs) {
                r_gb.name.c_str(), r_gb.mean_ms, r_gb.median_ms, r_gb.p95_ms,
                r_gb.throughput_gbps, r_gb.throughput_gbps / 8.0, r_gb.cv_pct);
 
-        const size_t chk[] = {0, 1, 137, 1023, n_gb / 2, n_gb - 1};
-        bool ok_gb = true, ok_tamper = false;
-        size_t ok_cnt = 0;
-        uint8_t first_tag[16] = {0};
-        std::vector<uint8_t> pt_b(len_gb), ct_g(len_gb), ct_c(len_gb), dec_c(len_gb);
-        for (int ci = 0; ci < 6; ++ci) {
-            size_t idx = chk[ci];
-            uint8_t k_h[16], iv_h[12], aad_h[16], tag_g[16], tag_c[16];
-            GUOMI_CUDA_CHECK(cudaMemcpy(k_h,    d_bk   + idx * 16u,    16u,    cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(iv_h,   d_biv  + idx * 12u,    12u,    cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(aad_h,  d_baad + idx * aad_gb, aad_gb, cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(pt_b.data(), d_bpt + idx * len_gb, len_gb, cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(ct_g.data(), d_bct + idx * len_gb, len_gb, cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(tag_g,  d_btag + idx * 16u,    16u,    cudaMemcpyDeviceToHost));
-            Status est = sm4_gcm_encrypt_cpu(k_h, iv_h, 12u, aad_h, aad_gb, pt_b.data(), ct_c.data(), len_gb, tag_c, 16u);
-            if (est != Status::Ok || memcmp(ct_g.data(), ct_c.data(), len_gb) != 0 || memcmp(tag_g, tag_c, 16u) != 0) {
-                fprintf(stderr, "FATAL: SM4-GCM Batch verification FAILED at pkt=%zu!\n", idx);
-                ok_gb = false;
-            } else {
-                ++ok_cnt;
-            }
-            if (ci == 0) {
-                memcpy(first_tag, tag_g, 16u);
-                uint8_t bad_t[16];
-                memcpy(bad_t, tag_g, 16u);
-                bad_t[0] ^= 0x01u;
-                ok_tamper = (sm4_gcm_decrypt_cpu(k_h, iv_h, 12u, aad_h, aad_gb, ct_g.data(), dec_c.data(), len_gb, bad_t, 16u) == Status::VerifyFailed);
-            } else if (ci == 1 && memcmp(first_tag, tag_g, 16u) == 0) {
-                fprintf(stderr, "FATAL: SM4-GCM Batch tags not distinct!\n");
-                ok_gb = false;
+        // Full 100% CPU reference verification across all 65,536 packets (ciphertext + tag) + tamper rejection
+        std::vector<uint8_t> h_bk(n_gb * 16u), h_biv(n_gb * 12u), h_baad(n_gb * aad_gb);
+        std::vector<uint8_t> h_bpt(bytes_gb), h_bct(bytes_gb), h_btag(n_gb * 16u);
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_bk.data(),   d_bk,   h_bk.size(),   cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_biv.data(),  d_biv,  h_biv.size(),  cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_baad.data(), d_baad, h_baad.size(), cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_bpt.data(),  d_bpt,  h_bpt.size(),  cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_bct.data(),  d_bct,  h_bct.size(),  cudaMemcpyDeviceToHost));
+        GUOMI_CUDA_CHECK(cudaMemcpy(h_btag.data(), d_btag, h_btag.size(), cudaMemcpyDeviceToHost));
+
+        const unsigned n_threads = std::min<unsigned>(8u, std::max<unsigned>(1u, std::thread::hardware_concurrency()));
+        std::atomic<size_t> ok_cnt{0};
+        std::atomic<size_t> first_fail{n_gb};
+        std::vector<std::thread> workers;
+        workers.reserve(n_threads);
+        for (unsigned tid = 0; tid < n_threads; ++tid) {
+            const size_t beg = (n_gb * tid) / n_threads;
+            const size_t end = (n_gb * (tid + 1u)) / n_threads;
+            workers.emplace_back([&, beg, end]() {
+                std::vector<uint8_t> ct_c(len_gb);
+                uint8_t tag_c[16];
+                size_t local_ok = 0;
+                for (size_t idx = beg; idx < end; ++idx) {
+                    Status est = sm4_gcm_encrypt_cpu(h_bk.data() + idx * 16u,
+                                                     h_biv.data() + idx * 12u, 12u,
+                                                     h_baad.data() + idx * aad_gb, aad_gb,
+                                                     h_bpt.data() + idx * len_gb, ct_c.data(), len_gb,
+                                                     tag_c, 16u);
+                    if (est == Status::Ok &&
+                        memcmp(h_bct.data() + idx * len_gb, ct_c.data(), len_gb) == 0 &&
+                        memcmp(h_btag.data() + idx * 16u, tag_c, 16u) == 0) {
+                        ++local_ok;
+                    } else {
+                        size_t expected = n_gb;
+                        first_fail.compare_exchange_strong(expected, idx);
+                    }
+                }
+                ok_cnt.fetch_add(local_ok, std::memory_order_relaxed);
+            });
+        }
+        for (auto& th : workers) th.join();
+
+        const size_t checked = ok_cnt.load(std::memory_order_relaxed);
+        gcm_batch_checked = checked;
+        bool ok_distinct = (n_gb < 2u) || (memcmp(h_btag.data(), h_btag.data() + 16u, 16u) != 0);
+        std::vector<uint8_t> dec_c(len_gb);
+        bool ok_tamper = true;
+        for (size_t idx : {size_t(0), n_gb - 1u}) {
+            uint8_t bad_t[16];
+            memcpy(bad_t, h_btag.data() + idx * 16u, 16u);
+            bad_t[0] ^= 0x01u;
+            if (sm4_gcm_decrypt_cpu(h_bk.data() + idx * 16u,
+                                    h_biv.data() + idx * 12u, 12u,
+                                    h_baad.data() + idx * aad_gb, aad_gb,
+                                    h_bct.data() + idx * len_gb, dec_c.data(), len_gb,
+                                    bad_t, 16u) != Status::VerifyFailed) {
+                ok_tamper = false;
             }
         }
-        ok_gb = ok_gb && ok_tamper;
+        bool ok_gb = (checked == n_gb) && ok_distinct && ok_tamper;
+        if (checked != n_gb) {
+            fprintf(stderr, "FATAL: SM4-GCM Batch full CPU verification FAILED (%zu/%zu ok, first fail pkt=%zu)!\n",
+                    checked, n_gb, first_fail.load());
+        }
+        if (!ok_distinct) {
+            fprintf(stderr, "FATAL: SM4-GCM Batch tags not distinct!\n");
+        }
 
         BenchLogRecord rec{};
         rec.tier = "T2"; rec.family = "SM4"; rec.operation = "SM4-GCM Batch (1024B)";
         rec.kernel_path = "Kar3b-ILP2-256b";
-        rec.verify_method = "cpu_ref_sampled+tamper";
+        rec.verify_method = "cpu_ref_full+tamper";
         rec.batch_size = n_gb; rec.n_unique = n_gb;
-        rec.n_checked = ok_cnt; rec.n_attempted = 6; rec.checked_runs = 1;
+        rec.n_checked = checked; rec.n_attempted = n_gb; rec.checked_runs = 1;
         rec.payload_bytes = bytes_gb; rec.tamper_checked = ok_tamper; rec.verified = ok_gb; rec.res = r_gb;
         (void)append_bench_jsonl(rec);
 
@@ -1279,7 +1318,8 @@ void run_sm4_benchmark(int runs) {
         if (!ok_gb) exit(1);
     }
 
-    printf("[SM4 GCM Check] Single-Stream (full %zu MiB + tamper) & Batch (6/6 + tamper) == CPU: PASS\n", mib);
+    printf("[SM4 GCM Check] Single-Stream (full %zu MiB + tamper) & Batch (full %zu/%zu + tamper) == CPU: PASS\n",
+           mib, gcm_batch_checked, gcm_batch_total);
     cudaFree(d_in); cudaFree(d_out);
 }
 
