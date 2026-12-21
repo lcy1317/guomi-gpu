@@ -60,6 +60,66 @@ static void run_sm3_diff(RNG& r) {
     std::cout << "PASS SM3: 2049 mixed/overlapping spans + empty null vs OpenSSL\n";
 }
 
+static V evp_sm3_hmac(const B* key, size_t klen, const B* msg, size_t mlen) {
+    EVP_MAC* mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+    CHECK(mac != nullptr);
+    EVP_MAC_CTX* ctx = EVP_MAC_CTX_new(mac);
+    CHECK(ctx != nullptr);
+    char digest_name[] = "SM3";
+    OSSL_PARAM params[2] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, digest_name, 0),
+        OSSL_PARAM_construct_end()
+    };
+    const B empty_k = 0;
+    CHECK(EVP_MAC_init(ctx, klen ? key : &empty_k, klen, params) == 1);
+    if (mlen > 0) CHECK(EVP_MAC_update(ctx, msg, mlen) == 1);
+    V out(32);
+    size_t outl = 0;
+    CHECK(EVP_MAC_final(ctx, out.data(), &outl, out.size()) == 1 && outl == 32u);
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return out;
+}
+
+static void run_sm3_hmac_diff(RNG& r) {
+    Z lens{0, 1, 2, 15, 31, 32, 33, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
+           255, 256, 511, 512, 1023, 1024, 1025, 4096, 8193, 65537, 1048593};
+    while (lens.size() < 513) lens.push_back(r() % 4097);
+    V m = rand_bytes(r, 1049000);
+    Z off;
+    off.reserve(lens.size());
+    for (auto len : lens) off.push_back(r() % (m.size() - len + 1));
+
+    GpuWorkspace ws;
+    V gpu_out(lens.size() * 32);
+    // Shared-key batch across 5 key lengths (0, 16, 32, 64, 131 > 64B hashed key)
+    for (size_t klen : Z{0, 16, 32, 64, 131}) {
+        V key = rand_bytes(r, klen);
+        const B* kp = klen ? key.data() : nullptr;
+        CHECK(sm3::hmac_messages_batch(ws, kp, klen, m.data(), off.data(), lens.data(), gpu_out.data(), lens.size()) == Status::Ok);
+        for (size_t i = 0; i < lens.size(); ++i) {
+            V ref = evp_sm3_hmac(kp, klen, m.data() + off[i], lens[i]);
+            CHECK(std::memcmp(ref.data(), gpu_out.data() + 32 * i, 32) == 0);
+        }
+    }
+
+    // Multi-key batch: 513 independent random keys (0..200B) x 513 mixed messages
+    V kpool = rand_bytes(r, 120000);
+    Z koff(lens.size()), klen(lens.size());
+    const Z kedge{0, 1, 15, 16, 32, 63, 64, 65, 127, 128, 131, 200};
+    for (size_t i = 0; i < lens.size(); ++i) {
+        klen[i] = (i < kedge.size()) ? kedge[i] : (r() % 160);
+        koff[i] = r() % (kpool.size() - klen[i] + 1);
+    }
+    CHECK(sm3::hmac_multi_key_batch(ws, kpool.data(), koff.data(), klen.data(),
+                                    m.data(), off.data(), lens.data(), gpu_out.data(), lens.size()) == Status::Ok);
+    for (size_t i = 0; i < lens.size(); ++i) {
+        V ref = evp_sm3_hmac(kpool.data() + koff[i], klen[i], m.data() + off[i], lens[i]);
+        CHECK(std::memcmp(ref.data(), gpu_out.data() + 32 * i, 32) == 0);
+    }
+    std::cout << "PASS SM3-HMAC: 5 key lengths x 513 shared-key + 513 multi-key vs OpenSSL EVP_MAC(HMAC, SM3)\n";
+}
+
 static V evp_sm4_ecb(const V& in, const V& key) {
     EVP_CIPHER_CTX* c = EVP_CIPHER_CTX_new();
     CHECK(c != nullptr);
@@ -124,6 +184,186 @@ static void run_sm4_diff(RNG& r) {
     CHECK(sm4::sm4_ctr_crypt_cuda(s, in.data(), out.data(), 15));
     CHECK(!sm4::sm4_ctr_crypt_cuda(s, in.data(), out.data(), 1));
     std::cout << "PASS SM4: 4 concurrent streams x 2 modes x 18 sizes segmented CTR/ECB vs OpenSSL + wrap\n";
+}
+
+// Independent SP 800-38D SM4-GCM oracle: uses native OpenSSL EVP_CIPHER_fetch("SM4-GCM") if available,
+// else combines OpenSSL EVP_sm4_ecb() with an independent bit-by-bit GF(2^128) GHASH.
+static void ref_gf128_mul(uint64_t& xhi, uint64_t& xlo, uint64_t hhi, uint64_t hlo) {
+    uint64_t zhi = 0, zlo = 0, vhi = hhi, vlo = hlo;
+    for (int i = 0; i < 128; ++i) {
+        uint64_t bit = (i < 64) ? ((xhi >> (63 - i)) & 1ULL) : ((xlo >> (127 - i)) & 1ULL);
+        if (bit) { zhi ^= vhi; zlo ^= vlo; }
+        uint64_t lsb = vlo & 1ULL;
+        vlo = (vlo >> 1) | (vhi << 63);
+        vhi = (vhi >> 1) ^ (lsb ? 0xE100000000000000ULL : 0ULL);
+    }
+    xhi = zhi; xlo = zlo;
+}
+
+static void ref_ghash(const B* data, size_t len, uint64_t& yhi, uint64_t& ylo, uint64_t hhi, uint64_t hlo) {
+    for (size_t pos = 0; pos < len; pos += 16) {
+        B blk[16] = {0};
+        std::memcpy(blk, data + pos, std::min<size_t>(16, len - pos));
+        uint64_t bhi = 0, blo = 0;
+        for (int i = 0; i < 8; ++i) bhi = (bhi << 8) | blk[i];
+        for (int i = 8; i < 16; ++i) blo = (blo << 8) | blk[i];
+        yhi ^= bhi; ylo ^= blo;
+        ref_gf128_mul(yhi, ylo, hhi, hlo);
+    }
+}
+
+static void ref_sm4_gcm_encrypt(const V& key, const V& iv, const V& aad, const V& pt, V& ct_out, V& tag_out, size_t tag_len) {
+    EVP_CIPHER* gcm = EVP_CIPHER_fetch(nullptr, "SM4-GCM", nullptr);
+    if (!gcm) ERR_clear_error();
+    if (gcm) {
+        EVP_CIPHER_CTX* c = EVP_CIPHER_CTX_new();
+        CHECK(c != nullptr);
+        ct_out.resize(pt.size());
+        tag_out.resize(tag_len);
+        int outl = 0, finl = 0;
+        CHECK(EVP_EncryptInit_ex2(c, gcm, nullptr, nullptr, nullptr) == 1);
+        CHECK(EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_IVLEN, static_cast<int>(iv.size()), nullptr) == 1);
+        CHECK(EVP_EncryptInit_ex2(c, nullptr, key.data(), iv.data(), nullptr) == 1);
+        if (!aad.empty()) CHECK(EVP_EncryptUpdate(c, nullptr, &outl, aad.data(), static_cast<int>(aad.size())) == 1);
+        if (!pt.empty())  CHECK(EVP_EncryptUpdate(c, ct_out.data(), &outl, pt.data(), static_cast<int>(pt.size())) == 1);
+        CHECK(EVP_EncryptFinal_ex(c, ct_out.data() + outl, &finl) == 1);
+        CHECK(EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, static_cast<int>(tag_len), tag_out.data()) == 1);
+        EVP_CIPHER_CTX_free(c);
+        EVP_CIPHER_free(gcm);
+        return;
+    }
+    V h_blk = evp_sm4_ecb(V(16, 0), key);
+    uint64_t hhi = 0, hlo = 0;
+    for (int i = 0; i < 8; ++i) hhi = (hhi << 8) | h_blk[i];
+    for (int i = 8; i < 16; ++i) hlo = (hlo << 8) | h_blk[i];
+    V j0(16, 0);
+    if (iv.size() == 12) {
+        std::memcpy(j0.data(), iv.data(), 12);
+        j0[15] = 1;
+    } else {
+        uint64_t yhi = 0, ylo = 0;
+        ref_ghash(iv.data(), iv.size(), yhi, ylo, hhi, hlo);
+        B lb[16] = {0};
+        uint64_t bits = static_cast<uint64_t>(iv.size()) * 8ULL;
+        for (int i = 0; i < 8; ++i) lb[8 + i] = static_cast<B>(bits >> (56 - 8 * i));
+        ref_ghash(lb, 16, yhi, ylo, hhi, hlo);
+        for (int i = 7; i >= 0; --i) { j0[i] = static_cast<B>(yhi & 0xFF); yhi >>= 8; }
+        for (int i = 15; i >= 8; --i) { j0[i] = static_cast<B>(ylo & 0xFF); ylo >>= 8; }
+    }
+    V ej0 = evp_sm4_ecb(j0, key);
+    size_t nblk = (pt.size() + 15) / 16;
+    ct_out.resize(pt.size());
+    if (nblk > 0) {
+        V ctrs(nblk * 16);
+        V cb = j0;
+        for (size_t b = 0; b < nblk; ++b) {
+            uint32_t c = (uint32_t(cb[12])<<24)|(uint32_t(cb[13])<<16)|(uint32_t(cb[14])<<8)|cb[15];
+            ++c;
+            cb[12]=B(c>>24); cb[13]=B(c>>16); cb[14]=B(c>>8); cb[15]=B(c);
+            std::memcpy(ctrs.data() + b * 16, cb.data(), 16);
+        }
+        V ks = evp_sm4_ecb(ctrs, key);
+        for (size_t i = 0; i < pt.size(); ++i) ct_out[i] = pt[i] ^ ks[i];
+    }
+    uint64_t yhi = 0, ylo = 0;
+    if (!aad.empty()) ref_ghash(aad.data(), aad.size(), yhi, ylo, hhi, hlo);
+    if (!ct_out.empty()) ref_ghash(ct_out.data(), ct_out.size(), yhi, ylo, hhi, hlo);
+    B lb[16] = {0};
+    uint64_t abits = static_cast<uint64_t>(aad.size()) * 8ULL;
+    uint64_t cbits = static_cast<uint64_t>(ct_out.size()) * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        lb[i]     = static_cast<B>(abits >> (56 - 8 * i));
+        lb[8 + i] = static_cast<B>(cbits >> (56 - 8 * i));
+    }
+    ref_ghash(lb, 16, yhi, ylo, hhi, hlo);
+    B s[16];
+    for (int i = 7; i >= 0; --i) { s[i] = static_cast<B>(yhi & 0xFF); yhi >>= 8; }
+    for (int i = 15; i >= 8; --i) { s[i] = static_cast<B>(ylo & 0xFF); ylo >>= 8; }
+    tag_out.resize(tag_len);
+    for (size_t i = 0; i < tag_len; ++i) tag_out[i] = s[i] ^ ej0[i];
+}
+
+static void run_sm4_gcm_diff(RNG& r) {
+    GpuWorkspace ws;
+    // 1. Single-stream SM4-GCM across 20 payload sizes (0..1 MiB), 5 IV lengths, 5 AAD lengths (incl. 32 KiB GPU AAD), 7 tag sizes
+    const Z plens{0, 1, 15, 16, 17, 63, 64, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8192, 8209, 65537, 1048593};
+    const Z ivlens{12, 1, 8, 16, 24};
+    const Z aadlens{0, 1, 20, 1024, 32785};
+    const Z tlens{16, 15, 14, 13, 12, 8, 4};
+
+    V key = rand_bytes(r, 16);
+    for (size_t idx = 0; idx < plens.size(); ++idx) {
+        if (idx % 5 == 0) key = rand_bytes(r, 16); // test both key cache hits AND key cache misses!
+        size_t plen = plens[idx];
+        size_t ivlen = ivlens[idx % ivlens.size()];
+        size_t alen = aadlens[idx % aadlens.size()];
+        size_t tlen = tlens[idx % tlens.size()];
+        V iv = rand_bytes(r, ivlen), aad = rand_bytes(r, alen), pt = rand_bytes(r, plen);
+        V ref_ct, ref_tag;
+        ref_sm4_gcm_encrypt(key, iv, aad, pt, ref_ct, ref_tag, tlen);
+
+        V gpu_ct(plen), gpu_dec(plen), gpu_tag(tlen);
+        const B* ap = alen ? aad.data() : nullptr;
+        const B* pp = plen ? pt.data() : nullptr;
+        B* cp = plen ? gpu_ct.data() : nullptr;
+        B* dp = plen ? gpu_dec.data() : nullptr;
+        CHECK(sm4::gcm_encrypt(ws, key.data(), iv.data(), ivlen, ap, alen, pp, cp, plen, gpu_tag.data(), tlen) == Status::Ok);
+        CHECK(gpu_ct == ref_ct && gpu_tag == ref_tag);
+
+        // In-place decrypt test
+        gpu_dec = gpu_ct;
+        CHECK(sm4::gcm_decrypt(ws, key.data(), iv.data(), ivlen, ap, alen, dp, dp, plen, gpu_tag.data(), tlen) == Status::Ok);
+        CHECK(gpu_dec == pt);
+
+        // Tamper tag -> must return VerifyFailed AND leave in-place buffer completely untouched!
+        V bad_tag = gpu_tag; bad_tag[idx % tlen] ^= 0x01u;
+        V snap = gpu_ct;
+        gpu_dec = snap;
+        CHECK(sm4::gcm_decrypt(ws, key.data(), iv.data(), ivlen, ap, alen, dp, dp, plen, bad_tag.data(), tlen) == Status::VerifyFailed);
+        CHECK(gpu_dec == snap);
+    }
+
+    // 2. Batched multi-message SM4-GCM (1,024 independent random packets with per-packet keys & 12B IVs + RUP-safe tamper check)
+    const size_t NB = 1024;
+    V bkeys = rand_bytes(r, NB * 16), bivs = rand_bytes(r, NB * 12);
+    V baads, bpts;
+    Z aoff(NB), alen(NB), moff(NB), mlen(NB);
+    for (size_t i = 0; i < NB; ++i) {
+        alen[i] = (i % 7 == 0) ? 0 : (1 + (r() % 257));
+        aoff[i] = baads.size();
+        V a = rand_bytes(r, alen[i]);
+        baads.insert(baads.end(), a.begin(), a.end());
+        mlen[i] = (i % 9 == 0) ? 0 : (1 + (r() % 2049));
+        moff[i] = bpts.size();
+        V p = rand_bytes(r, mlen[i]);
+        bpts.insert(bpts.end(), p.begin(), p.end());
+    }
+    V bcts(bpts.size(), 0), bdec(bpts.size(), 0xCC), btags(NB * 16, 0), bvalid(NB, 0xFF);
+    CHECK(sm4::gcm_encrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 bpts.data(), bcts.data(), moff.data(), mlen.data(), btags.data(), 16, NB) == Status::Ok);
+    for (size_t i = 0; i < NB; ++i) {
+        V ki(bkeys.begin() + i * 16, bkeys.begin() + (i + 1) * 16);
+        V vi(bivs.begin() + i * 12, bivs.begin() + (i + 1) * 12);
+        V ai(baads.begin() + aoff[i], baads.begin() + aoff[i] + alen[i]);
+        V pi(bpts.begin() + moff[i], bpts.begin() + moff[i] + mlen[i]);
+        V rc, rt;
+        ref_sm4_gcm_encrypt(ki, vi, ai, pi, rc, rt, 16);
+        CHECK(std::memcmp(rc.data(), bcts.data() + moff[i], mlen[i]) == 0);
+        CHECK(std::memcmp(rt.data(), btags.data() + i * 16, 16) == 0);
+    }
+    for (size_t i = 0; i < NB; i += 5) btags[i * 16 + (i & 15)] ^= 0x80u;
+    CHECK(sm4::gcm_decrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 bcts.data(), bdec.data(), moff.data(), mlen.data(), btags.data(), 16, bvalid.data(), NB) == Status::Ok);
+    for (size_t i = 0; i < NB; ++i) {
+        if (i % 5 == 0) {
+            CHECK(bvalid[i] == 0u);
+            for (size_t j = 0; j < mlen[i]; ++j) CHECK(bdec[moff[i] + j] == 0u);
+        } else {
+            CHECK(bvalid[i] == 1u);
+            if (mlen[i] > 0) CHECK(std::memcmp(bdec.data() + moff[i], bpts.data() + moff[i], mlen[i]) == 0);
+        }
+    }
+    std::cout << "PASS SM4-GCM: 20 single-stream sizes (0..1MiB, 5 IVs, 32KiB AAD, 7 tags) + 1024-pkt batch vs OpenSSL oracle\n";
 }
 
 static void run_sm2_diff(RNG& r) {
@@ -262,7 +502,7 @@ int main(int argc, char** argv) {
     uint64_t seed = 2026121700ULL + (argc > 1 ? std::stoull(argv[1]) : 1ULL);
     std::cout << std::unitbuf << "OpenSSL differential seed=" << seed << " | " << OpenSSL_version(OPENSSL_VERSION) << '\n';
     int bad = 0;
-    for (auto fn : {run_sm3_diff, run_sm4_diff, run_sm2_diff, run_sm9_diff}) {
+    for (auto fn : {run_sm3_diff, run_sm3_hmac_diff, run_sm4_diff, run_sm4_gcm_diff, run_sm2_diff, run_sm9_diff}) {
         RNG r(seed++);
         try {
             fn(r);

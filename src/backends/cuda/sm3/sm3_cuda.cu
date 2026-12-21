@@ -732,14 +732,107 @@ bool verify_sm3_cuda(bool verbose) {
         }
     }
 
+    // Verify SM3-HMAC GPU shared-key & multi-key batches (Wycheproof + RFC 2104 / GB/T 33560-2026)
+    bool ok_hmac_shared = true, ok_hmac_multi = true;
+    {
+        const uint8_t wp_key[32] = {
+            0x1e,0x22,0x5c,0xaf,0xb9,0x03,0x39,0xbb,0xa1,0xb2,0x40,0x76,0xd4,0x20,0x6c,0x3e,
+            0x79,0xc3,0x55,0x80,0x5d,0x85,0x16,0x82,0xbc,0x81,0x8b,0xaa,0x4f,0x5a,0x77,0x79
+        };
+        const uint8_t wp_exp[32] = {
+            0xf9,0x93,0x8b,0x1b,0x25,0x15,0x11,0x7f,0x25,0xdc,0xd6,0x36,0xc9,0xa6,0xa0,0xe7,
+            0xf0,0x0b,0xcc,0xaf,0x53,0x47,0xe0,0xe0,0xdf,0x43,0x5c,0xfc,0xa7,0x36,0xcf,0xc1
+        };
+        const size_t z0 = 0;
+        uint8_t wp_got[32] = {0};
+        ok_hmac_shared &= hmac_messages_batch_cuda(wp_key, 32, nullptr, &z0, &z0, wp_got, 1)
+                       && (memcmp(wp_got, wp_exp, 32) == 0);
+
+        // 257 mixed-length messages with 0B, 32B, 64B, and 131B (>64B hashed) keys
+        const size_t nh = 257;
+        std::vector<uint8_t> hbuf(nh * 2048);
+        for (size_t i = 0; i < hbuf.size(); ++i) hbuf[i] = (uint8_t)((i * 53u + 11u) & 0xFFu);
+        const size_t pat_lens[] = {0, 1, 15, 32, 55, 56, 63, 64, 65, 119, 120, 128, 1024, 1537};
+        std::vector<size_t> moff(nh), mlen(nh);
+        for (size_t i = 0; i < nh; ++i) {
+            mlen[i] = pat_lens[i % (sizeof(pat_lens) / sizeof(pat_lens[0]))];
+            moff[i] = i * 1600u + (i & 3u); // test aligned & unaligned offsets
+        }
+        std::vector<uint8_t> mac_gpu(nh * 32), mac_cpu(nh * 32);
+        for (size_t klen : {size_t(0), size_t(32), size_t(64), size_t(131)}) {
+            std::vector<uint8_t> kbuf(klen, 0xAAu);
+            for (size_t j = 0; j < klen; ++j) kbuf[j] = (uint8_t)((j * 17u + klen) & 0xFFu);
+            const uint8_t* kp = klen ? kbuf.data() : nullptr;
+            ok_hmac_shared &= hmac_messages_batch_cuda(kp, klen, hbuf.data(), moff.data(), mlen.data(), mac_gpu.data(), nh);
+            ok_hmac_shared &= (hmac_messages_batch_cpu(kp, klen, hbuf.data(), moff.data(), mlen.data(), mac_cpu.data(), nh) == Status::Ok);
+            if (memcmp(mac_gpu.data(), mac_cpu.data(), nh * 32) != 0) ok_hmac_shared = false;
+        }
+
+        // Multi-key independent keys (0..140B keys including 0, <64, ==64, >64)
+        std::vector<uint8_t> keys_pool;
+        std::vector<size_t> koff(nh), klen_vec(nh);
+        const size_t kpat[] = {0, 1, 16, 32, 63, 64, 65, 100, 131};
+        for (size_t i = 0; i < nh; ++i) {
+            klen_vec[i] = kpat[i % (sizeof(kpat) / sizeof(kpat[0]))];
+            koff[i] = keys_pool.size();
+            for (size_t j = 0; j < klen_vec[i]; ++j) keys_pool.push_back((uint8_t)((i * 31u + j * 7u + 3u) & 0xFFu));
+        }
+        ok_hmac_multi &= hmac_multi_key_batch_cuda(keys_pool.data(), koff.data(), klen_vec.data(),
+                                                   hbuf.data(), moff.data(), mlen.data(), mac_gpu.data(), nh);
+        ok_hmac_multi &= (hmac_multi_key_batch_cpu(keys_pool.data(), koff.data(), klen_vec.data(),
+                                                   hbuf.data(), moff.data(), mlen.data(), mac_cpu.data(), nh) == Status::Ok);
+        if (memcmp(mac_gpu.data(), mac_cpu.data(), nh * 32) != 0) ok_hmac_multi = false;
+
+        // Uniform 128B-multiple fast-path verification (exercises k_sm3_api_uniform_128b<0,1,2>,
+        // both full-warp 128B LDG.256 + swiz4 SMEM and non-32 tail + aligned 32B multi-key path!)
+        for (auto cfg : std::vector<std::pair<size_t, size_t>>{{65u, 256u}, {64u, 1024u}}) {
+            const size_t nu = cfg.first, lu = cfg.second;
+            std::vector<uint8_t> umsg(nu * lu), uout_gpu(nu * 32u), uout_cpu(nu * 32u);
+            std::vector<size_t> uoff(nu), ulen(nu, lu);
+            for (size_t i = 0; i < umsg.size(); ++i) umsg[i] = (uint8_t)((i * 61u + 13u) ^ (i >> 6));
+            for (size_t i = 0; i < nu; ++i) uoff[i] = i * lu;
+
+            // Mode 0: Full-Msg Padded
+            ok_batch &= hash_messages_batch_cuda(umsg.data(), uoff.data(), ulen.data(), uout_gpu.data(), nu);
+            ok_batch &= (hash_messages_batch_cpu(umsg.data(), uoff.data(), ulen.data(), uout_cpu.data(), nu) == Status::Ok);
+            if (memcmp(uout_gpu.data(), uout_cpu.data(), nu * 32u) != 0) ok_batch = false;
+
+            // Mode 1: Shared-Key HMAC (32B & 131B keys)
+            for (size_t klen : {size_t(32), size_t(131)}) {
+                std::vector<uint8_t> kbuf(klen);
+                for (size_t j = 0; j < klen; ++j) kbuf[j] = (uint8_t)((j * 23u + 5u) & 0xFFu);
+                ok_hmac_shared &= hmac_messages_batch_cuda(kbuf.data(), klen, umsg.data(), uoff.data(), ulen.data(), uout_gpu.data(), nu);
+                ok_hmac_shared &= (hmac_messages_batch_cpu(kbuf.data(), klen, umsg.data(), uoff.data(), ulen.data(), uout_cpu.data(), nu) == Status::Ok);
+                if (memcmp(uout_gpu.data(), uout_cpu.data(), nu * 32u) != 0) ok_hmac_shared = false;
+            }
+
+            // Mode 2: Multi-Key HMAC (aligned 32B keys for 64x1024B, mixed 0..64B keys for 65x256B)
+            std::vector<uint8_t> ukpool;
+            std::vector<size_t> ukoff(nu), uklen(nu);
+            const size_t mk_pat[] = {0, 1, 16, 32, 63, 64};
+            for (size_t i = 0; i < nu; ++i) {
+                uklen[i] = (lu == 1024u) ? 32u : mk_pat[i % 6u];
+                ukoff[i] = ukpool.size();
+                for (size_t j = 0; j < uklen[i]; ++j) ukpool.push_back((uint8_t)((i * 43u + j * 11u + 9u) & 0xFFu));
+            }
+            ok_hmac_multi &= hmac_multi_key_batch_cuda(ukpool.data(), ukoff.data(), uklen.data(),
+                                                       umsg.data(), uoff.data(), ulen.data(), uout_gpu.data(), nu);
+            ok_hmac_multi &= (hmac_multi_key_batch_cpu(ukpool.data(), ukoff.data(), uklen.data(),
+                                                       umsg.data(), uoff.data(), ulen.data(), uout_cpu.data(), nu) == Status::Ok);
+            if (memcmp(uout_gpu.data(), uout_cpu.data(), nu * 32u) != 0) ok_hmac_multi = false;
+        }
+    }
+
     if (verbose) {
         printf("[SM3 Verify] GM/T 0004 Vector 1 (\"abc\")       : %s\n", ok1 ? "PASS" : "FAIL");
         printf("[SM3 Verify] GM/T 0004 Vector 2 (16x\"abcd\")   : %s\n", ok2 ? "PASS" : "FAIL");
         printf("[SM3 Verify] Full-Msg Batch (0..8192B + edge)  : %s\n", ok_batch ? "PASS" : "FAIL");
         printf("[SM3 Verify] Tier-1 64B Batch == CPU (77 blks) : %s\n", ok_t1_64b ? "PASS" : "FAIL");
         printf("[SM3 Verify] Tier-1 Multi-Blk SoA == CPU (96x4): %s\n", ok_t1_mb ? "PASS" : "FAIL");
+        printf("[SM3 Verify] SM3-HMAC Shared-Key (WP+0..131B)  : %s\n", ok_hmac_shared ? "PASS" : "FAIL");
+        printf("[SM3 Verify] SM3-HMAC Multi-Key Batch (257x)   : %s\n", ok_hmac_multi ? "PASS" : "FAIL");
     }
-    return ok1 && ok2 && ok_batch && ok_t1_64b && ok_t1_mb;
+    return ok1 && ok2 && ok_batch && ok_t1_64b && ok_t1_mb && ok_hmac_shared && ok_hmac_multi;
 }
 
 void run_sm3_benchmark(int runs) {
@@ -866,64 +959,156 @@ void run_sm3_benchmark(int runs) {
         if (!ok_mb) exit(1);
     }
 
-    // Test 3: Full-Message Padded SM3 (GB/T 32905: includes 0x80 + 64-bit bit-length padding, 1024B x 256K)
+    // Test 3..5: Tier-2 Full-Message Padded SM3 + Batch SM3-HMAC (Shared-Key & Multi-Key, 1024B x 256K = 256 MiB)
+    // All three launch the exact production k_sm3_api_uniform_128b<MODE> fast path (128B LDG.256 + 0-BC swiz4 SMEM).
     {
         const size_t n_fm = 262144;
         const size_t len_fm = 1024;
-        std::vector<size_t> h_off(n_fm), h_len(n_fm, len_fm);
-        for (size_t i = 0; i < n_fm; ++i) h_off[i] = i * len_fm;
-        uint8_t *d_fm_in, *d_fm_out;
-        size_t *d_fm_off, *d_fm_len;
+        uint8_t *d_fm_in = nullptr, *d_fm_out = nullptr;
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_in,  n_fm * len_fm));
         GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_out, n_fm * 32));
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_off, n_fm * sizeof(size_t)));
-        GUOMI_CUDA_CHECK(cudaMalloc(&d_fm_len, n_fm * sizeof(size_t)));
         k_sm3_fill_random_u4<<<sms * 16, 256>>>(reinterpret_cast<uint4*>(d_fm_in), (n_fm * len_fm) / 16, 0x534D3333ULL);
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_off, h_off.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_fm_len, h_len.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
+        GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
+
+        const size_t chk[] = {0, 1, 137, n_fm / 2, n_fm - 1};
+        std::vector<uint8_t> msg_buf(len_fm);
+
+        // Test 3: Full-Message Padded SM3 (GB/T 32905)
         auto r3 = run_cuda_benchmark("SM3 Full-Msg Padded (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
-#if defined(__MACACC__)
-            k_sm3_full_msg_aligned64_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
-#else
-            k_sm3_full_msg_batch<<<(unsigned)((n_fm + 255) / 256), 256>>>(d_fm_in, d_fm_off, d_fm_len, d_fm_out, n_fm);
-#endif
+            detail::launch_sm3_uniform_128b_dev(0, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                d_fm_in, len_fm, d_fm_out, n_fm, sms);
         }, 5, runs);
         printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
                r3.name.c_str(), r3.mean_ms, r3.median_ms, r3.p95_ms, r3.throughput_gbps, r3.throughput_gbps / 8.0,
                r3.throughput_ops / 1e6, r3.cv_pct);
-        const size_t chk[] = {0, 1, 137, n_fm / 2, n_fm - 1};
-        std::vector<uint8_t> msg_buf(len_fm);
-        uint8_t got[32], ref[32], first[32];
-        bool ok_fm = true;
-        size_t ok_cnt = 0;
-        for (int ci = 0; ci < 5; ++ci) {
-            size_t idx = chk[ci];
-            GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
-            GUOMI_CUDA_CHECK(cudaMemcpy(got, d_fm_out + idx * 32, 32, cudaMemcpyDeviceToHost));
-            sm3_cpu(msg_buf.data(), len_fm, ref);
-            if (memcmp(ref, got, 32) != 0) {
-                fprintf(stderr, "FATAL: SM3 Full-Msg Padded verification FAILED at idx=%zu!\n", idx);
-                ok_fm = false;
-            } else {
-                ++ok_cnt;
-            }
-            if (ci == 0) memcpy(first, got, 32);
-            else if (ci == 1 && memcmp(first, got, 32) == 0) {
-                fprintf(stderr, "FATAL: SM3 Full-Msg Padded outputs not distinct!\n");
-                ok_fm = false;
-            }
-        }
         {
+            uint8_t got[32], ref[32], first[32];
+            bool ok_fm = true;
+            size_t ok_cnt = 0;
+            for (int ci = 0; ci < 5; ++ci) {
+                size_t idx = chk[ci];
+                GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
+                GUOMI_CUDA_CHECK(cudaMemcpy(got, d_fm_out + idx * 32, 32, cudaMemcpyDeviceToHost));
+                sm3_cpu(msg_buf.data(), len_fm, ref);
+                if (memcmp(ref, got, 32) != 0) {
+                    fprintf(stderr, "FATAL: SM3 Full-Msg Padded verification FAILED at idx=%zu!\n", idx);
+                    ok_fm = false;
+                } else {
+                    ++ok_cnt;
+                }
+                if (ci == 0) memcpy(first, got, 32);
+                else if (ci == 1 && memcmp(first, got, 32) == 0) {
+                    fprintf(stderr, "FATAL: SM3 Full-Msg Padded outputs not distinct!\n");
+                    ok_fm = false;
+                }
+            }
             BenchLogRecord rec{};
             rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3 Full-Msg Padded (1024B)"; rec.kernel_path = "padded-1024B-256K";
             rec.verify_method = "cpu_ref_sampled";
             rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt; rec.n_attempted = 5; rec.checked_runs = 1;
             rec.payload_bytes = n_fm * len_fm; rec.verified = ok_fm; rec.res = r3;
             (void)append_bench_jsonl(rec);
+            if (!ok_fm) exit(1);
         }
-        if (!ok_fm) exit(1);
-        printf("[SM3 Batch Check] 64B (7/7) + Multi-Block (5/5) + Full-Msg (5/5) random GPU outputs == CPU: PASS\n");
-        cudaFree(d_fm_in); cudaFree(d_fm_out); cudaFree(d_fm_off); cudaFree(d_fm_len);
+
+        // Test 4: SM3-HMAC Shared-Key Batch (RFC 2104 / GB/T 33560-2026 OID 1.2.156.10197.1.401.2, 1024B x 256K)
+        {
+            uint8_t hmac_key[32];
+            for (int i = 0; i < 32; ++i) hmac_key[i] = (uint8_t)(0xA5u ^ (i * 17u));
+            uint32_t ipad_iv[8], opad_iv[8];
+            if (!detail::prepare_sm3_hmac_key_state(hmac_key, 32, ipad_iv, opad_iv)) {
+                fprintf(stderr, "FATAL: Failed preparing SM3-HMAC shared key state!\n");
+                exit(1);
+            }
+            auto r4 = run_cuda_benchmark("SM3-HMAC Shared-Key (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
+                detail::launch_sm3_uniform_128b_dev(1, ipad_iv, opad_iv, nullptr, nullptr, nullptr,
+                                                    d_fm_in, len_fm, d_fm_out, n_fm, sms);
+            }, 5, runs);
+            printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+                   r4.name.c_str(), r4.mean_ms, r4.median_ms, r4.p95_ms, r4.throughput_gbps, r4.throughput_gbps / 8.0,
+                   r4.throughput_ops / 1e6, r4.cv_pct);
+            uint8_t got[32], ref[32], first[32];
+            bool ok_hs = true;
+            size_t ok_cnt = 0;
+            for (int ci = 0; ci < 5; ++ci) {
+                size_t idx = chk[ci];
+                GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
+                GUOMI_CUDA_CHECK(cudaMemcpy(got, d_fm_out + idx * 32, 32, cudaMemcpyDeviceToHost));
+                sm3_hmac_cpu(hmac_key, 32, msg_buf.data(), len_fm, ref);
+                if (memcmp(ref, got, 32) != 0) {
+                    fprintf(stderr, "FATAL: SM3-HMAC Shared-Key verification FAILED at idx=%zu!\n", idx);
+                    ok_hs = false;
+                } else {
+                    ++ok_cnt;
+                }
+                if (ci == 0) memcpy(first, got, 32);
+                else if (ci == 1 && memcmp(first, got, 32) == 0) {
+                    fprintf(stderr, "FATAL: SM3-HMAC Shared-Key outputs not distinct!\n");
+                    ok_hs = false;
+                }
+            }
+            BenchLogRecord rec{};
+            rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3-HMAC Shared-Key (1024B)"; rec.kernel_path = "hmac-128B-256K";
+            rec.verify_method = "cpu_ref_sampled";
+            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt; rec.n_attempted = 5; rec.checked_runs = 1;
+            rec.payload_bytes = n_fm * len_fm; rec.verified = ok_hs; rec.res = r4;
+            (void)append_bench_jsonl(rec);
+            if (!ok_hs) exit(1);
+        }
+
+        // Test 5: SM3-HMAC Multi-Key Batch (262,144 distinct 32B keys x 1024B = 256 MiB)
+        {
+            uint8_t* d_mk_keys = nullptr;
+            size_t *d_mk_koff = nullptr, *d_mk_klen = nullptr;
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_mk_keys, n_fm * 32u));
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_mk_koff, n_fm * sizeof(size_t)));
+            GUOMI_CUDA_CHECK(cudaMalloc(&d_mk_klen, n_fm * sizeof(size_t)));
+            k_sm3_fill_random_u4<<<sms * 16, 256>>>(reinterpret_cast<uint4*>(d_mk_keys), (n_fm * 32u) / 16u, 0x534D334BULL);
+            std::vector<size_t> h_koff(n_fm), h_klen(n_fm, 32u);
+            for (size_t i = 0; i < n_fm; ++i) h_koff[i] = i * 32u;
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_mk_koff, h_koff.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
+            GUOMI_CUDA_CHECK(cudaMemcpy(d_mk_klen, h_klen.data(), n_fm * sizeof(size_t), cudaMemcpyHostToDevice));
+
+            auto r5 = run_cuda_benchmark("SM3-HMAC Multi-Key (1024B x 256K)", n_fm, (double)(n_fm * len_fm), [&]() {
+                detail::launch_sm3_uniform_128b_dev(2, nullptr, nullptr, d_mk_keys, d_mk_koff, d_mk_klen,
+                                                    d_fm_in, len_fm, d_fm_out, n_fm, sms);
+            }, 5, runs);
+            printf("%-34s | %7.3f ms (med=%6.3f p95=%6.3f) | %8.2f Gbps (%6.2f GB/s) | %.2f MH/s | CV=%.3f%%\n",
+                   r5.name.c_str(), r5.mean_ms, r5.median_ms, r5.p95_ms, r5.throughput_gbps, r5.throughput_gbps / 8.0,
+                   r5.throughput_ops / 1e6, r5.cv_pct);
+            uint8_t k_host[32], got[32], ref[32], first[32];
+            bool ok_hm = true;
+            size_t ok_cnt = 0;
+            for (int ci = 0; ci < 5; ++ci) {
+                size_t idx = chk[ci];
+                GUOMI_CUDA_CHECK(cudaMemcpy(k_host, d_mk_keys + idx * 32u, 32u, cudaMemcpyDeviceToHost));
+                GUOMI_CUDA_CHECK(cudaMemcpy(msg_buf.data(), d_fm_in + idx * len_fm, len_fm, cudaMemcpyDeviceToHost));
+                GUOMI_CUDA_CHECK(cudaMemcpy(got, d_fm_out + idx * 32u, 32u, cudaMemcpyDeviceToHost));
+                sm3_hmac_cpu(k_host, 32u, msg_buf.data(), len_fm, ref);
+                if (memcmp(ref, got, 32) != 0) {
+                    fprintf(stderr, "FATAL: SM3-HMAC Multi-Key verification FAILED at idx=%zu!\n", idx);
+                    ok_hm = false;
+                } else {
+                    ++ok_cnt;
+                }
+                if (ci == 0) memcpy(first, got, 32);
+                else if (ci == 1 && memcmp(first, got, 32) == 0) {
+                    fprintf(stderr, "FATAL: SM3-HMAC Multi-Key outputs not distinct!\n");
+                    ok_hm = false;
+                }
+            }
+            BenchLogRecord rec{};
+            rec.tier = "T2"; rec.family = "SM3"; rec.operation = "SM3-HMAC Multi-Key (1024B)"; rec.kernel_path = "hmac-mk-128B-256K";
+            rec.verify_method = "cpu_ref_sampled";
+            rec.batch_size = n_fm; rec.n_unique = n_fm; rec.n_checked = ok_cnt; rec.n_attempted = 5; rec.checked_runs = 1;
+            rec.payload_bytes = n_fm * len_fm; rec.verified = ok_hm; rec.res = r5;
+            (void)append_bench_jsonl(rec);
+            cudaFree(d_mk_keys); cudaFree(d_mk_koff); cudaFree(d_mk_klen);
+            if (!ok_hm) exit(1);
+        }
+
+        printf("[SM3 Batch Check] 64B (7/7) + Multi-Block (5/5) + Full-Msg (5/5) + HMAC Shared/Multi (5/5 each) == CPU: PASS\n");
+        cudaFree(d_fm_in); cudaFree(d_fm_out);
     }
 
     cudaFree(d_in); cudaFree(d_out);

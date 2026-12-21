@@ -182,6 +182,37 @@ Status GpuWorkspace::Impl::ensure_sm9_ibe_slab(size_t total_bytes) {
 #endif
 }
 
+Status GpuWorkspace::Impl::ensure_sm4_gcm_slab(size_t total_bytes) {
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+    if (!valid) { last_st = Status::NotAvailable; return last_st; }
+    size_t need = align256(total_bytes);
+    if (sm4_gcm_dev && sm4_gcm_cap >= need) return Status::Ok;
+    if (sm4_gcm_dev) {
+        (void)cudaMemsetAsync(sm4_gcm_dev, 0, sm4_gcm_cap, stream);
+        (void)cudaStreamSynchronize(stream);
+        (void)cudaFree(sm4_gcm_dev);
+        sm4_gcm_dev = nullptr;
+        sm4_gcm_cap = 0;
+        sm4_gcm_valid = false;
+    }
+    cudaError_t err = cudaMalloc(&sm4_gcm_dev, need);
+    if (err != cudaSuccess) {
+        (void)cudaGetLastError();
+        update_device_watermark();
+        last_st = cuda_err_to_status(err);
+        return last_st;
+    }
+    sm4_gcm_cap = need;
+    stats.alloc_count++;
+    update_device_watermark();
+    return Status::Ok;
+#else
+    (void)total_bytes;
+    last_st = Status::NotAvailable;
+    return last_st;
+#endif
+}
+
 void GpuWorkspace::Impl::scrub_secret_async() noexcept {
 #if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (valid && secret_ptr && secret_used > 0) {
@@ -202,17 +233,32 @@ void GpuWorkspace::Impl::invalidate_sm9_caches() noexcept {
     std::memset(sm9_ibe_key, 0, sizeof(sm9_ibe_key));
 }
 
+void GpuWorkspace::Impl::invalidate_sm4_gcm_cache() noexcept {
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+    if (valid && sm4_gcm_dev && sm4_gcm_cap > 0) {
+        (void)cudaMemsetAsync(sm4_gcm_dev, 0, sm4_gcm_cap, stream);
+    }
+#endif
+    sm4_gcm_valid = false;
+    host_secure_zero_bytes(sm4_gcm_key, sizeof(sm4_gcm_key));
+    host_secure_zero_bytes(sm4_gcm_umask, sizeof(sm4_gcm_umask));
+}
+
 void GpuWorkspace::Impl::release_all() noexcept {
 #if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
     if (valid) {
         if (secret_ptr && secret_cap > 0) {
             (void)cudaMemsetAsync(secret_ptr, 0, secret_cap, stream);
         }
+        if (sm4_gcm_dev && sm4_gcm_cap > 0) {
+            (void)cudaMemsetAsync(sm4_gcm_dev, 0, sm4_gcm_cap, stream);
+        }
         (void)cudaStreamSynchronize(stream);
         if (dev_ptr)     { (void)cudaFree(dev_ptr);     dev_ptr = nullptr; }
         if (secret_ptr)  { (void)cudaFree(secret_ptr);  secret_ptr = nullptr; }
         if (sm9_ibs_dev) { (void)cudaFree(sm9_ibs_dev); sm9_ibs_dev = nullptr; }
         if (sm9_ibe_dev) { (void)cudaFree(sm9_ibe_dev); sm9_ibe_dev = nullptr; }
+        if (sm4_gcm_dev) { (void)cudaFree(sm4_gcm_dev); sm4_gcm_dev = nullptr; }
         if (host_ptr) {
             host_secure_zero_bytes(host_ptr, host_cap);
             (void)cudaFreeHost(host_ptr);
@@ -223,8 +269,11 @@ void GpuWorkspace::Impl::release_all() noexcept {
     dev_cap = dev_used = 0;
     secret_cap = secret_used = 0;
     host_cap = host_used = 0;
-    sm9_ibs_cap = sm9_ibe_cap = 0;
+    sm9_ibs_cap = sm9_ibe_cap = sm4_gcm_cap = 0;
     invalidate_sm9_caches();
+    sm4_gcm_valid = false;
+    host_secure_zero_bytes(sm4_gcm_key, sizeof(sm4_gcm_key));
+    host_secure_zero_bytes(sm4_gcm_umask, sizeof(sm4_gcm_umask));
     update_device_watermark();
     update_host_watermark();
 }
@@ -342,6 +391,7 @@ void GpuWorkspace::reset_buffers() {
     impl_->dev_used = 0;
     impl_->host_used = 0;
     impl_->invalidate_sm9_caches();
+    impl_->invalidate_sm4_gcm_cache();
 }
 
 void GpuWorkspace::release() {

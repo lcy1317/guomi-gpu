@@ -75,23 +75,32 @@ int main(int argc, char** argv) {
     // Prepare deterministic shared read-only test fixtures across enabled algorithms
 #ifdef GUOMI_ENABLE_SM3
     const size_t SM3_N = 512, SM3_L = 1024;
-    std::vector<uint8_t> sm3_msgs(SM3_N * SM3_L), sm3_ref(SM3_N * 32);
+    const uint8_t sm3_hmac_key[32] = {
+        0x1e,0x22,0x5c,0xaf,0xb9,0x03,0x39,0xbb,0xa1,0xb2,0x40,0x76,0xd4,0x20,0x6c,0x3e,
+        0x79,0xc3,0x55,0x80,0x5d,0x85,0x16,0x82,0xbc,0x81,0x8b,0xaa,0x4f,0x5a,0x77,0x79
+    };
+    std::vector<uint8_t> sm3_msgs(SM3_N * SM3_L), sm3_ref(SM3_N * 32), sm3_hmac_ref(SM3_N * 32);
     std::vector<size_t> sm3_off(SM3_N), sm3_len(SM3_N, SM3_L);
     for (size_t i = 0; i < sm3_msgs.size(); ++i) sm3_msgs[i] = (uint8_t)((i * 29u + 7u) & 0xFFu);
     for (size_t i = 0; i < SM3_N; ++i) sm3_off[i] = i * SM3_L;
     sm3::hash_messages_batch_cpu(sm3_msgs.data(), sm3_off.data(), sm3_len.data(), sm3_ref.data(), SM3_N);
+    sm3::hmac_messages_batch_cpu(sm3_hmac_key, sizeof(sm3_hmac_key), sm3_msgs.data(), sm3_off.data(), sm3_len.data(), sm3_hmac_ref.data(), SM3_N);
 #endif
 
 #ifdef GUOMI_ENABLE_SM4
     const size_t SM4_BYTES = 131072; // 128 KiB
     const uint8_t sm4_key[16] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10};
     const uint8_t sm4_iv[16]  = {0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe,0xef,0xcd,0xab,0x89,0x67,0x45,0x23,0x01};
-    std::vector<uint8_t> sm4_pt(SM4_BYTES), sm4_ref(SM4_BYTES);
+    const uint8_t sm4_aad[20] = {0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xfe,0xed,0xfa,0xce,0xde,0xad,0xbe,0xef,0xab,0xad,0xda,0xd2};
+    std::vector<uint8_t> sm4_pt(SM4_BYTES), sm4_ref(SM4_BYTES), sm4_gcm_ct_ref(SM4_BYTES);
+    uint8_t sm4_gcm_tag_ref[16] = {0};
     for (size_t i = 0; i < SM4_BYTES; ++i) sm4_pt[i] = (uint8_t)((i * 53u + 3u) & 0xFFu);
     {
         sm4::Sm4CtrState ref_st{};
         sm4::sm4_ctr_init(ref_st, sm4_key, sm4_iv);
         sm4::sm4_ctr_crypt_cpu(ref_st, sm4_pt.data(), sm4_ref.data(), SM4_BYTES);
+        sm4::sm4_gcm_encrypt_cpu(sm4_key, sm4_iv, 12u, sm4_aad, sizeof(sm4_aad),
+                                 sm4_pt.data(), sm4_gcm_ct_ref.data(), SM4_BYTES, sm4_gcm_tag_ref, 16u);
     }
 #endif
 
@@ -164,6 +173,10 @@ int main(int argc, char** argv) {
         if (sm3::hash_messages_batch(ws, sm3_msgs.data(), sm3_off.data(), sm3_len.data(),
                                      out_sm3.data(), SM3_N) != Status::Ok) return false;
         if (std::memcmp(out_sm3.data(), sm3_ref.data(), SM3_N * 32) != 0) return false;
+        if (sm3::hmac_messages_batch(ws, sm3_hmac_key, sizeof(sm3_hmac_key),
+                                     sm3_msgs.data(), sm3_off.data(), sm3_len.data(),
+                                     out_sm3.data(), SM3_N) != Status::Ok) return false;
+        if (std::memcmp(out_sm3.data(), sm3_hmac_ref.data(), SM3_N * 32) != 0) return false;
 #endif
 #ifdef GUOMI_ENABLE_SM4
         {
@@ -171,6 +184,14 @@ int main(int argc, char** argv) {
             sm4::sm4_ctr_init(st, sm4_key, sm4_iv);
             if (sm4::ctr_crypt(ws, st, sm4_pt.data(), out_sm4.data(), SM4_BYTES) != Status::Ok) return false;
             if (std::memcmp(out_sm4.data(), sm4_ref.data(), SM4_BYTES) != 0) return false;
+            uint8_t gcm_tag[16] = {0};
+            if (sm4::gcm_encrypt(ws, sm4_key, sm4_iv, 12u, sm4_aad, sizeof(sm4_aad),
+                                 sm4_pt.data(), out_sm4.data(), SM4_BYTES, gcm_tag, 16u) != Status::Ok) return false;
+            if (std::memcmp(out_sm4.data(), sm4_gcm_ct_ref.data(), SM4_BYTES) != 0 ||
+                std::memcmp(gcm_tag, sm4_gcm_tag_ref, 16u) != 0) return false;
+            if (sm4::gcm_decrypt(ws, sm4_key, sm4_iv, 12u, sm4_aad, sizeof(sm4_aad),
+                                 sm4_gcm_ct_ref.data(), out_sm4.data(), SM4_BYTES, gcm_tag, 16u) != Status::Ok) return false;
+            if (std::memcmp(out_sm4.data(), sm4_pt.data(), SM4_BYTES) != 0) return false;
         }
 #endif
 #ifdef GUOMI_ENABLE_SM2

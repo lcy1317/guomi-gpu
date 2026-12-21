@@ -32,5 +32,64 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
 Status hash_messages_batch(GpuWorkspace& ws, const uint8_t* msgs, const size_t* offsets,
                            const size_t* lengths, uint8_t* digests32_out, size_t n_msgs);
 
+// ----------------------------------------------------------------------------
+// SM3-HMAC (RFC 2104 / GB/T 15852.2 / GB/T 33560-2026 / RFC 8998)
+// ----------------------------------------------------------------------------
+// Precomputed inner (K0 ^ 0x36) and outer (K0 ^ 0x5c) SM3 compression states.
+struct Sm3HmacKeyState {
+    uint32_t ipad_iv[8];
+    uint32_t opad_iv[8];
+};
+
+// Initialize SM3-HMAC key state from an arbitrary-length key (supports key_len == 0, <= 64, > 64).
+Status sm3_hmac_init_key(Sm3HmacKeyState& st, const uint8_t* key, size_t key_len);
+
+// Single-message CPU reference SM3-HMAC (always available, including CPU-only builds).
+Status sm3_hmac_cpu(const uint8_t* key, size_t key_len,
+                    const uint8_t* msg, size_t msg_len,
+                    uint8_t mac32_out[32]);
+
+// Batched CPU SM3-HMAC with a shared key across n_msgs arbitrary/mixed-length messages.
+Status hmac_messages_batch_cpu(const uint8_t* key, size_t key_len,
+                               const uint8_t* msgs, const size_t* offsets,
+                               const size_t* lengths, uint8_t* macs32_out, size_t n_msgs);
+
+// Batched CPU SM3-HMAC with per-message independent keys (arbitrary/mixed key and message lengths).
+Status hmac_multi_key_batch_cpu(const uint8_t* keys, const size_t* key_offsets, const size_t* key_lengths,
+                                const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                uint8_t* macs32_out, size_t n_msgs);
+
+// Batched CUDA SM3-HMAC with a shared key (standalone default-stream synchronous helper).
+bool hmac_messages_batch_cuda(const uint8_t* key, size_t key_len,
+                              const uint8_t* msgs, const size_t* offsets,
+                              const size_t* lengths, uint8_t* macs32_out, size_t n_msgs);
+
+// Batched CUDA SM3-HMAC with per-message independent keys (standalone default-stream sync helper).
+bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, const size_t* key_lengths,
+                               const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                               uint8_t* macs32_out, size_t n_msgs);
+
+// Reusable-workspace asynchronous SM3-HMAC with a shared key (caller synchronizes ws before reading macs32_out).
+Status hmac_messages_batch_async(GpuWorkspace& ws, const uint8_t* key, size_t key_len,
+                                 const uint8_t* msgs, const size_t* offsets,
+                                 const size_t* lengths, uint8_t* macs32_out, size_t n_msgs);
+
+// Reusable-workspace synchronous SM3-HMAC with a shared key (synchronizes ONLY ws's stream).
+Status hmac_messages_batch(GpuWorkspace& ws, const uint8_t* key, size_t key_len,
+                           const uint8_t* msgs, const size_t* offsets,
+                           const size_t* lengths, uint8_t* macs32_out, size_t n_msgs);
+
+// Reusable-workspace asynchronous SM3-HMAC with per-message independent keys (keys scrubbed in secret arena).
+Status hmac_multi_key_batch_async(GpuWorkspace& ws,
+                                  const uint8_t* keys, const size_t* key_offsets, const size_t* key_lengths,
+                                  const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                  uint8_t* macs32_out, size_t n_msgs);
+
+// Reusable-workspace synchronous SM3-HMAC with per-message independent keys.
+Status hmac_multi_key_batch(GpuWorkspace& ws,
+                            const uint8_t* keys, const size_t* key_offsets, const size_t* key_lengths,
+                            const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                            uint8_t* macs32_out, size_t n_msgs);
+
 } // namespace sm3
 } // namespace guomi

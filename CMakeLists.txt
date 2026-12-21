@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSMX VERSION 13.1.1 LANGUAGES CXX)
+project(OpenSMX VERSION 13.2.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -236,8 +236,55 @@ if(GUOMI_ENABLE_SM4)
         src/backends/cpu/sm4_cpu.cpp
         src/backends/cpu/sm4_dispatch.cpp
     )
+    set(_OPENSMX_SM4_C90_ARCHS "")
     if(GUOMI_ENABLE_CUDA)
         list(APPEND _SM4_SOURCES src/backends/cuda/sm4/sm4_api_cuda.cu)
+        # Filter CUDA architectures >= 90 for the 32 KiB __grid_constant__ 96 KiB SM4-GCM kernel
+        foreach(_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
+            if(_arch STREQUAL "native")
+                find_program(_NVIDIA_SMI nvidia-smi)
+                if(_NVIDIA_SMI)
+                    execute_process(
+                        COMMAND ${_NVIDIA_SMI} --query-gpu=compute_cap --format=csv,noheader
+                        OUTPUT_VARIABLE _NVSMI_CC
+                        RESULT_VARIABLE _NVSMI_RC
+                        OUTPUT_STRIP_TRAILING_WHITESPACE
+                    )
+                    if(_NVSMI_RC EQUAL 0 AND _NVSMI_CC)
+                        set(_ALL_GE90 TRUE)
+                        string(REPLACE "\n" ";" _CC_LIST "${_NVSMI_CC}")
+                        foreach(_cc IN LISTS _CC_LIST)
+                            string(STRIP "${_cc}" _cc)
+                            if(_cc MATCHES "^([0-9]+)\\.")
+                                if(CMAKE_MATCH_1 LESS 9)
+                                    set(_ALL_GE90 FALSE)
+                                endif()
+                            endif()
+                        endforeach()
+                        if(_ALL_GE90)
+                            list(APPEND _OPENSMX_SM4_C90_ARCHS "native")
+                        endif()
+                    endif()
+                endif()
+            elseif(_arch MATCHES "^([0-9]+)")
+                if(CMAKE_MATCH_1 GREATER_EQUAL 90)
+                    list(APPEND _OPENSMX_SM4_C90_ARCHS "${_arch}")
+                endif()
+            endif()
+        endforeach()
+        if(_OPENSMX_SM4_C90_ARCHS)
+            add_library(opensmx_sm4_c90 OBJECT src/backends/cuda/sm4/sm4_gcm_c90.cu)
+            set_target_properties(opensmx_sm4_c90 PROPERTIES
+                POSITION_INDEPENDENT_CODE ON
+                CUDA_ARCHITECTURES "${_OPENSMX_SM4_C90_ARCHS}"
+            )
+            target_include_directories(opensmx_sm4_c90 PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/src
+            )
+            target_compile_options(opensmx_sm4_c90 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --threads 0>)
+            list(APPEND _SM4_SOURCES $<TARGET_OBJECTS:opensmx_sm4_c90>)
+        endif()
     elseif(GUOMI_ENABLE_MACA)
         opensmx_compile_maca_cu(_SM4_MACA_OBJ src/backends/cuda/sm4/sm4_api_cuda.cu)
         list(APPEND _SM4_SOURCES ${_SM4_MACA_OBJ})
@@ -246,6 +293,9 @@ if(GUOMI_ENABLE_SM4)
     add_library(OpenSMX::sm4 ALIAS opensmx_sm4)
     opensmx_configure_lib(opensmx_sm4 sm4)
     target_compile_definitions(opensmx_sm4 PUBLIC GUOMI_ENABLE_SM4)
+    if(_OPENSMX_SM4_C90_ARCHS)
+        target_compile_definitions(opensmx_sm4 PRIVATE OPENSMX_HAS_SM4_GCM_C90=1)
+    endif()
     target_link_libraries(opensmx_sm4 PUBLIC opensmx_core)
     list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm4)
     list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm4)
