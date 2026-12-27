@@ -2,6 +2,7 @@
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
+#include "core/cuda_host_transfer.h"
 #include <algorithm>
 #include <climits>
 #include <cstdint>
@@ -625,10 +626,10 @@ Status validate_sm3_key_spans(const uint8_t* keys, const size_t* key_offsets,
 // Each chunk of a large, packed batch has independent input and output.
 // Alternate streams to upload the next chunk while hashing the previous one.
 // Keep the whole output on the device until all input (possibly aliased) is read.
-constexpr size_t SM3_CHUNK_MESSAGES = 16384;
+constexpr size_t SM3_CHUNK_BYTES = 8u << 20;
 
 static bool sm3_pipeline_batch(size_t count, size_t bytes) {
-    return count >= 2 * SM3_CHUNK_MESSAGES && bytes >= 16u * 1024u * 1024u;
+    return count >= 16384u && bytes >= 2 * SM3_CHUNK_BYTES;
 }
 
 template<int Mode, bool Packed32 = false>
@@ -636,31 +637,39 @@ static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
                                  uint8_t* out, const Sm3HmacKeyState& key,
                                  const uint8_t* keys = nullptr, const size_t* koff = nullptr,
                                  const size_t* klen = nullptr) {
-    CudaBuffer<uint8_t> d_msgs, d_out;
-    GUOMI_CUDA_TRY(d_msgs.alloc(2 * SM3_CHUNK_MESSAGES * len));
-    GUOMI_CUDA_TRY(d_out.alloc(n * 32u));
-    // Key spans and keys were uploaded on the default stream.
-    if constexpr (Mode == 2) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+    // A packed message never straddles streams. The caller validated len >= 128.
+    const size_t per_chunk = std::max<size_t>(1, SM3_CHUNK_BYTES / len);
+    const size_t input_bytes = 2 * per_chunk * len;
+    if (n > (SIZE_MAX - input_bytes) / 32u) return false;
+    CudaBuffer<uint8_t> storage;
+    GUOMI_CUDA_TRY(storage.alloc(input_bytes + n * 32u));
+    uint8_t* d_out = storage.get() + input_bytes;
+    cuda_detail::HostTransfer stage;
+    GUOMI_CUDA_TRY(stage.init(msgs, n * len));
+    // Order earlier default-stream writes before reading pageable data on the CPU,
+    // and finish uploading any keys before the second stream can use them.
+    if (Mode == 2 || stage.active()) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
     cudaStream_t extra = nullptr;
     GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&extra, cudaStreamNonBlocking));
     cudaError_t err = cudaSuccess;
-    for (size_t first = 0; first < n; first += SM3_CHUNK_MESSAGES) {
-        const size_t count = std::min(n - first, SM3_CHUNK_MESSAGES);
-        const size_t slot = (first / SM3_CHUNK_MESSAGES) & 1u;
+    for (size_t first = 0; first < n; first += per_chunk) {
+        const size_t count = std::min(n - first, per_chunk);
+        const size_t slot = (first / per_chunk) & 1u;
         cudaStream_t stream = slot ? extra : nullptr;
-        uint8_t* input = d_msgs.get() + slot * SM3_CHUNK_MESSAGES * len;
-        err = cudaMemcpyAsync(input, msgs + first * len, count * len, cudaMemcpyHostToDevice, stream);
+        uint8_t* input = storage.get() + slot * per_chunk * len;
+        err = stage.send(input, msgs + first * len, count * len, stream);
         if (err != cudaSuccess) break;
         k_sm3_api_uniform_128b<Mode, Packed32><<<(unsigned)((count + 127) / 128), 128, 0, stream>>>(
             key, Packed32 ? keys + first * 32u : keys, koff ? koff + first : nullptr, klen ? klen + first : nullptr,
-            input, len, d_out.get() + first * 32u, count);
+            input, len, d_out + first * 32u, count);
         err = cudaGetLastError();
         if (err != cudaSuccess) break;
     }
     const cudaError_t done = cudaDeviceSynchronize();
     const cudaError_t released = cudaStreamDestroy(extra);
     if (err != cudaSuccess || done != cudaSuccess || released != cudaSuccess) return false;
-    GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), n * 32u, cudaMemcpyDeviceToHost));
+    stage.begin_scrub();
+    GUOMI_CUDA_TRY(cudaMemcpy(out, d_out, n * 32u, cudaMemcpyDeviceToHost));
     return true;
 }
 

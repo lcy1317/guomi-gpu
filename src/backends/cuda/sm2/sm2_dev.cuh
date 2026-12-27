@@ -1140,7 +1140,9 @@ static __device__ __forceinline__ Affine ldcs_aff(const Affine* p) {
     Affine r;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     uint64_t a0, a1, a2, a3, b0, b1, b2, b3;
-    asm volatile("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4];\n\t"
+    // Request both 32-byte sectors when fetching the first coordinate
+    // of this 64-byte row. The second load still reads y explicitly.
+    asm volatile("ld.global.L1::no_allocate.L2::evict_first.L2::64B.v4.b64 {%0,%1,%2,%3}, [%4];\n\t"
                  : "=l"(a0), "=l"(a1), "=l"(a2), "=l"(a3) : "l"(p));
     asm volatile("ld.global.L1::no_allocate.L2::evict_first.v4.b64 {%0,%1,%2,%3}, [%4+32];\n\t"
                  : "=l"(b0), "=l"(b1), "=l"(b2), "=l"(b3) : "l"(p));

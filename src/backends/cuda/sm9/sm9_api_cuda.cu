@@ -287,7 +287,7 @@ __device__ __noinline__ void sm9_gt_power4(Fp12& out, const Fp12* __restrict__ t
 // Distribute the 64 radix-16 windows across four lanes. A window
 // takes the top bit of the preceding window as its incoming carry.
 // This gives digits in [-8, 8], including the carry at bit 256.
-__device__ __noinline__ void sm9_p1_mul4(G1Jac& acc, const U256& k, Sm9Group group) {
+__device__ __noinline__ void sm9_p1_mul4(G1Jac& acc, const U256& k, Sm9Group group, const G1Affine* table = SM9_P1_TABLE) {
     g1_set_inf(acc);
     #pragma unroll
     for (int limb = 0; limb < 8; ++limb) {
@@ -300,14 +300,14 @@ __device__ __noinline__ void sm9_p1_mul4(G1Jac& acc, const U256& k, Sm9Group gro
             const unsigned carry = pos ? (word >> (shift - 1)) & 1 : prev;
             const int digit = int((word >> shift) & 7) - int((word >> shift) & 8) + int(carry);
             if (digit) {
-                G1Affine pt = SM9_P1_TABLE[(8 * limb + pos) * 8 + abs(digit) - 1];
+                G1Affine pt = table[(8 * limb + pos) * 8 + abs(digit) - 1];
                 if (digit < 0) fp_neg(pt.y, pt.y);
                 g1_add_mixed(acc, acc, pt);
             }
         }
     }
     if (group.lane == 0 && (k.v[7] >> 31))
-        g1_add_mixed(acc, acc, SM9_P1_TABLE[512]);
+        g1_add_mixed(acc, acc, table[512]);
     #pragma unroll 1
     for (int delta = 1; delta <= 2; ++delta) {
         G1Jac peer;
@@ -667,6 +667,85 @@ __global__ void k_api_sm9_check_master(const uint8_t* encoded, Affine* mpk, int*
     if (*ok) *mpk = point;
 }
 
+
+// Match the layout of SM9_P1_TABLE. Build the eight positive multiples
+// of each public row in parallel, plus the input to the final carry.
+static constexpr int G1_TABLE_POINTS = 64 * 8 + 1;
+__global__ void k_sm9_public_g1_expand(const G1Affine* bases, G1Affine* table) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) table[512] = bases[64];
+    const G1Affine p = bases[i / 8];
+    const int k = i % 8 + 1;
+    G1Jac q;
+    g1_from_affine(q, p);
+    #pragma unroll 1
+    for (int bit = 30 - __clz(k); bit >= 0; --bit) {
+        g1_dbl_in(q, q);
+        if ((k >> bit) & 1) g1_add_mixed_in(q, q, p);
+    }
+    G1Affine out;
+    g1_to_affine(out, q);
+    table[i] = out;
+}
+
+static cudaError_t expand_public_g1(const G1Affine& master, G1Affine* table) {
+    G1Affine bases[detail::g1_rows];
+    if constexpr (detail::host_pairing_available) detail::public_g1_windows(master, bases);
+    else return cudaErrorNotSupported;
+    auto e = cudaMemcpy(table + G1_TABLE_POINTS, bases, sizeof(bases), cudaMemcpyHostToDevice);
+    if (e != cudaSuccess) return e;
+    k_sm9_public_g1_expand<<<16, 32>>>(table + G1_TABLE_POINTS, table);
+    return cudaGetLastError();
+}
+
+// [r]([H1(ID)]P1 + Ppub) = [r H1(ID) mod n]P1 + [r]Ppub.
+// A nonzero scalar preserves the infinity test on the original sum.
+// Two four-lane groups compute the products. Only their leaders exchange
+// Jacobians. The KEM retry byte stays set until its KDF also succeeds.
+__global__ void k_sm9_public_g1_batch(const G1Affine* table, const uint8_t* ids,
+                                      const size_t* offs, const size_t* lens, const uint8_t* scalars,
+                                      uint8_t* points, uint8_t* status, size_t n, uint8_t hid) {
+    const Sm9Group group(true);
+    const size_t i = group.first() / 2;
+    if (i >= n) return;
+    const bool upper = (threadIdx.x & 4) != 0;
+    U256 r;
+    sm9_u256_from_be(r, scalars + 32 * i);
+    if (u256_is_zero(r) || !sm9_u256_lt_const(r, DC_N)) {
+        if (!upper && !group.lane && hid == HID_EXCH) status[i] = 0;
+        return;
+    }
+    U256 k = r;
+    if (!upper) {
+        U256 h, t, r2;
+        sm9_h1_generic(h, lens[i] ? ids + offs[i] : nullptr, (int)lens[i], hid);
+        u256_load_const(r2, DC_N_R2);
+        fn_mul(t, h, r2);
+        fn_mul(k, t, r);
+    }
+    G1Jac a, b;
+    sm9_p1_mul4(a, k, group, upper ? table : SM9_P1_TABLE);
+    if (group.lane) return;
+    const unsigned mask = 0x11u << (threadIdx.x & 24);
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        b.X.v[j] = __shfl_xor_sync(mask, a.X.v[j], 4, 8);
+        b.Y.v[j] = __shfl_xor_sync(mask, a.Y.v[j], 4, 8);
+        b.Z.v[j] = __shfl_xor_sync(mask, a.Z.v[j], 4, 8);
+    }
+    b.inf = __shfl_xor_sync(mask, int(a.inf), 4, 8) != 0;
+    if (upper) return;
+    g1_add(a, a, b);
+    if (a.inf) {
+        status[i] = hid == HID_EXCH ? 0 : 2;
+        return;
+    }
+    G1Affine q;
+    g1_to_affine_ct(q, a);
+    g1_to_bytes65(points + 65 * i, q);
+    if (hid == HID_EXCH) status[i] = 1;
+}
+
 __device__ __forceinline__ void sm9_master_pairing(const G1Affine& P, const G2Affine& Q, Fp12* table) {
     __shared__ Fp12 g;
     if (threadIdx.x == 0) {
@@ -952,9 +1031,18 @@ __global__ void k_api_sm9_ka_pairings(const G1Affine* ppube, Fp12* table,
     if (i >= n) return;
     const size_t dst = scaled ? n + i : i;
     valid[dst] = 0;
-    if (inputs.p) inputs.dummy(dst);
+    // When staging both pairings, the first group validates de once and
+    // publishes both copies. The second group computes [r]R concurrently.
+    if (inputs.p) {
+        inputs.p[dst] = SM9_P1_TABLE[0];
+        if (!scaled) {
+            inputs.q[i] = SM9_P2_TABLE[0];
+            if (split) inputs.q[n + i] = SM9_P2_TABLE[0];
+        }
+    }
     G2Affine de; G1Affine sR, pR;
-    if (!g2_from_bytes129_checked(de, self_de129 + i * 129) ||
+    const bool need_de = !scaled || !inputs.p;
+    if ((need_de && !g2_from_bytes129_checked(de, self_de129 + i * 129)) ||
         !g1_from_bytes65_checked(sR, self_R65 + i * 65) ||
         !g1_from_bytes65_checked(pR, peer_R65 + i * 65)) return;
     U256 r; sm9_u256_from_be(r, self_r32 + i * 32);
@@ -967,7 +1055,10 @@ __global__ void k_api_sm9_ka_pairings(const G1Affine* ppube, Fp12* table,
     }
     if (inputs.p) {
         inputs.p[dst] = pR;
-        inputs.q[dst] = de;
+        if (!scaled) {
+            inputs.q[i] = de;
+            if (split) inputs.q[n + i] = de;
+        }
         valid[dst] = 1;
         return;
     }
@@ -1086,9 +1177,29 @@ static bool sm9_sample_csprng_scalar(uint8_t out32[32]) {
 static bool sm9_sample_csprng_scalars(uint8_t* dst, size_t n) {
     if (n == 0) return true;
     if (!fill_csprng_bytes(dst, n * 32)) return false;
+    if (n < 32) {
+        for (size_t i = 0; i < n; ++i) {
+            auto* s = dst + 32 * i;
+            if (!sm9_scalar_is_valid_host(s) && !sm9_sample_csprng_scalar(s)) return false;
+        }
+        return true;
+    }
+    // Redraw rejected candidates in small batches from the same OS RNG.
+    // Each retry consumes a fresh, disjoint 32-byte sample. Wipe leftovers
+    // even when a refill fails. Keep the original 256 retries per scalar.
+    uint8_t pool[64 * 32];
+    SecureZeroGuard guard(pool, sizeof(pool));
+    size_t next = sizeof(pool);
     for (size_t i = 0; i < n; ++i) {
-        if (!sm9_scalar_is_valid_host(dst + i * 32)) {
-            if (!sm9_sample_csprng_scalar(dst + i * 32)) return false;
+        auto* s = dst + 32 * i;
+        for (int tries = 0; !sm9_scalar_is_valid_host(s); ++tries) {
+            if (tries == 256) return false;
+            if (next == sizeof(pool)) {
+                if (!fill_csprng_bytes(pool, sizeof(pool))) return false;
+                next = 0;
+            }
+            std::memcpy(s, pool + next, 32);
+            next += 32;
         }
     }
     return true;
@@ -1112,6 +1223,14 @@ static bool sm9_checked_span_end(const size_t* offs, const size_t* lens, size_t 
 // failure the null pointer selects scalar exponentiation in the caller.
 static bool sm9_prepare_optional_gt_storage(CudaBuffer<Fp12>& table) {
     const cudaError_t err = table.alloc(API_GT_TBL_LEN);
+    return err == cudaSuccess || err == cudaErrorMemoryAllocation;
+}
+
+// Optional scratch for one public encryption master. The first 513 entries
+// hold the expanded table and the trailing 65 entries stage the row bases.
+static bool sm9_prepare_g1_windows(CudaBuffer<G1Affine>& windows, size_t n) {
+    if (!detail::host_pairing_available || n > API_COOP_LIMIT) return true;
+    const auto err = windows.alloc(G1_TABLE_POINTS + detail::g1_rows);
     return err == cudaSuccess || err == cudaErrorMemoryAllocation;
 }
 
@@ -1506,6 +1625,8 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemsetAsync(d_ret.get(), 1, n));
 
+    CudaBuffer<G1Affine> windows;
+    if (host_pair && !sm9_prepare_g1_windows(windows, n)) return false;
     std::vector<uint8_t> h_ret(n, 1u);
     bool success = false;
     int max_attempts = optional_r32 ? 1 : 8;
@@ -1514,9 +1635,15 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
         // For retries, recompute the point with the fresh r and reuse the GT table.
         const bool staged = parallel && attempt == 0;
         if (staged) {
-            k_api_sm9_ibe_points<<<sm9_grid_dim(n, 32) + 1, 32>>>(
-                d_ppube_aff.get(), host_pair ? nullptr : d_gt_tbl.get(), d_ids.get(), d_off.get(), d_len.get(),
-                d_r.get(), d_c.get(), d_ret.get(), n);
+            if (windows.get()) {
+                if (expand_public_g1(master, windows.get()) != cudaSuccess) break;
+                k_sm9_public_g1_batch<<<sm9_grid_dim(n, 4), 32>>>(
+                    windows.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_c.get(), d_ret.get(), n, HID_ENC);
+            } else {
+                k_api_sm9_ibe_points<<<sm9_grid_dim(n, 32) + 1, 32>>>(
+                    d_ppube_aff.get(), host_pair ? nullptr : d_gt_tbl.get(), d_ids.get(), d_off.get(), d_len.get(),
+                    d_r.get(), d_c.get(), d_ret.get(), n);
+            }
             if (cudaGetLastError() != cudaSuccess) break;
             if constexpr (detail::host_pairing_available) {
                 if (sm9_expand_public(master, d_gt_tbl.get()) != cudaSuccess) break;
@@ -1608,20 +1735,33 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
 
     CudaBuffer<uint8_t> d_mpk, d_ids, d_r(true), d_out, d_ok;
     CudaBuffer<size_t> d_off, d_len;
-    if ((d_mpk.alloc(65) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) ||
+    if ((d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) ||
         (d_r.alloc(n * 32) != cudaSuccess) || (d_out.alloc(n * 65) != cudaSuccess) || (d_ok.alloc(n) != cudaSuccess)) return false;
-    if (id_bytes) {
-        if ((d_ids.alloc(id_bytes) != cudaSuccess)) return false;
-        GUOMI_CUDA_TRY(cudaMemcpyAsync(d_ids.get(), peer_ids, id_bytes, cudaMemcpyHostToDevice));
+    if (id_bytes) GUOMI_CUDA_TRY(d_ids.alloc(id_bytes));
+    CudaBuffer<G1Affine> windows;
+    if (!sm9_prepare_g1_windows(windows, n)) return false;
+    G1Affine master;
+    if constexpr (detail::host_pairing_available) {
+        if (windows && !detail::decode_encryption_master(master, ppube65)) return false;
     }
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65,         65,                 cudaMemcpyHostToDevice));
+    if (!windows) {
+        GUOMI_CUDA_TRY(d_mpk.alloc(65));
+        GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65, 65, cudaMemcpyHostToDevice));
+    }
+    if (id_bytes) GUOMI_CUDA_TRY(cudaMemcpyAsync(d_ids.get(), peer_ids, id_bytes, cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_r.get(),   r32_list,        n * 32,             cudaMemcpyHostToDevice));
 
     const bool coop = n <= API_COOP_LIMIT;
-    k_api_sm9_ka_msg_exch<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
-        d_mpk.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n, coop);
+    if (windows) {
+        GUOMI_CUDA_TRY(expand_public_g1(master, windows.get()));
+        k_sm9_public_g1_batch<<<sm9_grid_dim(n, 4), 32>>>(
+            windows.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n, HID_EXCH);
+    } else {
+        k_api_sm9_ka_msg_exch<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
+            d_mpk.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n, coop);
+    }
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     std::vector<uint8_t> h_ok(n);

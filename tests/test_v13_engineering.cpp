@@ -369,10 +369,10 @@ static bool test_sm3_workspace_and_dispatch() {
         return true;
     }
 
-    // Include one message in a third chunk to exercise stream-slot reuse,
-    // key-span offsets and an incomplete warp at the end of a large batch.
-    for (size_t count : {1u, 31u, 33u, 32769u}) {
-        const size_t stride = count > 33u ? 512u : 256u;
+    // Include a partial final chunk on both sides of the staging threshold.
+    // A stride of 1152 also exercises non-integral messages per MiB.
+    for (size_t count : {1u, 31u, 33u, 32769u, 32771u}) {
+        const size_t stride = count == 32771u ? 1152u : count > 33u ? 512u : 256u;
         std::vector<uint8_t> packed(count * stride);
         std::vector<size_t> offs(count), lens(count, stride);
         std::vector<uint8_t> ref(count * 32), out(count * 32);
@@ -386,6 +386,12 @@ static bool test_sm3_workspace_and_dispatch() {
                   == Status::Ok, "SM3 partial warp reference");
         CHECK(sm3::hash_messages_batch_cuda(packed.data(), offs.data(), lens.data(), out.data(), count)
                   && ref == out, "SM3 partial warp");
+        if (packed.size() >= (32u << 20)) {
+            auto alias = packed;
+            auto* tail = alias.data() + alias.size() - ref.size();
+            CHECK(sm3::hash_messages_batch_cuda(alias.data(), offs.data(), lens.data(), tail, count)
+                      && std::equal(ref.begin(), ref.end(), tail), "SM3 output overlaps final input chunk");
+        }
         CHECK(sm3::hmac_messages_batch_cpu(msgs.data(), 16, packed.data(), offs.data(), lens.data(),
                                            ref.data(), count) == Status::Ok, "HMAC partial warp reference");
         CHECK(sm3::hmac_messages_batch_cuda(msgs.data(), 16, packed.data(), offs.data(), lens.data(),
@@ -658,8 +664,8 @@ static bool test_sm2_der_integer_boundaries() {
 static bool test_sm2_sign_batch_boundary() {
     if (!BackendSelector::is_available(BackendType::Cuda)) return true;
 
-    // Exercise inline and precomputed inverses, including a partial final warp.
-    constexpr size_t max_count = 513;
+    // Exercise both inversion and host sampling thresholds, with partial tails.
+    constexpr size_t max_count = 2049;
     const uint8_t invalid_keys[2][32] = {
         {},
         {0xFF,0xFF,0xFF,0xFE,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
@@ -680,7 +686,7 @@ static bool test_sm2_sign_batch_boundary() {
     const auto* id = reinterpret_cast<const uint8_t*>(sm2::DEFAULT_ID);
     const uint8_t msg[] = {1, 2, 3};
     std::vector<size_t> off(max_count, 0), ilen(max_count, std::strlen(sm2::DEFAULT_ID)), mlen(max_count, sizeof msg);
-    for (size_t n : {511u, 512u, 513u}) {
+    for (size_t n : {511u, 512u, 513u, 2047u, 2048u, 2049u}) {
         const std::vector<uint8_t> untouched(n * 64, 0xA5u);
         auto sigs = untouched;
         auto sign = [&]() {
@@ -960,6 +966,42 @@ static bool test_sm9_standalone_agreement() {
                                               point_a.data(), n), "KA point A");
     CHECK(sm9::sm9_ka_msg_exchange_batch_cuda(mpk, alice.data(), off.data(), len.data(), rb.data(),
                                               point_b.data(), n), "KA point B");
+    // The first 1024 outputs must also match the general path used by
+    // a 1025-item batch, including signed windows with a final carry.
+    {
+        constexpr size_t limit = 1024;
+        std::vector<size_t> offsets(limit + 1), lengths(limit + 1);
+        std::vector<uint8_t> scalars((limit + 1) * 32), general((limit + 1) * 65);
+        for (size_t i = 0; i <= limit; ++i) {
+            offsets[i] = off[i % n];
+            lengths[i] = i % 6;
+            auto p = scalars.data() + i * 32;
+            std::memcpy(p, ra.data() + (i % n) * 32, 32);
+            p[0] = i % 2 ? 0x80 : 0xb5;
+            p[30] = uint8_t(i >> 8);
+            p[31] = uint8_t(i);
+        }
+        auto exchange = [&](const uint8_t* pub, size_t count, std::vector<uint8_t>& result) {
+            return sm9::sm9_ka_msg_exchange_batch_cuda(pub, bob.data(), offsets.data(), lengths.data(),
+                                                       scalars.data(), result.data(), count);
+        };
+        CHECK(exchange(mpk, limit + 1, general), "KA general path reference");
+        for (size_t count : {1u, 3u, 4u, 5u, 1023u, 1024u}) {
+            std::vector<uint8_t> staged(count * 65);
+            CHECK(exchange(mpk, count, staged) && std::equal(staged.begin(), staged.end(), general.begin()),
+                  "KA staged point differs from general path");
+        }
+        const std::vector<uint8_t> sentinel(limit * 65, 0xa5);
+        auto result = sentinel;
+        uint8_t invalid[65] = {4};
+        CHECK(!exchange(invalid, limit, result) && result == sentinel, "KA off-curve master");
+        std::fill(invalid + 1, invalid + 33, 0xff);
+        CHECK(!exchange(invalid, limit, result) && result == sentinel, "KA noncanonical master");
+        for (uint8_t byte : {0, 255}) {
+            std::fill_n(scalars.data() + (limit - 1) * 32, 32, byte);
+            CHECK(!exchange(mpk, limit, result) && result == sentinel, "KA invalid tail scalar");
+        }
+    }
     auto derive = [&](bool initiator) {
         return sm9::sm9_ka_session_key_batch_cuda(initiator, mpk,
             (initiator ? da : db).data(), (initiator ? ra : rb).data(),
@@ -1029,7 +1071,7 @@ static bool test_sm9_workspace_mpk_cache() {
         GpuWorkspace reference;
         std::vector<uint8_t> r(N * 32);
         for (size_t i = 0; i < N; ++i) r[32 * i + 31] = uint8_t(i + 1);
-        for (size_t count : {size_t(1), N}) {
+        for (size_t count : {size_t(1), N, N, size_t(1)}) {
             const auto* pub = count == 1 ? ppubsA : ppubsB;
             const auto* priv = count == 1 ? dsaA.data() : dsaB.data();
             std::vector<uint8_t> h(count * 32), s(count * 65), ref_h(h.size()), ref_s(s.size());
@@ -1227,6 +1269,19 @@ static bool test_sm9_workspace_mpk_cache() {
                                   c_ref.data(), k_ref.data(), N, scalars.data()) == Status::Ok,
           "IBE fixed-scalar reference");
     CHECK(encapsulate() && c65 == c_ref && k_enc == k_ref, "IBE staged encapsulation differs");
+    // Change the master key in place and switch back. Match the workspace
+    // on both calls, including when the caller reuses the same address.
+    {
+        GpuWorkspace reference;
+        std::vector<uint8_t> ct(N * 65), key(N * 32);
+        for (const uint8_t* secret : {ksB, ke}) {
+            CHECK(sm9::sm9_ibe_master_pubkey_cuda(secret, ppube), "IBE switching master key");
+            CHECK(sm9::ibe_kem_encap_batch(reference, ppube, ids.data(), ioff.data(), ilen.data(), 32,
+                                            ct.data(), key.data(), N, scalars.data()) == Status::Ok,
+                  "IBE switched master reference");
+            CHECK(encapsulate() && c65 == ct && k_enc == key, "IBE stale public pairing");
+        }
+    }
     // Compare standalone decapsulation with workspace keys before and
     // after the cooperative pairing cutoff, including a partial last block.
     {

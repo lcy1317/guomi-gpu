@@ -1,10 +1,10 @@
 #pragma once
 // ============================================================================
 // SM9 v12.0 Parity-Split Warp-Cooperative & Low-Stack SMEM Engine (sm_80..sm_120)
-//   1. Unified Single-Site 8-Warp/SM 0-BC SoA SMEM Miller Loop (568B stack, collapsed ILP=2)
+//   1. Unified single-site Miller loop with vectorized shared-memory accesses
 //   2. Full-Warp 0xFFFFFFFFu 3-Lane Cooperative Lazy-6 Fp6/Fp12 Engine:
-//      - Compact Unified-Frobenius GT Exp (32B stack), Zero-Stack OCC=8 Torus S1, Lockstep OCC=16 Karabina
-//   3. Low-register fp4_sqr_lo & OCC=12 Absorbing-ZZZ==0 Exact G2 XYZZ / G2 PM
+//      - Compact Unified-Frobenius GT Exp (32B stack), Zero-Stack OCC=8 Torus S1, lockstep Karabina
+//   3. OCC=12 Absorbing-ZZZ==0 Exact G2 XYZZ / G2 PM
 // ============================================================================
 #include "sm9_curve.cuh"
 
@@ -67,28 +67,6 @@ __device__ __forceinline__ void fp4_sqr_x2(Fp2& r0, Fp2& r1, const Fp2& a, const
     u544_sub(t1.c0, t1.c0, t0.c0);
     u544_sub(t1.c1, t1.c1, t0.c1);
     fp_mont_red_u544_small_x2<true>(r1.c0, t1.c0, r1.c1, t1.c1);
-}
-
-// Low-register fp4_sqr (single-chain MontRed, 0 register bloat!)
-__device__ __forceinline__ void fp4_sqr_lo(Fp2& r0, Fp2& r1, const Fp2& a, const Fp2& b) {
-    Fp2Dbl544 t0, t1;
-    fp2_sqr_u544(t0, a);
-    fp2_sqr_u544(t1, b);
-    {
-        U544 u0, u1;
-        u544_sub2(u0, t0.c0, t1.c1);
-        u544_add(u1, t0.c1, t1.c0);
-        fp_mont_red_u544_small<true>(r0.c0, u0);
-        fp_mont_red_u544_small<true>(r0.c1, u1);
-    }
-    u544_add(t0.c0, t0.c0, t1.c0);
-    u544_add(t0.c1, t0.c1, t1.c1);
-    Fp2 ab; fp2_add(ab, a, b);
-    fp2_sqr_u544(t1, ab);
-    u544_sub(t1.c0, t1.c0, t0.c0);
-    u544_sub(t1.c1, t1.c1, t0.c1);
-    fp_mont_red_u544_small<true>(r1.c0, t1.c0);
-    fp_mont_red_u544_small<true>(r1.c1, t1.c1);
 }
 
 // ============================================================================
@@ -237,19 +215,19 @@ __device__ __forceinline__ void g2w_add_mixed_lo_in(G2JacW& P, const G2Affine& Q
 // ============================================================================
 // 2. v11.0 8-Warp/SM 0-Bank-Conflict SoA SMEM Miller Loop (Collapsed ILP=2!)
 // ============================================================================
+// Four 16-byte vectors per Fp2 with adjacent lanes accessing adjacent vectors.
 __device__ __forceinline__ void st_fp2_s64(uint32_t* s, int w, int tid, const Fp2& x) {
+    static_assert(sizeof(Fp2) == 4 * sizeof(uint4));
+    const auto src = reinterpret_cast<const unsigned char*>(&x);
     #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        s[(w + i) * 64 + tid]     = x.c0.v[i];
-        s[(w + 8 + i) * 64 + tid] = x.c1.v[i];
-    }
+    for (int i = 0; i < 4; ++i)
+        memcpy(s + (w + i * 4) * 64 + 4 * tid, src + i * sizeof(uint4), sizeof(uint4));
 }
 __device__ __forceinline__ void ld_fp2_s64(Fp2& x, const uint32_t* s, int w, int tid) {
+    auto dst = reinterpret_cast<unsigned char*>(&x);
     #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        x.c0.v[i] = s[(w + i) * 64 + tid];
-        x.c1.v[i] = s[(w + 8 + i) * 64 + tid];
-    }
+    for (int i = 0; i < 4; ++i)
+        memcpy(dst + i * sizeof(uint4), s + (w + i * 4) * 64 + 4 * tid, sizeof(uint4));
 }
 __device__ __forceinline__ void st_fp6_s64(uint32_t* s, int tid, const Fp6& x) {
     st_fp2_s64(s, 0, tid, x.c0);
@@ -592,7 +570,7 @@ __device__ __forceinline__ void sm9_line_add_v11(
 __global__ __launch_bounds__(64, 4)
 void k_sm9_miller_v6(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
                      const G2Affine* __restrict__ Qs, int n, int* __restrict__ d_cnt) {
-    __shared__ uint32_t s_f[96 * 64]; // 24,576 B/block x 4 blocks = 96 KiB/SM -> FULL 8 warps/SM!
+    __shared__ __align__(16) uint32_t s_f[96 * 64]; // 24,576 B/block x 4 blocks = 96 KiB/SM -> FULL 8 warps/SM!
     int tid = threadIdx.x, lane = tid & 31;
     constexpr uint64_t POS_MASK = (1ULL<<62)|(1ULL<<25)|(1ULL<<21)|(1ULL<<8)|(1ULL<<6);
     constexpr uint64_t NEG_MASK = (1ULL<<19)|(1ULL<<17)|(1ULL<<13)|(1ULL<<11)|(1ULL<<1);
@@ -603,8 +581,9 @@ void k_sm9_miller_v6(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
         G2Hom T;
         { G2Affine Q = ldg_g2(&Qs[i]); T.X = Q.x; T.Y = Q.y; fp2_set_one(T.Z); }
         Fp2 l00, l01, l11;
+        U256 neg_yP, x3P;
         {
-            G1Affine P = ldg_g1(&Ps[i]); U256 neg_yP, x3P; fp_neg(neg_yP, P.y); fp_tpl(x3P, P.x);
+            G1Affine P = ldg_g1(&Ps[i]); fp_neg(neg_yP, P.y); fp_tpl(x3P, P.x);
             sm9_line_dbl_v11(T, l00, l01, l11, x3P, neg_yP);
         }
         // v8.0 Sparse squaring of bit=64 line l_64^2 (saves 6 Fp2 muls + 1 SMEM roundtrip!)
@@ -631,7 +610,6 @@ void k_sm9_miller_v6(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
             #pragma unroll 1
             for (int st = 0; st < nsteps; ++st) {
                 if (bit >= 0 && st == 0) {
-                    G1Affine P = ldg_g1(&Ps[i]); U256 neg_yP, x3P; fp_neg(neg_yP, P.y); fp_tpl(x3P, P.x);
                     sm9_line_dbl_v11(T, l00, l01, l11, x3P, neg_yP);
                 } else {
                     G1Affine P = ldg_g1(&Ps[i]); U256 neg_xP; fp_neg(neg_xP, P.x);
@@ -901,8 +879,8 @@ __device__ __forceinline__ void fp12_frob_j_coop3(Fp2& y0, Fp2& y1, int j, bool 
 }
 
 
-// v11.0 OCC=16 Lockstep 2-Lane Cooperative Karabina 40-step loop (0% warp divergence on side 0/1!)
-__global__ __launch_bounds__(32, 16)
+// Allow enough registers for paired Montgomery reductions in the 40-square loop.
+__global__ __launch_bounds__(32, 12)
 void k_exp_t_p1_v7_coop2(KaraComp* __restrict__ d_kc, int n, int* __restrict__ d_cnt) {
     int lane = threadIdx.x & 31;
     int grp = lane >> 1, side = lane & 1;
@@ -917,7 +895,7 @@ void k_exp_t_p1_v7_coop2(KaraComp* __restrict__ d_kc, int n, int* __restrict__ d
         #pragma unroll 1
         for (int s = 0; s < 40; ++s) {
             Fp2 t0, t1, tmp;
-            fp4_sqr_lo(t0, t1, a, b);
+            fp4_sqr_x2(t0, t1, a, b);
             t0 = shfl_xor_fp2(t0);
             {
                 Fp2 old = (side == 0) ? b : a;

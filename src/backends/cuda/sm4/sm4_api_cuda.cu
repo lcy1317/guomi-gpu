@@ -4,6 +4,7 @@
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
+#include "core/cuda_host_transfer.h"
 #ifdef OPENSMX_HAS_SM4_GCM_C90
 #include "backends/cuda/sm4/sm4_gcm_c90.cuh"
 #endif
@@ -375,13 +376,23 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
     sm4_set_key_cpu(next_st.key, rk_arg.rk, false);
 
     size_t full_bytes = (size_t)full_blocks * 16u;
+    cuda_detail::HostTransfer stage;
     CudaBuffer<uint4> d_in, d_out;
     if (full_blocks > 0) {
         if (d_in.alloc((size_t)full_blocks) != cudaSuccess ||
             d_out.alloc((size_t)full_blocks) != cudaSuccess) {
             return false;
         }
-        GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, full_bytes, cudaMemcpyHostToDevice));
+        const uintptr_t src = reinterpret_cast<uintptr_t>(in);
+        const uintptr_t dst = reinterpret_cast<uintptr_t>(out);
+        if ((src > dst ? src - dst : dst - src) >= len_bytes)
+            GUOMI_CUDA_TRY(stage.init(in + take, full_bytes, out + take));
+        if (stage.active()) {
+            GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+            GUOMI_CUDA_TRY(stage.send(d_in.get(), in + take, full_bytes, nullptr));
+        } else {
+            GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, full_bytes, cudaMemcpyHostToDevice));
+        }
         uint32_t c0 = ((uint32_t)next_st.ctr[0]<<24)|((uint32_t)next_st.ctr[1]<<16)|((uint32_t)next_st.ctr[2]<<8)|next_st.ctr[3];
         uint32_t c1 = ((uint32_t)next_st.ctr[4]<<24)|((uint32_t)next_st.ctr[5]<<16)|((uint32_t)next_st.ctr[6]<<8)|next_st.ctr[7];
         uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
@@ -406,7 +417,10 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
         next_st.ks_used = (uint32_t)tail;
     }
     if (full_blocks > 0) {
-        GUOMI_CUDA_TRY(cudaMemcpy(out + take, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
+        if (stage.active())
+            GUOMI_CUDA_TRY(stage.receive(out + take, d_out.get(), full_bytes, nullptr));
+        else
+            GUOMI_CUDA_TRY(cudaMemcpy(out + take, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
     }
     if (take > 0) std::memcpy(out, prefix_tmp, take);
     if (tail > 0) std::memcpy(out + take + full_bytes, tail_tmp, tail);
@@ -1846,7 +1860,9 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
 
     // 2. Fused BS32 GCTR + 24 KiB 3-stage cp.async DMA + Parallel Stride-64 GHASH over full 16B payload blocks
     uint4* d_out = nullptr;
-    const bool overlap = !is_decrypt && impl->owns_stream && can_stream_output(in, out, len_bytes);
+    const bool disjoint = impl->owns_stream && can_stream_output(in, out, len_bytes);
+    const bool overlap = !is_decrypt && disjoint;
+    cuda_detail::HostTransfer stage;
     if (use_gpu_body) {
         if (full_bytes > SIZE_MAX / 2u - 65536u) return Status::Overflow;
         const uint64_t n_tiles_total = n_full / 1024ULL;
@@ -1932,7 +1948,9 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         if (overlap) {
             err = sm4_stream_chunks(in, out, d_in, d_out, full_bytes, stream, transform);
         } else {
-            err = cudaMemcpyAsync(d_in, in, full_bytes, cudaMemcpyHostToDevice, stream);
+            if (disjoint) err = stage.init(in, full_bytes, out);
+            if (err == cudaSuccess && stage.active()) err = cudaStreamSynchronize(stream);
+            if (err == cudaSuccess) err = stage.send(d_in, in, full_bytes, stream);
             if (err == cudaSuccess) err = transform(0, n_full, 0);
         }
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
@@ -2008,7 +2026,8 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
 
     // Tag verified (or encrypt mode): commit output to host buffer
     if (use_gpu_body && !overlap) {
-        cudaError_t err = cudaMemcpyAsync(out, d_out, full_bytes, cudaMemcpyDeviceToHost, stream);
+        cudaError_t err = stage.active() ? stage.receive(out, d_out, full_bytes, stream)
+                                         : cudaMemcpyAsync(out, d_out, full_bytes, cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }

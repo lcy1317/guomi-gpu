@@ -7,6 +7,12 @@
 #include <cstring>
 #include <new>
 #include <vector>
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+#include <atomic>
+#include <pthread.h>
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 namespace guomi {
 namespace sm2 {
@@ -446,6 +452,139 @@ static bool sm2_sample_csprng_scalars(uint8_t* dst, size_t count) {
     return true;
 }
 
+// Leave entropy generation and rejection sampling to the same OS-backed
+// routine. Only the workers persist. Each request owns its entire buffer.
+class Sm2BatchRandom {
+    uint8_t* dst;
+    size_t total;
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+    // Claim up to 4 KiB per draw so a slower core cannot stall a full slice.
+    // The worker state publishes the request and the completed writes.
+    std::atomic<size_t> cursor{0};
+    bool sample() {
+        constexpr size_t chunk = 128;
+        for (;;) {
+            const size_t offset = cursor.fetch_add(chunk, std::memory_order_relaxed);
+            if (offset >= total) return true;
+            if (!sm2_sample_csprng_scalars(dst + 32 * offset, std::min(chunk, total - offset)))
+                return false;
+        }
+    }
+    struct Worker {
+        const pid_t owner = getpid();
+        pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+        pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+        pthread_t thread{};
+        Sm2BatchRandom* job = nullptr;
+        enum State { Idle, Work, Stop };
+        std::atomic<State> state{Idle};
+        bool ok = false;
+        const bool running;
+
+        Worker() : running(pthread_create(&thread, nullptr, run, this) == 0) {}
+        ~Worker() {
+            if (!running || getpid() != owner) return;
+            publish(Stop);
+            pthread_join(thread, nullptr);
+            pthread_cond_destroy(&changed);
+            pthread_mutex_destroy(&lock);
+        }
+        void publish(State s) {
+            pthread_mutex_lock(&lock);
+            state.store(s, std::memory_order_release);
+            pthread_cond_signal(&changed);
+            pthread_mutex_unlock(&lock);
+        }
+        State wait_for_change(State old) {
+            // Bound polling between short back-to-back batches. Sleep when idle.
+            for (int i = 0; i < 18000; ++i) {
+                const State s = state.load(std::memory_order_acquire);
+                if (s != old) return s;
+                __builtin_ia32_pause();
+            }
+            pthread_mutex_lock(&lock);
+            while (state.load(std::memory_order_acquire) == old)
+                pthread_cond_wait(&changed, &lock);
+            pthread_mutex_unlock(&lock);
+            return state.load(std::memory_order_acquire);
+        }
+        static void* run(void* p) {
+            auto& w = *static_cast<Worker*>(p);
+            while (w.wait_for_change(Idle) == Work) {
+                w.ok = w.job->sample();
+                w.job = nullptr;
+                w.publish(Idle);
+            }
+            return nullptr;
+        }
+        void start(Sm2BatchRandom* request) {
+            job = request;
+            publish(Work);
+        }
+        bool wait() {
+            (void)wait_for_change(Work);
+            return ok;
+        }
+    };
+    // Keep the gate outside the pool. A later static destructor may still
+    // request sampling after the worker threads have been shut down.
+    static constexpr unsigned busy = 1, closing = 2;
+    inline static std::atomic<unsigned> gate{0};
+    struct Pool { Worker workers[3]; };
+    struct Drain {
+        pid_t owner;
+        ~Drain() {
+            if (owner != getpid()) return;
+            gate.fetch_or(closing, std::memory_order_acq_rel);
+            while (gate.load(std::memory_order_acquire) & busy) sched_yield();
+        }
+    };
+    Pool* active = nullptr;
+    int started = 0;
+#endif
+    bool success = true;
+public:
+    Sm2BatchRandom(uint8_t* out, size_t n) : dst(out), total(n) {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+        if (n < 2048) return;
+        // Overlapping requests and forked children use the calling thread.
+        static const pid_t owner = getpid();
+        unsigned idle = 0;
+        if (owner != getpid() ||
+            !gate.compare_exchange_strong(idle, busy, std::memory_order_acquire)) return;
+        static Pool pool;
+        static Drain drain{owner}; // Close admission before destroying any worker.
+        active = &pool;
+        for (auto& worker : pool.workers) {
+            if (!worker.running) break;
+            worker.start(this);
+            ++started;
+        }
+#endif
+    }
+    Sm2BatchRandom(const Sm2BatchRandom&) = delete;
+    Sm2BatchRandom& operator=(const Sm2BatchRandom&) = delete;
+    void join() {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+        if (!active) return;
+        for (int i = 0; i < started; ++i)
+            if (!active->workers[i].wait()) success = false;
+        active = nullptr;
+        gate.fetch_and(~busy, std::memory_order_release);
+#endif
+    }
+    bool finish() {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+        if (active) success = sample();
+        else
+#endif
+            success = sm2_sample_csprng_scalars(dst, total);
+        join();
+        return success;
+    }
+    ~Sm2BatchRandom() { join(); }
+};
+
 bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out, size_t n) {
     if (n == 0) return true;
     if (!privkeys32 || !pubkeys64_out) return false;
@@ -732,6 +871,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
         return Status::OutOfMemory;
     }
 
+    Sm2BatchRandom sampler(h_k.data(), n);
     auto* impl = ws.impl();
     cudaStream_t stream = impl->stream;
     const size_t off_bytes = n * sizeof(size_t);
@@ -764,6 +904,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
         (void)cudaGetLastError();
         impl->scrub_secret_async();
         (void)cudaStreamSynchronize(stream);
+        sampler.join();
         h_k.wipe();
         impl->last_st = cuda_err_to_status(e);
         return impl->last_st;
@@ -796,7 +937,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
     }
 
     // Neither the digest nor private-key inversion depends on the nonce.
-    if (!sm2_sample_csprng_scalars(h_k.data(), n)) {
+    if (!sampler.finish()) {
         impl->scrub_secret_async();
         (void)cudaStreamSynchronize(stream);
         impl->last_st = Status::RngFailed;

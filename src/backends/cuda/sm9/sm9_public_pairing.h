@@ -14,6 +14,10 @@ bool decode_signing_master(G2Affine& master, const uint8_t* bytes) noexcept;
 Fp12 public_pairing(const G2Affine& signing_master) noexcept;
 Fp12 public_pairing(const G1Affine& encryption_master) noexcept;
 
+inline constexpr int g1_rows = 65;
+bool decode_encryption_master(G1Affine& master, const uint8_t* bytes) noexcept;
+void public_g1_windows(const G1Affine& master, G1Affine* bases) noexcept;
+
 void public_window_table(const Fp12& pairing, Fp12* table) noexcept;
 
 } // namespace guomi::sm9::detail

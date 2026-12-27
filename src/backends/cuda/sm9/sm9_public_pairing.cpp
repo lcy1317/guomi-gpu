@@ -367,19 +367,41 @@ bool decode_signing_master(G2Affine& master, const uint8_t* bytes) noexcept {
     return true;
 }
 
-Fp12 public_pairing(const G2Affine& master) noexcept {
+static Fp12 compute_public_pairing(const G2Affine& master) noexcept {
     Point q;
     static_assert(sizeof(q) == sizeof(master));
     std::memcpy(&q, &master, sizeof(q));
     return pairing(p1x, p1y, q);
 }
 
-Fp12 public_pairing(const G1Affine& master) noexcept {
+static Fp12 compute_public_pairing(const G1Affine& master) noexcept {
     F x, y;
     std::memcpy(&x, &master.x, sizeof(x));
     std::memcpy(&y, &master.y, sizeof(y));
     return pairing(x, y, {{p2x0, p2x1}, {p2y0, p2y1}});
 }
+
+// Keep only one validated public pairing per group per host thread.
+// The powers are built anew on every call. Never retain device addresses,
+// user buffers, nonces, private points, or protocol outputs.
+template<class PointType>
+static Fp12 last_public_pairing(const PointType& point) noexcept {
+    struct Entry {
+        PointType key;
+        Fp12 value;
+        bool valid;
+    };
+    static thread_local Entry last{};
+    if (!last.valid || std::memcmp(&point, &last.key, sizeof(point)) != 0) {
+        last.value = compute_public_pairing(point);
+        last.key = point;
+        last.valid = true;
+    }
+    return last.value;
+}
+
+Fp12 public_pairing(const G2Affine& master) noexcept { return last_public_pairing(master); }
+Fp12 public_pairing(const G1Affine& master) noexcept { return last_public_pairing(master); }
 
 // Compute the same 13 x 16 public powers as fill_gt_w5_tbl_block.
 // Derive the next window from the last power of each row.
@@ -396,6 +418,53 @@ void public_window_table(const Fp12& pairing, Fp12* table) noexcept {
         row[15] = cyclotomic_square(row[7]);
         std::memcpy(table + 16 * w, row, sizeof(row));
         if (w < 12) x = cyclotomic_square(row[15]);
+    }
+}
+
+// E(Fq) has cofactor one. Use the same canonical decoding and curve
+// equation as g1_from_bytes65_checked before expanding any public key.
+bool decode_encryption_master(G1Affine& master, const uint8_t* bytes) noexcept {
+    F x, y;
+    if (bytes[0] != 4 || !decode_field(x, bytes + 1) || !decode_field(y, bytes + 33)) return false;
+    const F lhs = y * y, rhs = x * x * x + one + one + one + one + one;
+    if (std::memcmp(&lhs, &rhs, sizeof(F)) != 0) return false;
+    static_assert(sizeof(F) == sizeof(master.x));
+    std::memcpy(&master.x, &x, sizeof(x));
+    std::memcpy(&master.y, &y, sizeof(y));
+    return true;
+}
+
+// Rows 0..63 start at [16^i]Ppub. Row 64 is the final signed-digit carry.
+// Only validated public points reach this variable-time routine. No row can
+// be infinity, so one inversion suffices to normalize all 65 Jacobians.
+void public_g1_windows(const G1Affine& master, G1Affine* bases) noexcept {
+    struct G1Point { F x, y, z; };
+    G1Point p;
+    std::memcpy(&p.x, &master.x, sizeof(F));
+    std::memcpy(&p.y, &master.y, sizeof(F));
+    p.z = one;
+    G1Point rows[g1_rows];
+    F prefix[g1_rows], product = one;
+    for (int i = 0; i < g1_rows; ++i) {
+        rows[i] = p;
+        prefix[i] = product;
+        product = product * p.z;
+        if (i + 1 == g1_rows) break;
+        for (int k = 0; k < 4; ++k) {
+            const F a = p.x * p.x, b = p.y * p.y, c = b * b;
+            const F xb = p.x * b, twice = xb + xb, d = twice + twice;
+            const F e = a + a + a, c2 = c + c, c4 = c2 + c2;
+            const F x = e * e - d - d;
+            p = {x, e * (d - x) - c4 - c4, (p.y + p.y) * p.z};
+        }
+    }
+    F inv = inverse(product);
+    for (int i = g1_rows - 1; i >= 0; --i) {
+        const F zi = inv * prefix[i], zz = zi * zi;
+        inv = inv * rows[i].z;
+        const F x = rows[i].x * zz, y = rows[i].y * zz * zi;
+        std::memcpy(&bases[i].x, &x, sizeof(F));
+        std::memcpy(&bases[i].y, &y, sizeof(F));
     }
 }
 

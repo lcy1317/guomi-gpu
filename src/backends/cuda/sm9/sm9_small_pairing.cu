@@ -12,6 +12,26 @@ namespace {
 // storage while three other warps fold the preceding line into f.
 struct Sm9Line { Fp2 z, x, y; };
 
+// A Miller line has only (z + xv) + (yv)w. Each lane needs its own
+// coefficient and its predecessor, with v^3 = u on wraparound.
+__device__ __noinline__ Fp2 small_mul01(Fp2 a, Fp2 z, Fp2 x, int base, int r) {
+    const Fp2 prev = shfl_fp2_m(0xffffffffu, a, base + (r ? r - 1 : 2));
+    Fp2Dbl544 p, q;
+    fp2_mul_u544(p, a, z);
+    fp2_mul_u544(q, prev, x);
+    U544 f0, f1;
+    if (r) {
+        u544_add(f0, p.c0, q.c0);
+        u544_add(f1, p.c1, q.c1);
+    } else {
+        u544_sub2(f0, p.c0, q.c1);
+        u544_add(f1, p.c1, q.c0);
+    }
+    Fp2 result;
+    fp_mont_red_u544_8q_x2(result.c0, f0, result.c1, f1);
+    return result;
+}
+
 __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs, int n) {
     __shared__ Sm9Line lines[2][30];
     const int lane = threadIdx.x & 31;
@@ -24,7 +44,8 @@ __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs
     const int base = lane < 30 ? lane - r : 0;
     constexpr unsigned mask = 0xffffffffu;
     const bool active = lane < 30 && i < n;
-    G2Hom T;
+    __shared__ G2Hom states[30];
+    G2Hom& T = states[lane < 30 ? lane : 0];
     U256 x3P, neg_yP;
     Fp2 a, b;
     if (active && !warp) {
@@ -47,7 +68,7 @@ __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs
             bool dbl = bit >= 0 && !sub;
             if (!warp) {
                 if (active && bit >= -2) {
-                    Sm9Line l;
+                    Sm9Line& l = lines[step & 1][pos];
                     if (dbl) sm9_line_dbl_v11(T, l.z, l.x, l.y, x3P, neg_yP);
                     else {
                         G1Affine p = ldg_g1(ps + i); G2Affine q = ldg_g2(qs + i);
@@ -65,18 +86,13 @@ __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs
                             sm9_line_add_v11(T, q, l.z, l.x, l.y, nx, p.y);
                         }
                     }
-                    lines[step & 1][pos] = l;
                 }
             } else if (step) {
-                Fp2 c, d; fp2_zero(c); fp2_zero(d);
-                if (active) {
-                    const Sm9Line& l = lines[(step - 1) & 1][pos];
-                    if (!r) c = l.z;
-                    if (r == 1) { c = l.x; d = l.y; }
-                }
+                const Sm9Line& l = lines[(step - 1) & 1][pos < 30 ? pos : 0];
                 if (step == 1) {
-                    a = c;
-                    b = d;
+                    fp2_zero(a); fp2_zero(b);
+                    if (active && !r) a = l.z;
+                    if (active && r == 1) { a = l.x; b = l.y; }
                 } else {
                     if (square) {
                         // Complex squaring as in fp12_sqr, distributed by Fp6 coefficient.
@@ -87,7 +103,17 @@ __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs
                         fp2_sub(s, s, ab);fp6_mul_v_coop3(v, ab, base, r, mask);
                         fp2_sub(a, s, v); fp2_dbl(b, ab);
                     }
-                    fp12_mul_coop3_in(a, b, a, b, c, d, base, r, mask);
+                    Sm9Line line{};
+                    if (active) line = l;
+                    Fp2 ab, xy, by, t1, vt1;
+                    fp2_add(ab, a, b); fp2_add(xy, line.x, line.y);
+                    const Fp2 t2 = small_mul01(ab, line.z, xy, base, r);
+                    const Fp2 t0 = small_mul01(a, line.z, line.x, base, r);
+                    fp2_mul_in(by, b, line.y);
+                    fp6_mul_v_coop3(t1, by, base, r, mask);
+                    fp2_sub(b, t2, t0); fp2_sub(b, b, t1);
+                    fp6_mul_v_coop3(vt1, t1, base, r, mask);
+                    fp2_add(a, t0, vt1);
                 }
             }
             __syncthreads();
@@ -99,6 +125,26 @@ __global__ void k_miller_small(Fp12* out, const G1Affine* ps, const G2Affine* qs
         if (r == 0) { out[i].c0.c0 = a; out[i].c1.c0 = b; }
         if (r == 1) { out[i].c0.c1 = a; out[i].c1.c1 = b; }
         if (r == 2) { out[i].c0.c2 = a; out[i].c1.c2 = b; }
+    }
+}
+
+// For small batches keep the first forty squares of each t power in
+// the full cyclotomic representation. This is the uncompressed operation
+// used by kara_det0_fallback, with one Fp6 coefficient per lane.
+__global__ void k_small_sq40(Fp12* dst, const Fp12* src, int n) {
+    const int lane = threadIdx.x;
+    const int r = lane < 30 ? lane % 3 : 0;
+    const int base = lane < 30 ? lane - r : 0;
+    const int i = blockIdx.x * 10 + base / 3;
+    const int idx = i < n ? i : n - 1;
+    Fp2 a = reinterpret_cast<const Fp2*>(&src[idx].c0)[r];
+    Fp2 b = reinterpret_cast<const Fp2*>(&src[idx].c1)[r];
+    #pragma unroll 1
+    for (int j = 0; j < 40; ++j)
+        fp12_sqr_cyc_coop3_lo(a, b, a, b, base, r, 0xffffffffu);
+    if (lane < 30 && i < n) {
+        reinterpret_cast<Fp2*>(&dst[i].c0)[r] = a;
+        reinterpret_cast<Fp2*>(&dst[i].c1)[r] = b;
     }
 }
 
@@ -115,7 +161,16 @@ cudaError_t small_pairing(Fp12* out, const G1Affine* P, const G2Affine* Q,
     if (err != cudaSuccess) return err;
     k_miller_small<<<(n + 29) / 30, 128>>>(S.d_f, P, Q, n);
     if ((err = cudaGetLastError()) != cudaSuccess) return err;
-    run_pairing_final_stages<1>(S, n, (n + 9) / 10, (n + 15) / 16);
+    const int grid = (n + 9) / 10;
+    k_fe_easy_prep_coop3<<<grid, 32>>>(S.d_P12, S.d_F, S.d_f, n, S.d_cnt + 1);
+    k_fe_easy_inv<1><<<(n + 31) / 32, 32>>>(S.d_F, n, n);
+    k_fe_easy_fin_coop3<<<grid, 32>>>(S.d_f, S.d_P12, S.d_a7, S.d_kc, S.d_F, n, S.d_cnt + 2);
+    k_small_sq40<<<grid, 32>>>(S.d_ft1, S.d_P12, n);
+    k_exp_t_p3_coop3<true><<<grid, 32>>>(S.d_ft1, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 4);
+    k_small_sq40<<<grid, 32>>>(S.d_ft2, S.d_P12, n);
+    k_exp_t_p3_coop3<true><<<grid, 32>>>(S.d_ft2, S.d_P12, S.d_a7, S.d_kc, n, S.d_cnt + 6);
+    k_small_sq40<<<grid, 32>>>(S.d_ft3, S.d_P12, n);
+    k_exp_t_p3_coop3<false><<<grid, 32>>>(S.d_ft3, S.d_P12, S.d_a7, nullptr, n, S.d_cnt + 8);
     if ((err = cudaGetLastError()) != cudaSuccess) return err;
     k_fe_combine_coop3<<<(n + 9) / 10, 32>>>(out, S.d_f, S.d_ft1, S.d_ft2, S.d_ft3, n);
     return cudaGetLastError();

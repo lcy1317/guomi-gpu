@@ -405,7 +405,7 @@ __global__ __launch_bounds__(32, 16)
 void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
                    const U256* __restrict__ Xs, const U256* __restrict__ ZZs,
                    const U256* __restrict__ es, const U256* __restrict__ ks,
-                   const U256* __restrict__ inv1d_R, const U256* __restrict__ dA_inv1d_R, int stride) {
+                   const U256* __restrict__ inv1d_R, int stride) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= stride) return;
     U256 pref[K], prod;
@@ -426,7 +426,6 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
         U256 ev = ldcs_u256(&es[i]);
         U256 kv = ldcs_u256(&ks[i]);
         U256 i1d = ldcs_u256(&inv1d_R[i]);
-        U256 di1d = ldcs_u256(&dA_inv1d_R[i]);
         U256 izz, x1, r, s;
         if (k > 0) { U256 zzv = ldcs_u256(&ZZs[i]); fp_mul_x2(izz, inv, pref[k - 1], inv, inv, zzv); }
         else izz = inv;
@@ -434,7 +433,12 @@ void k_sm2_sign_s2(U256* __restrict__ r_out, U256* __restrict__ s_out,
         U256 e0; fn_add(e0, ev, zero);
         fn_add(x1, x1, zero);
         fn_add(r, e0, x1);
-        fn_mul_sub_lazy(s, kv, i1d, r, di1d); // v8.0: 1 fn_mont_red instead of 2!
+        // s = (k + r) / (1 + dA) - r mod n. i1d is the prepared
+        // Montgomery inverse, so only one multiplication is needed.
+        U256 rk, q;
+        fn_add(rk, kv, r);
+        fn_mul(q, rk, i1d);
+        fn_sub(s, q, r);
         stcs_u256(&r_out[i], r);
         stcs_u256(&s_out[i], s);
     }
@@ -810,17 +814,15 @@ __global__ void k_sm2_fill_scalars(U256* out, int n, uint64_t salt, bool for_pri
     out[i] = v;
 }
 
-// Precompute distinct (1+d_i)^-1*R and d_i*(1+d_i)^-1*R mod n for N_UNK distinct private keys!
-__global__ void k_sm2_prep_sign_params(U256* inv1d_R_out, U256* dA_inv1d_R_out, const U256* ds, int n) {
+// Precompute distinct (1+d_i)^-1*R mod n for N_UNK distinct private keys!
+__global__ void k_sm2_prep_sign_params(U256* inv1d_R_out, const U256* ds, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    U256 d = ds[i], one = {{1u,0,0,0,0,0,0,0}}, d1, inv_r2, inv_r, d_inv_r;
+    U256 d = ds[i], one = {{1u,0,0,0,0,0,0,0}}, d1, inv_r2, inv_r;
     fn_add(d1, d, one);
     fn_inv_divsteps2(inv_r2, d1);   // (1+d)^-1 * R^2
     fn_mul(inv_r, inv_r2, one);     // (1+d)^-1 * R
-    fn_mul(d_inv_r, d, inv_r2);     // d * (1+d)^-1 * R
     inv1d_R_out[i] = inv_r;
-    dA_inv1d_R_out[i] = d_inv_r;
 }
 
 bool verify_sm2_cuda(bool verbose) {
@@ -1023,14 +1025,13 @@ void run_sm2_benchmark(int runs) {
     const int N_VER  = std::max(sms * 64 * 128, (sms == 36) ? unit : (N_UNK / 2));
     const int N_FAST = unit * fast_mult;
 
-    U256 *d_e, *d_k, *d_d, *d_inv1d_R, *d_dA_inv1d_R, *d_r, *d_s, *d_X, *d_Y, *d_ZZ, *d_ZZZ;
+    U256 *d_e, *d_k, *d_d, *d_inv1d_R, *d_r, *d_s, *d_X, *d_Y, *d_ZZ, *d_ZZZ;
     Affine *d_PA, *d_out, *d_t16;
     uint8_t *d_ok;
     GUOMI_CUDA_CHECK(cudaMalloc(&d_e,          (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_k,          (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_d,          (size_t)N_UNK  * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_inv1d_R,    (size_t)N_FAST * sizeof(U256)));
-    GUOMI_CUDA_CHECK(cudaMalloc(&d_dA_inv1d_R, (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_r,          (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_s,          (size_t)N_FAST * sizeof(U256)));
     GUOMI_CUDA_CHECK(cudaMalloc(&d_X,          (size_t)N_FAST * sizeof(U256)));
@@ -1049,7 +1050,7 @@ void run_sm2_benchmark(int runs) {
             k_sm2_sign_s1<<<cur / 32, 32>>>(d_ZZZ, d_ZZZ + cur, d_k + off, d_tbl, cur);
             k_sm2_sign_s2<32><<<(cur / 32) / 32, 32>>>(
                 d_r + off, d_s + off, d_ZZZ, d_ZZZ + cur, d_e + off, d_k + off,
-                d_inv1d_R + off, d_dA_inv1d_R + off, cur / 32);
+                d_inv1d_R + off, cur / 32);
         }
     };
     auto run_fixed_v7 = [&](int n) {
@@ -1080,7 +1081,7 @@ void run_sm2_benchmark(int runs) {
     k_sm2_fill_scalars<<<N_FAST / 256, 256>>>(d_e, N_FAST, 0x1111111122222222ULL, false);
     k_sm2_fill_scalars<<<N_FAST / 256, 256>>>(d_k, N_FAST, 0x3333333344444444ULL, false);
     k_sm2_fill_scalars<<<N_UNK  / 256, 256>>>(d_d, N_UNK,  0x5555555566666666ULL, true);
-    k_sm2_prep_sign_params<<<N_UNK / 64, 64>>>(d_inv1d_R, d_dA_inv1d_R, d_d, N_UNK);
+    k_sm2_prep_sign_params<<<N_UNK / 64, 64>>>(d_inv1d_R, d_d, N_UNK);
     // Derive N_UNK distinct public keys PA_i = [d_i]G via fixed-base pipeline!
     for (int off = 0; off < N_UNK; off += TILE_FIX) {
         int cur = (N_UNK - off < TILE_FIX) ? (N_UNK - off) : TILE_FIX;
@@ -1089,7 +1090,6 @@ void run_sm2_benchmark(int runs) {
     }
     for (int rep = 1; rep < N_FAST / N_UNK; ++rep) {
         GUOMI_CUDA_CHECK(cudaMemcpy(d_inv1d_R    + (size_t)rep * N_UNK, d_inv1d_R,    (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
-        GUOMI_CUDA_CHECK(cudaMemcpy(d_dA_inv1d_R + (size_t)rep * N_UNK, d_dA_inv1d_R, (size_t)N_UNK * sizeof(U256), cudaMemcpyDeviceToDevice));
     }
     GUOMI_CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -1218,7 +1218,7 @@ void run_sm2_benchmark(int runs) {
         }
     }
 
-    cudaFree(d_e); cudaFree(d_k); cudaFree(d_d); cudaFree(d_inv1d_R); cudaFree(d_dA_inv1d_R);
+    cudaFree(d_e); cudaFree(d_k); cudaFree(d_d); cudaFree(d_inv1d_R);
     cudaFree(d_r); cudaFree(d_s); cudaFree(d_X); cudaFree(d_Y); cudaFree(d_ZZ); cudaFree(d_ZZZ);
     cudaFree(d_PA); cudaFree(d_out); cudaFree(d_t16); cudaFree(d_ok);
     cudaFree(d_tbl);
