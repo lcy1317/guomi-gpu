@@ -6,6 +6,9 @@
 
 #if defined(__x86_64__) && defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
 #include <immintrin.h>
+#if defined(__linux__)
+#include "core/cuda_transfer_team.h"
+#endif
 
 namespace guomi::sm9::detail {
 namespace {
@@ -201,10 +204,14 @@ F inverse(const F& x) {
     // Fermat inversion for the public intermediate in the final exponent.
     F exponent = modulus;
     exponent.limb[0] -= 2;
-    F r = one;
-    for (int bit = 255; bit >= 0; --bit) {
-        r = r * r;
-        if ((exponent.limb[bit / 64] >> (bit % 64)) & 1) r = r * x;
+    // Four bits at a time, with a fixed public exponent.
+    F table[16] = {one, x};
+    for (int i = 2; i < 16; ++i) table[i] = table[i-1] * x;
+    F r = table[exponent.limb[3] >> 60];
+    for (int bit = 248; bit >= 0; bit -= 4) {
+        for (int k = 0; k < 4; ++k) r = r * r;
+        const unsigned digit = (exponent.limb[bit / 64] >> (bit % 64)) & 15u;
+        if (digit) r = r * table[digit];
     }
     return r;
 }
@@ -403,9 +410,74 @@ static Fp12 last_public_pairing(const PointType& point) noexcept {
 Fp12 public_pairing(const G2Affine& master) noexcept { return last_public_pairing(master); }
 Fp12 public_pairing(const G1Affine& master) noexcept { return last_public_pairing(master); }
 
+#if defined(__linux__)
+static int public_worker_count() noexcept {
+    cpu_set_t cpus;
+    const int count = sched_getaffinity(0, sizeof cpus, &cpus) == 0 ? CPU_COUNT(&cpus) : 1;
+    return count > 2 ? 2 : (count == 2 ? 1 : 0);
+}
+
+void prepare_public_workers() noexcept {
+    cuda_team::Team team;
+    if (team.claim(public_worker_count())) team.wake();
+}
+
+// The same 13 x 16 public powers as fill_gt_w5_tbl_block. Only the
+// powers of two form a dependency chain across rows. Publish those in
+// the caller's table so helpers can fill complete rows independently.
+static bool parallel_window_table(const Fp12& pairing, Fp12* table) noexcept {
+    const int helpers = public_worker_count();
+    cuda_team::Team team;
+    if (!helpers || !team.claim(helpers)) return false;
+    std::atomic<unsigned> ready{0}, next{0};
+    auto finish_rows = [&] {
+        for (;;) {
+            unsigned w = next.load(std::memory_order_relaxed);
+            if (w >= ready.load(std::memory_order_acquire)) return;
+            if (!next.compare_exchange_weak(w, w + 1, std::memory_order_relaxed)) continue;
+
+            Fp12* dst = table + 16 * w;
+            F12 row[15];
+            std::memcpy(row, dst, sizeof(F12));
+            for (int k = 1; k <= 7; ++k) {
+                if (k == 1 || k == 2 || k == 4)
+                    std::memcpy(&row[2 * k - 1], dst + (2 * k - 1), sizeof(F12));
+                else
+                    row[2 * k - 1] = cyclotomic_square(row[k - 1]);
+                row[2 * k] = row[2 * k - 1] * row[0];
+            }
+            std::memcpy(dst, row, sizeof(row)); // power 16 is already in place
+        }
+    };
+
+    auto process = [](void* arg) noexcept {
+        (*static_cast<decltype(finish_rows)*>(arg))();
+    };
+    F12 x;
+    std::memcpy(&x, &pairing, sizeof(x));
+    for (unsigned w = 0; w < 13; ++w) {
+        for (unsigned k = 1; k <= 16; k *= 2) {
+            std::memcpy(table + 16 * w + k - 1, &x, sizeof(x));
+            if (k != 16 || w != 12) x = cyclotomic_square(x);
+        }
+        ready.store(w + 1, std::memory_order_release);
+        if (w == 0) team.submit_optional(0, process, &finish_rows);
+        if (w == 2 && helpers > 1) team.submit_optional(1, process, &finish_rows);
+    }
+    finish_rows();
+    team.cancel_or_join();
+    return true;
+}
+#else
+void prepare_public_workers() noexcept {}
+#endif
+
 // Compute the same 13 x 16 public powers as fill_gt_w5_tbl_block.
 // Derive the next window from the last power of each row.
 void public_window_table(const Fp12& pairing, Fp12* table) noexcept {
+#if defined(__linux__)
+    if (parallel_window_table(pairing, table)) return;
+#endif
     F12 x;
     std::memcpy(&x, &pairing, sizeof(x));
     for (int w = 0; w < 13; ++w) {
@@ -452,10 +524,11 @@ void public_g1_windows(const G1Affine& master, G1Affine* bases) noexcept {
         if (i + 1 == g1_rows) break;
         for (int k = 0; k < 4; ++k) {
             const F a = p.x * p.x, b = p.y * p.y, c = b * b;
-            const F xb = p.x * b, twice = xb + xb, d = twice + twice;
-            const F e = a + a + a, c2 = c + c, c4 = c2 + c2;
+            // Use the equivalent Jacobian scaling (X/4, Y/8, Z/2)
+            // so that Z' is YZ and a single halving replaces six additions.
+            const F d = p.x * b, e = half(a + a + a);
             const F x = e * e - d - d;
-            p = {x, e * (d - x) - c4 - c4, (p.y + p.y) * p.z};
+            p = {x, e * (d - x) - c, p.y * p.z};
         }
     }
     F inv = inverse(product);

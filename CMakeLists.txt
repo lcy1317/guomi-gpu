@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSMX VERSION 14.5.0 LANGUAGES CXX)
+project(OpenSMX VERSION 14.6.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -239,6 +239,29 @@ if(GUOMI_ENABLE_SM2)
     opensmx_configure_lib(opensmx_sm2 sm2)
     target_compile_definitions(opensmx_sm2 PUBLIC GUOMI_ENABLE_SM2)
     target_link_libraries(opensmx_sm2 PUBLIC opensmx_sm3)
+    if(GUOMI_ENABLE_CUDA)
+        # Keep the generated 1,507,840-byte fixed-base table out of the source tree.
+        find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            set(_SM2_TABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/sm2")
+            set(_SM2_TABLE "${_SM2_TABLE_DIR}/sm2_api_g.cuh")
+            add_custom_command(
+                OUTPUT "${_SM2_TABLE}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${_SM2_TABLE_DIR}"
+                COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_sm2_api_comb.py"
+                        -o "${_SM2_TABLE}"
+                DEPENDS scripts/generate_sm2_api_comb.py scripts/generate_sm2_comb.py
+                        src/backends/cuda/sm2/sm2_api_cuda.cu
+                COMMENT "Generating SM2 fixed-base signing and verification table"
+                VERBATIM
+            )
+            target_sources(opensmx_sm2 PRIVATE "${_SM2_TABLE}")
+            target_include_directories(opensmx_sm2 PRIVATE "${_SM2_TABLE_DIR}")
+            target_compile_definitions(opensmx_sm2 PRIVATE GUOMI_SM2_SIGNED_WINDOWS)
+        else()
+            message(STATUS "[OpenSMX] Python 3.8+ unavailable, using the built-in SM2 comb table")
+        endif()
+    endif()
     list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm2)
     list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm2)
 endif()
@@ -262,6 +285,29 @@ if(GUOMI_ENABLE_SM9)
     opensmx_configure_lib(opensmx_sm9 sm9)
     target_compile_definitions(opensmx_sm9 PUBLIC GUOMI_ENABLE_SM9)
     target_link_libraries(opensmx_sm9 PUBLIC opensmx_core)
+    if(GUOMI_ENABLE_CUDA)
+        find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            set(_SM9_TABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/sm9")
+            set(_SM9_TABLE "${_SM9_TABLE_DIR}/sm9_p1_w8.cuh")
+            add_custom_command(
+                OUTPUT "${_SM9_TABLE}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${_SM9_TABLE_DIR}"
+                COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_sm9_window_bases.py"
+                        --p1-w8 "${_SM9_TABLE}"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                DEPENDS scripts/generate_sm9_window_bases.py
+                        src/backends/cuda/sm9/sm9_fp.cuh src/backends/cuda/sm9/sm9_curve.cuh
+                COMMENT "Generating SM9 public P1 radix-256 table"
+                VERBATIM
+            )
+            target_sources(opensmx_sm9 PRIVATE "${_SM9_TABLE}")
+            target_include_directories(opensmx_sm9 PRIVATE "${_SM9_TABLE_DIR}")
+            target_compile_definitions(opensmx_sm9 PRIVATE GUOMI_SM9_P1_W8)
+        else()
+            message(STATUS "[OpenSMX] Python 3.8+ unavailable, using the built-in SM9 P1 radix-16 table")
+        endif()
+    endif()
     list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm9)
     list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm9)
 endif()

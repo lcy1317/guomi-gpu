@@ -14,7 +14,7 @@ namespace sm9 {
 // q = 36*t^4 + 36*t^3 + 24*t^2 + 6*t + 1
 // N = 36*t^4 + 36*t^3 + 18*t^2 + 6*t + 1
 
-__device__ __constant__ uint32_t DC_Q[8] = {
+__device__ static constexpr uint32_t DC_Q[8] = {
     0xE351457Du, 0xE56F9B27u, 0x1A7AEEDBu, 0x21F2934Bu,
     0xF58EC745u, 0xD603AB4Fu, 0x02A3A6F1u, 0xB6400000u
 };
@@ -28,7 +28,7 @@ __device__ __constant__ uint32_t DC_Q_R2[8] = {
 };
 static constexpr uint32_t SM9_Q_INV32 = 0x2F2EE42Bu;
 
-__device__ __constant__ uint32_t DC_N[8] = {
+__device__ static constexpr uint32_t DC_N[8] = {
     0xD69ECF25u, 0xE56EE19Cu, 0x18EA8BEEu, 0x49F2934Bu,
     0xF58EC744u, 0xD603AB4Fu, 0x02A3A6F1u, 0xB6400000u
 };
@@ -757,28 +757,37 @@ __device__ __forceinline__ void u544_neg2(U544& r, const U544& b) {
     u544_sub2(r, z, b);
 }
 
-// Parity-Split MontRed for signed U544 T in (-4*Q*R, +3*Q*R) (fp2_mul/fp2_sqr/fp4_sqr: ZERO k*Q multiply!)
-template<bool RANGE_4Q = false>
+// Specialize only raw Fp2 products and squares of reduced inputs.
+// All signed sums and differences retain the full reduction.
+enum class Fp2Input { General, Product, Square };
+template<bool RANGE_4Q = false, Fp2Input input = Fp2Input::General>
 __device__ __forceinline__ void fp_mont_red_u544_small(U256& r, const U544& T) {
     uint32_t m0=DC_Q[0], m1=DC_Q[1], m2=DC_Q[2], m3=DC_Q[3];
     uint32_t m4=DC_Q[4], m5=DC_Q[5], m6=DC_Q[6], m7=DC_Q[7];
     uint32_t t0,t1,t2,t3,t4,t5,t6,t7,lo;
     mont_red_u512_body_parity<false>(t0,t1,t2,t3,t4,t5,t6,t7,lo, T.v);
     int32_t shi = (int32_t)lo + T.hi;
-    uint32_t nmask = (uint32_t)(shi >> 31);
-    const uint32_t* QADD = RANGE_4Q ? SM9_Qx4 : SM9_Qx2;
-    asm(
-        "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
-        "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
-        "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
-        "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
-        "addc.u32    %8, %8, %17;\n\t"
-        : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
-        : "r"(QADD[0]&nmask),"r"(QADD[1]&nmask),"r"(QADD[2]&nmask),"r"(QADD[3]&nmask),
-          "r"(QADD[4]&nmask),"r"(QADD[5]&nmask),"r"(QADD[6]&nmask),"r"(QADD[7]&nmask),"r"(QADD[8]&nmask)
-    );
+    // Each square component is in [0, 2*Q^2). For a Karatsuba
+    // product, each unreduced component lies in (-2*Q^2, Q^2).
+    // With 0 <= u < R and Q < R, (T + u*Q) / R lies in (-2*Q, 2*Q).
+    // Adding 2*Q only to negative values then leaves a value in [0, 2*Q).
+    static_assert(!RANGE_4Q || input == Fp2Input::General);
+    if constexpr (input != Fp2Input::Square) {
+        uint32_t nmask = (uint32_t)(shi >> 31);
+        const uint32_t* QADD = RANGE_4Q ? SM9_Qx4 : SM9_Qx2;
+        asm(
+            "add.cc.u32  %0, %0, %9;\n\t"  "addc.cc.u32 %1, %1, %10;\n\t"
+            "addc.cc.u32 %2, %2, %11;\n\t" "addc.cc.u32 %3, %3, %12;\n\t"
+            "addc.cc.u32 %4, %4, %13;\n\t" "addc.cc.u32 %5, %5, %14;\n\t"
+            "addc.cc.u32 %6, %6, %15;\n\t" "addc.cc.u32 %7, %7, %16;\n\t"
+            "addc.u32    %8, %8, %17;\n\t"
+            : "+r"(t0),"+r"(t1),"+r"(t2),"+r"(t3),"+r"(t4),"+r"(t5),"+r"(t6),"+r"(t7),"+r"(shi)
+            : "r"(QADD[0]&nmask),"r"(QADD[1]&nmask),"r"(QADD[2]&nmask),"r"(QADD[3]&nmask),
+              "r"(QADD[4]&nmask),"r"(QADD[5]&nmask),"r"(QADD[6]&nmask),"r"(QADD[7]&nmask),"r"(QADD[8]&nmask)
+        );
+    }
     uint32_t uhi = (uint32_t)shi;
-    {
+    if constexpr (input != Fp2Input::Product) {
         uint32_t s0,s1,s2,s3,s4,s5,s6,s7,s8,bw;
         asm(
             "sub.cc.u32  %0, %10, %19;\n\t" "subc.cc.u32 %1, %11, %20;\n\t"
@@ -1534,7 +1543,9 @@ __device__ __forceinline__ void fp2_sqr_u544(Fp2Dbl544& r, const Fp2& a) {
 }
 
 // Low-register inlined Comba U544 Fp2 mul (ILP=2 dual Comba, 0 spill in 252-reg G2!)
-__device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
+template<Fp2Input input>
+__device__ __forceinline__ void fp2_mul_impl(Fp2& r, const Fp2& a, const Fp2& b) {
+    static_assert(input != Fp2Input::Square);
     U512 v0, v1;
     fp_mul_u512_x2(v0, a.c0, b.c0, v1, a.c1, b.c1);
     U544 u0, u1, d0, sum01;
@@ -1544,7 +1555,7 @@ __device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
     u544_sub2(d0, u0, u1);
     u544_add(sum01, u0, u1);
     U256 rc0;
-    fp_mont_red_u544_small<false>(rc0, d0);
+    fp_mont_red_u544_small<false, input>(rc0, d0);
     U256 s0, s1;
     fp_add(s0, a.c0, a.c1);
     fp_add(s1, b.c0, b.c1);
@@ -1555,12 +1566,16 @@ __device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
     for (int i = 0; i < 16; ++i) u2.v[i] = t2.v[i];
     u2.hi = 0;
     u544_sub(d1, u2, sum01);
-    fp_mont_red_u544_small<false>(r.c1, d1);
+    fp_mont_red_u544_small<false, input>(r.c1, d1);
     r.c0 = rc0;
 }
 
+__device__ __forceinline__ void fp2_mul_in(Fp2& r, const Fp2& a, const Fp2& b) {
+    fp2_mul_impl<Fp2Input::General>(r, a, b);
+}
+
 __device__ __forceinline__ void fp2_mul_lo_in(Fp2& r, const Fp2& a, const Fp2& b) {
-    fp2_mul_in(r, a, b);
+    fp2_mul_impl<Fp2Input::Product>(r, a, b);
 }
 
 // Low-register inlined Comba U544 Fp2 sqr (ONLY 2 Fp muls + ILP=2 dual MontRed!)
@@ -1573,8 +1588,8 @@ __device__ __forceinline__ void fp2_sqr_in(Fp2& r, const Fp2& a) {
 __device__ __forceinline__ void fp2_sqr_lo_in(Fp2& r, const Fp2& a) {
     Fp2Dbl544 d;
     fp2_sqr_u544(d, a);
-    fp_mont_red_u544_small<false>(r.c0, d.c0);
-    fp_mont_red_u544_small<false>(r.c1, d.c1);
+    fp_mont_red_u544_small<false, Fp2Input::Square>(r.c0, d.c0);
+    fp_mont_red_u544_small<false, Fp2Input::Square>(r.c1, d.c1);
 }
 
 // v9.0 Lazy Fp2 mul-sub: r = a*b - c*d (ILP=2 dual MontRed!)

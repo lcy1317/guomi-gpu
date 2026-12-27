@@ -18,6 +18,7 @@ inline constexpr int g1_rows = 65;
 bool decode_encryption_master(G1Affine& master, const uint8_t* bytes) noexcept;
 void public_g1_windows(const G1Affine& master, G1Affine* bases) noexcept;
 
+void prepare_public_workers() noexcept;
 void public_window_table(const Fp12& pairing, Fp12* table) noexcept;
 
 } // namespace guomi::sm9::detail

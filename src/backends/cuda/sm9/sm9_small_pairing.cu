@@ -148,7 +148,118 @@ __global__ void k_small_sq40(Fp12* dst, const Fp12* src, int n) {
     }
 }
 
+__device__ __forceinline__ bool power_less_than(const U256& a, const uint32_t c[8]) {
+    for (int i = 7; i >= 0; --i) {
+        if (a.v[i] != c[i]) return a.v[i] < c[i];
+    }
+    return false;
+}
+
+template<class T>
+__device__ __forceinline__ auto& gt_coeff(T& value, int r) {
+    return r == 0 ? value.c0 : (r == 1 ? value.c1 : value.c2);
+}
+
+// Single warps handle two powers each. Alternatively two warps
+// share five powers. The first handles Frobenius components (0,1), the
+// second handles (2,3). Mirror idle lanes for full-warp shuffles.
+template<bool Split>
+__global__ void k_small_power(Fp12* dst, const uint8_t* bytes, const Fp12* table, int n) {
+    constexpr unsigned mask = 0xffffffffu;
+    constexpr int span = Split ? 6 : 12;
+    constexpr int count = Split ? 5 : 2;
+    const int warp = threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    const int pos = lane < span * count ? lane : 0;
+    const int slot = pos / span;
+    const int i = blockIdx.x * count + slot;
+    const int r = pos % 3;
+    const int base = pos - r;
+    const int group = 2 * warp + (pos % span) / 3;
+    uint32_t digits[13];
+    U256 e;
+    const uint8_t* b = bytes + 32 * (i < n ? i : n - 1);
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int o = (7 - j) * 4;
+        e.v[j] = (uint32_t(b[o]) << 24) | (uint32_t(b[o + 1]) << 16) |
+                 (uint32_t(b[o + 2]) << 8) | b[o + 3];
+    }
+    if (!power_less_than(e, DC_N)) u256_zero(e);
+    gls_decompose_4d_tight_w5(digits, e);
+    uint32_t packed[4] = {};
+    #pragma unroll
+    for (int w = 0; w < 13; ++w)
+        packed[w / 4] |= ((digits[w] >> (group * 8)) & 255u) << (8 * (w % 4));
+    Fp2 a, c;
+    #pragma unroll 1
+    for (int w = 0; w < 13; ++w) {
+        const int d = (int)(int8_t)packed[0];
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) packed[j] = __funnelshift_r(packed[j], packed[j + 1], 8);
+        packed[3] >>= 8;
+        Fp2 x, y;
+        if (d) {
+            const auto* t = table + w * 16 + abs(d) - 1;
+            x = ldg_fp2(&gt_coeff(t->c0, r));
+            y = ldg_fp2(&gt_coeff(t->c1, r));
+            if (d < 0) fp2_neg(y, y);
+        } else {
+            if (r) fp2_zero(x); else fp2_set_one(x);
+            fp2_zero(y);
+        }
+        if (!w) { a = x; c = y; }
+        else fp12_mul_coop3_in(a, c, a, c, x, y, base, r, mask);
+    }
+    // Combine (A0 * Frob(A1)) * Frob^2(A2 * Frob(A3)).
+    const int other = (group & 1) ? pos - 3 : pos + 3;
+    Fp2 x = shfl_fp2_m(mask, a, other);
+    Fp2 y = shfl_fp2_m(mask, c, other);
+    fp12_frob1_coop3(x, y, x, y, r);
+    fp12_mul_coop3_in(a, c, a, c, x, y, base, r, mask);
+    if constexpr (Split) {
+        __shared__ Fp2 high[2][15];
+        const int k = slot * 3 + r;
+        if (lane < 30 && group == 2) { high[0][k] = a; high[1][k] = c; }
+        __syncthreads();
+        if (warp) return;
+        x = high[0][k]; y = high[1][k];
+        __syncwarp();
+        if (lane < 30 && !group) { fp2_zero(high[0][k]); fp2_zero(high[1][k]); }
+        __syncwarp();
+    } else {
+        const int peer = slot * 12 + (group ^ 2) * 3 + r;
+        x = shfl_fp2_m(mask, a, peer);
+        y = shfl_fp2_m(mask, c, peer);
+    }
+    fp12_frob2_coop3(x, y, x, y, r);
+    fp12_mul_coop3_in(a, c, a, c, x, y, base, r, mask);
+    if (!group && lane < span * count && i < n) {
+        gt_coeff(dst[i].c0, r) = a;
+        gt_coeff(dst[i].c1, r) = c;
+    }
+}
+
 } // namespace
+
+cudaError_t small_gt_power(Fp12* out, const uint8_t* scalars, const Fp12* table,
+                           int n, cudaStream_t stream) {
+    if (n <= 0 || n > small_pairing_limit) return cudaErrorInvalidValue;
+    // Four warps per SM cover eight powers with independent warps,
+    // or ten with pairs. Pay for the shared-memory exchange only if
+    // the paired layout reduces the estimated number of waves.
+    int device, sms;
+    auto err = cudaGetDevice(&device);
+    if (err != cudaSuccess) return err;
+    err = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
+    if (err != cudaSuccess) return err;
+    const int load = sms > 0 ? (n - 1) / sms : 0;
+    if (load / 10 < load / 8)
+        k_small_power<true><<<(n + 4) / 5, 64, 0, stream>>>(out, scalars, table, n);
+    else
+        k_small_power<false><<<(n + 1) / 2, 32, 0, stream>>>(out, scalars, table, n);
+    return cudaGetLastError();
+}
 
 cudaError_t small_pairing(Fp12* out, const G1Affine* P, const G2Affine* Q,
                           uint8_t* scratch, int n) {

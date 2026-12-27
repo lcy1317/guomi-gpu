@@ -2,6 +2,12 @@
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
 #include "sm2_dev.cuh"
+#include <cuda/atomic>
+#include <cuda.h>
+#include <mutex>
+#if defined(GUOMI_SM2_SIGNED_WINDOWS)
+#include <sm2_api_g.cuh>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +15,7 @@
 #include <vector>
 #if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
 #include <atomic>
+#include <chrono>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
@@ -17,12 +24,44 @@
 namespace guomi {
 namespace sm2 {
 
+#if defined(GUOMI_SM2_SIGNED_WINDOWS)
+// For a window b starting at bit p, use (2*b + 1 - 2^width)*2^(p-1).
+// The offsets telescope to 2^(tail-1) - 2^255; the low table compensates.
+// Thus every high digit is odd and nonzero. Sign selection is branchless.
+static __device__ __noinline__ void sm2_api_mul_g_w(Jac& R, const U256& k) {
+    constexpr int width = SM2_API_G_WIDTH;
+    constexpr int windows = 255 / width;
+    constexpr int tail = 256 - windows * width;
+    constexpr unsigned rows = 1u << (width - 1);
+    constexpr unsigned low_rows = 1u << tail;
+    static_assert(sizeof(SM2_API_G) / sizeof(Affine) == low_rows + windows * rows);
+
+    jac_from_aff(R, ldg_aff(SM2_API_G + (k.v[0] & (low_rows - 1u))));
+    #pragma unroll 1
+    for (int i = 0; i < windows; ++i) {
+        const unsigned b = get_bits(k, tail + i * width, width);
+        const unsigned mask = (b >> (width - 1)) - 1u;
+        const unsigned idx = (b ^ mask) & (rows - 1u);
+        Affine Q = ldg_aff(SM2_API_G + low_rows + rows * i + idx);
+        U256 ny;
+        fp_neg(ny, Q.y);
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) Q.y.v[j] ^= mask & (ny.v[j] ^ Q.y.v[j]);
+        sm2_add_mixed_w(R, R, Q);
+    }
+}
+#else
+static __device__ __forceinline__ void sm2_api_mul_g_w(Jac& R, const U256& k) {
+    sm2_comb_mul_g_w(R, k);
+}
+#endif
+
 // ============================================================================
 // Public Host-Callable GB/T 32918.2 SM2 GPU APIs (v12.0 Hardened & Accelerated)
 //   - Unbiased rejection-sampled CSPRNG (getrandom / /dev/urandom)
 //   - Strict private key validation 1 <= d <= n - 2
 //   - Strict ITU-T X.690 ASN.1 DER encode/decode
-//   - Compile-time 31.875 KiB dual 8-bit comb [k]G + Constant-Time Divsteps2 mod n
+//   - Precomputed fixed-base [k]G + Constant-Time Divsteps2 mod n
 //   - Guarded Zero-Inversion Verify + GPU-accelerated ZA + SM3(ZA || M)
 //   - Non-exiting RAII error handling & secret zeroization
 // ============================================================================
@@ -182,14 +221,10 @@ struct Sm2DeviceSpans {
     }
 };
 
-__global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
-                                     const uint8_t* __restrict__ ids,
-                                     Sm2DeviceSpans id_span,
-                                     const uint8_t* __restrict__ msgs,
-                                     Sm2DeviceSpans msg_span,
-                                     uint8_t* __restrict__ dgst32_out, size_t n) {
-    size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    size_t stride = (size_t)gridDim.x * blockDim.x;
+static __device__ __forceinline__ void sm2_msg_digest_items(
+        const uint8_t* __restrict__ pub64, const uint8_t* __restrict__ ids, Sm2DeviceSpans id_span,
+        const uint8_t* __restrict__ msgs, Sm2DeviceSpans msg_span, uint8_t* __restrict__ dgst32_out,
+        size_t n, size_t tid, size_t stride) {
     for (size_t idx = tid; idx < n; idx += stride) {
         size_t ilen = id_span.length(idx, n);
         uint16_t entla = (uint16_t)(ilen * 8u);
@@ -209,6 +244,17 @@ __global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
         if (mlen > 0) st.update(msgs + msg_span.offset(idx), mlen);
         st.finish(dgst32_out + idx * 32);
     }
+}
+
+__global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
+                                     const uint8_t* __restrict__ ids,
+                                     Sm2DeviceSpans id_span,
+                                     const uint8_t* __restrict__ msgs,
+                                     Sm2DeviceSpans msg_span,
+                                     uint8_t* __restrict__ dgst32_out, size_t n) {
+    size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+    sm2_msg_digest_items(pub64, ids, id_span, msgs, msg_span, dgst32_out, n, tid, stride);
 }
 
 __global__ void k_sm2_pubkey_api(const uint8_t* __restrict__ priv32, uint8_t* __restrict__ pub64,
@@ -243,9 +289,9 @@ __device__ __forceinline__ bool sm2_sign_key_valid(const U256& d) {
     return !u256_is_zero(d) && u256_lt_const(d, DC_SM2_NM1);
 }
 
-__global__ void k_sm2_prepare_sign(uint8_t* priv32, uint8_t* need_retry, size_t n) {
-    const size_t stride = (size_t)gridDim.x * blockDim.x;
-    for (size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x; idx < n; idx += stride) {
+static __device__ __forceinline__ void sm2_prepare_items(
+        uint8_t* priv32, uint8_t* need_retry, size_t n, size_t tid, size_t stride) {
+    for (size_t idx = tid; idx < n; idx += stride) {
         U256 d, d1, inverse, one = {{1u}};
         u256_from_be_dev(d, priv32 + idx * 32);
         if (!sm2_sign_key_valid(d)) { need_retry[idx] = 2u; continue; }
@@ -254,6 +300,24 @@ __global__ void k_sm2_prepare_sign(uint8_t* priv32, uint8_t* need_retry, size_t 
         fn_inv_divsteps2(inverse, d1);
         u256_to_be_dev(priv32 + idx * 32, inverse);
     }
+}
+
+__global__ void k_sm2_prepare_sign(uint8_t* priv32, uint8_t* need_retry, size_t n) {
+    const size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t stride = (size_t)gridDim.x * blockDim.x;
+    sm2_prepare_items(priv32, need_retry, n, tid, stride);
+}
+
+// The two warps for a slice work independently. One validates and inverts
+// its private keys, the other hashes the public keys, IDs and messages.
+__global__ void k_sm2_prepare_messages(
+        const uint8_t* __restrict__ pub64, const uint8_t* __restrict__ ids, Sm2DeviceSpans id_span,
+        const uint8_t* __restrict__ msgs, Sm2DeviceSpans msg_span, uint8_t* __restrict__ dgst32_out,
+        uint8_t* priv32, uint8_t* need_retry, size_t n) {
+    const size_t tid = (size_t)blockIdx.x * 32u + (threadIdx.x & 31u);
+    const size_t stride = (size_t)gridDim.x * 32u;
+    if (threadIdx.x < 32u) sm2_prepare_items(priv32, need_retry, n, tid, stride);
+    else sm2_msg_digest_items(pub64, ids, id_span, msgs, msg_span, dgst32_out, n, tid, stride);
 }
 
 template<bool prepared>
@@ -274,7 +338,7 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
         if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
         if (u256_is_zero(k) || !u256_lt_const(k, DC_SM2_N)) { need_retry[idx] = 1u; continue; }
 
-        Jac R; sm2_comb_mul_g_w(R, k);
+        Jac R; sm2_api_mul_g_w(R, k);
         if (R.inf) { need_retry[idx] = 1u; continue; }
         U256 zi, z2, x1_m, x1;
         fp_inv_ct(zi, R.Z); fp_sqr(z2, zi); fp_mul(x1_m, R.X, z2); fp_from_mont(x1, x1_m);
@@ -301,13 +365,12 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
     }
 }
 
-__device__ __forceinline__ bool sm2_verify_inputs(const uint8_t* pub64, const uint8_t* dgst32,
+__device__ __forceinline__ bool sm2_verify_inputs(const uint8_t* pub64,
                                                    const uint8_t* sig64, size_t idx, Affine& PA,
-                                                   U256& e, U256& r, U256& s, U256& t) {
-    U256 px, py, zero = {{0,0,0,0,0,0,0,0}};
+                                                   U256& r, U256& s, U256& t) {
+    U256 px, py;
     u256_from_be_dev(px, pub64  + idx * 64);
     u256_from_be_dev(py, pub64  + idx * 64 + 32);
-    u256_from_be_dev(e,  dgst32 + idx * 32);
     u256_from_be_dev(r,  sig64  + idx * 64);
     u256_from_be_dev(s,  sig64  + idx * 64 + 32);
 
@@ -320,13 +383,15 @@ __device__ __forceinline__ bool sm2_verify_inputs(const uint8_t* pub64, const ui
 
     fn_add(t, r, s);
     if (u256_is_zero(t)) return false;
-    if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
 
     return true;
 }
 
 __device__ __forceinline__ uint8_t sm2_verify_sum(const Jac& tPA, const Jac& sG,
-                                                  const U256& r, const U256& e) {
+                                                  const U256& r, const uint8_t* digest) {
+    U256 e;
+    u256_from_be_dev(e, digest);
+    if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, U256{});
     U256 VX, VZ; bool Vinf = false;
     sm2_add_jac_w_xonly(VX, VZ, Vinf, tPA, sG);
     if (Vinf || u256_is_zero(VZ)) return 0u;
@@ -357,52 +422,232 @@ __global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
-        U256 e, r, s, t;
+        U256 r, s, t;
         Affine PA;
-        if (!sm2_verify_inputs(pub64, dgst32, sig64, idx, PA, e, r, s, t)) {
+        if (!sm2_verify_inputs(pub64, sig64, idx, PA, r, s, t)) {
             valid_out[idx] = 0u;
             continue;
         }
-        // Compute [s]G (fast 8-bit comb, W=2Y) + [t]PA (w=5 unknown mul -> W=2Y) with ZERO fp_inv!
+        // Compute [s]G (fixed base, W=2Y) + [t]PA (w=5 unknown mul -> W=2Y) with ZERO fp_inv!
         Jac sG, tPA;
-        sm2_comb_mul_g_w(sG, s);
+        sm2_api_mul_g_w(sG, s);
         sm2_unknown_mul_jac<true>(tPA, PA, t);
-        valid_out[idx] = sm2_verify_sum(tPA, sG, r, e);
+        valid_out[idx] = sm2_verify_sum(tPA, sG, r, dgst32 + idx * 32);
     }
 }
+
+namespace public_keys {
+// Indexed by batch position, not by caller address. Keep at most 72 MiB
+// of public points per context. A shared slot is never waited on.
+constexpr int width = 8;
+constexpr int cols = (256 + width - 1) / width;
+constexpr int entries = (1 << width) - 1;
+constexpr size_t capacity = (72u << 20) / ((1u << width) * sizeof(Affine));
+using Row = Affine[capacity];
+static __device__ unsigned char occupied[capacity];
+
+// CUDA can reuse device addresses (even the context handle) after a
+// reset. Only use a process-unique context ID to find a previous table.
+// Context teardown releases its allocation. Bound the host registry and
+// skip precomputation on contention, unavailable driver APIs or OOM.
+static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
+    rows = nullptr;
+#if CUDART_VERSION >= 12080
+    using GetId = decltype(&cuCtxGetId);
+    static const GetId get_id = []() -> GetId {
+        void* fn = nullptr;
+        if (cudaGetDriverEntryPointByVersion("cuCtxGetId", &fn, 12000, cudaEnableDefault) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return nullptr;
+        }
+        return reinterpret_cast<GetId>(fn);
+    }();
+    unsigned long long id = 0;
+    if (!get_id || get_id(nullptr, &id) != CUDA_SUCCESS) return cudaSuccess;
+    struct Entry { unsigned long long id; Row* ptr; };
+    static Entry tables[32]{};
+    static std::mutex guard;
+    std::unique_lock<std::mutex> lock(guard, std::try_to_lock);
+    if (!lock.owns_lock()) return cudaSuccess;
+    for (auto& slot : tables) {
+        if (slot.ptr) {
+            if (slot.id != id) continue;
+            rows = slot.ptr;
+            break;
+        }
+        if (stream && stream != cudaStreamLegacy) {
+            cudaStreamCaptureStatus capture;
+            auto err = cudaStreamIsCapturing(stream, &capture);
+            if (err != cudaSuccess) return err;
+            if (capture != cudaStreamCaptureStatusNone) break;
+        }
+        auto err = cudaMalloc(&rows, entries * sizeof(Row));
+        if (err == cudaErrorMemoryAllocation) {
+            (void)cudaGetLastError();
+            rows = nullptr;
+            break;
+        }
+        if (err != cudaSuccess) return err;
+        slot = {id, rows};
+        break;
+    }
+#else
+    (void)stream;
+#endif
+    return cudaSuccess;
+}
+static __device__ int busy[capacity];
+static __device__ unsigned char pending[capacity];
+
+// Teeth are [2^(j*cols)]P. Every subset sum is nonzero, and adding a
+// new tooth to an earlier subset never produces infinity or a double.
+// All the scalar sums have bit length <= 225, below the group order.
+// Both the input and the table use W = 2Y.
+static __device__ __noinline__ void build(Row* comb, size_t pos, const Affine& q) {
+    Jac p;
+    jac_from_aff(p, q);
+    comb[0][pos] = q;
+    #pragma unroll 1
+    for (int j = 1; j < width; ++j) {
+        #pragma unroll 1
+        for (int i = 0; i < cols; ++i) sm2_dbl_w_nz(p, p);
+        U256 zi, z2, z3;
+        fp_inv(zi, p.Z);
+        fp_sqr(z2, zi);
+        fp_mul(z3, z2, zi);
+        Affine b;
+        fp_mul(b.x, p.X, z2);
+        fp_mul(b.y, p.Y, z3);
+        const int m = 1 << j;
+        comb[m - 1][pos] = b;
+
+        // Batch-invert 2(x2-x1) using the destination for scratch.
+        U256 product;
+        fp_set_one(product);
+        #pragma unroll 1
+        for (int i = 0; i < m - 1; ++i) {
+            U256 dx;
+            fp_sub(dx, b.x, comb[i][pos].x);
+            fp_dbl(dx, dx);
+            comb[m + i][pos] = Affine{product, dx};
+            fp_mul(product, product, dx);
+        }
+        U256 inv;
+        fp_inv(inv, product);
+        #pragma unroll 1
+        for (int i = m - 2; i >= 0; --i) {
+            const Affine a = comb[i][pos];
+            const Affine tmp = comb[m + i][pos];
+            U256 di, slope, t;
+            fp_mul(di, inv, tmp.x);
+            fp_mul(inv, inv, tmp.y);
+            fp_sub(slope, b.y, a.y);
+            fp_mul(slope, slope, di);
+            Affine c;
+            fp_sqr(c.x, slope);
+            fp_sub(c.x, c.x, b.x);
+            fp_sub(c.x, c.x, a.x);
+            fp_sub(t, a.x, c.x);
+            fp_mul(t, t, slope);
+            fp_dbl(t, t);
+            fp_sub(c.y, t, a.y);
+            comb[m + i][pos] = c;
+        }
+    }
+}
+
+static __device__ __noinline__ void multiply(Jac& p, const Affine& key, const U256& t, size_t pos, Row* comb) {
+    if (!comb || pos >= capacity) return sm2_unknown_mul_jac<true>(p, key, t);
+    cuda::atomic_ref<int, cuda::thread_scope_device> lock(busy[pos]);
+    int available = 0;
+    if (!lock.compare_exchange_strong(available, 1, cuda::memory_order_acquire,
+                                      cuda::memory_order_relaxed))
+        return sm2_unknown_mul_jac<true>(p, key, t);
+
+    Affine a = key;
+    fp_dbl(a.y, a.y);
+    const bool active = occupied[pos];
+    const Affine old = active ? comb[0][pos] : a;
+    uint32_t diff = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j)
+        diff |= (a.x.v[j] ^ old.x.v[j]) | (a.y.v[j] ^ old.y.v[j]);
+
+    // After a change, require a repeat before rebuilding on rotating keys.
+    if (diff) {
+        comb[0][pos] = a;
+        pending[pos] = 1;
+        lock.store(0, cuda::memory_order_release);
+        return sm2_unknown_mul_jac<true>(p, key, t);
+    }
+    if (!active || pending[pos]) {
+        build(comb, pos, a);
+        occupied[pos] = 1;
+        pending[pos] = 0;
+    }
+    jac_set_inf(p);
+    #pragma unroll 1
+    for (int bit = cols - 1; bit >= 0; --bit) {
+        if (!p.inf) sm2_dbl_w_nz(p, p);
+        unsigned d = 0;
+        #pragma unroll
+        for (int j = 0; j < width; ++j) {
+            const int b = j * cols + bit;
+            if (b < 256) d |= ((t.v[b / 32] >> (b & 31)) & 1u) << j;
+        }
+        if (d) sm2_add_mixed_w(p, p, comb[d - 1][pos]);
+    }
+    lock.store(0, cuda::memory_order_release);
+}
+} // namespace public_keys
 
 // One block handles 128 signatures. The first four warps validate inputs
 // and compute [r+s]PA while the other four compute the independent [s]G.
 // Every thread reaches the barrier, including invalid and partial tiles.
+struct VerifyMessages {
+    const uint8_t* ids;
+    Sm2DeviceSpans id_span;
+    const uint8_t* messages;
+    Sm2DeviceSpans message_span;
+    bool hash;
+};
+
 constexpr unsigned SM2_VERIFY_TILE = 128u;
 
 __global__ __launch_bounds__(2 * SM2_VERIFY_TILE)
 void k_sm2_verify_paired(const uint8_t* __restrict__ pub64,
-                         const uint8_t* __restrict__ dgst32,
+                         uint8_t* __restrict__ dgst32,
                          const uint8_t* __restrict__ sig64,
-                         uint8_t* __restrict__ valid_out, size_t n) {
+                         uint8_t* __restrict__ valid_out, size_t n,
+                         public_keys::Row* table, VerifyMessages input) {
     __shared__ Jac fixed[SM2_VERIFY_TILE];
     const unsigned lane = threadIdx.x % SM2_VERIFY_TILE;
     const size_t idx = (size_t)blockIdx.x * SM2_VERIFY_TILE + lane;
-    U256 e, r;
+    U256 r;
     Jac tPA;
     bool ready = false;
     if (idx < n) {
         if (threadIdx.x < SM2_VERIFY_TILE) {
             U256 s, t;
             Affine PA;
-            ready = sm2_verify_inputs(pub64, dgst32, sig64, idx, PA, e, r, s, t);
+            ready = sm2_verify_inputs(pub64, sig64, idx, PA, r, s, t);
             if (ready) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200
+                public_keys::multiply(tPA, PA, t, idx, table);
+#else
                 sm2_unknown_mul_jac<true>(tPA, PA, t);
+#endif
             } else {
                 valid_out[idx] = 0u;
             }
         } else {
+            if (input.hash) sm2_msg_digest_items(pub64, input.ids, input.id_span, input.messages,
+                                           input.message_span, dgst32, n, idx, n);
             U256 s;
             u256_from_be_dev(s, sig64 + idx * 64u + 32u);
             if (!u256_is_zero(s) && u256_lt_const(s, DC_SM2_N)) {
                 Jac sG;
-                sm2_comb_mul_g_w(sG, s);
+                sm2_api_mul_g_w(sG, s);
                 fixed[lane] = sG;
             }
         }
@@ -410,23 +655,36 @@ void k_sm2_verify_paired(const uint8_t* __restrict__ pub64,
     __syncthreads();
     if (ready) {
         const Jac sG = fixed[lane];
-        valid_out[idx] = sm2_verify_sum(tPA, sG, r, e);
+        valid_out[idx] = sm2_verify_sum(tPA, sG, r, dgst32 + idx * 32);
     }
 }
 
-static void launch_sm2_verify(const uint8_t* pub64, const uint8_t* dgst32, const uint8_t* sig64,
-                              uint8_t* valid_out, size_t n, const GpuHwInfo& hw, cudaStream_t stream) {
-    // On SM 12.0 the paired kernel fits one block per SM. Once the batch
-    // needs another wave, keep the denser one-thread-per-signature path.
+static cudaError_t launch_sm2_verify(const uint8_t* pub64, uint8_t* dgst32, const uint8_t* sig64,
+                                     uint8_t* valid_out, size_t n, const GpuHwInfo& hw,
+                                     cudaStream_t stream, VerifyMessages input = {}) {
+    // In a single wave, overlap the digest with the public-key product.
     const size_t tiles = (n + SM2_VERIFY_TILE - 1u) / SM2_VERIFY_TILE;
     if (hw.cc_major == 12 && hw.cc_minor == 0 && tiles <= (size_t)hw.num_sms) {
+        public_keys::Row* table = nullptr;
+        if (n >= SM2_VERIFY_TILE && n <= public_keys::capacity) {
+            auto err = public_keys::acquire(table, stream);
+            if (err != cudaSuccess) return err;
+        }
         k_sm2_verify_paired<<<(unsigned)tiles, 2 * SM2_VERIFY_TILE, 0, stream>>>(
-            pub64, dgst32, sig64, valid_out, n);
+            pub64, dgst32, sig64, valid_out, n, table, input);
     } else {
+        if (input.hash) {
+            size_t grid = std::min<size_t>(tiles, (size_t)hw.num_sms * 32u);
+            k_sm2_msg_digest_gpu<<<(unsigned)grid, 128, 0, stream>>>(
+                pub64, input.ids, input.id_span, input.messages, input.message_span, dgst32, n);
+            auto err = cudaGetLastError();
+            if (err != cudaSuccess) return err;
+        }
         size_t grid = std::min<size_t>((n + 31u) / 32u, (size_t)hw.num_sms * 32u);
         if (grid == 0) grid = 1;
         k_sm2_verify_api<<<(unsigned)grid, 32, 0, stream>>>(pub64, dgst32, sig64, valid_out, n);
     }
+    return cudaGetLastError();
 }
 
 // Host unbiased CSPRNG scalar sampler in [1, SM2_N - 1] via rejection sampling (ZERO bit bias!)
@@ -470,18 +728,21 @@ class Sm2BatchRandom {
                 return false;
         }
     }
-    struct Worker {
+    struct alignas(64) Worker {
         const pid_t owner = getpid();
         pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
         pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
         pthread_t thread{};
         Sm2BatchRandom* job = nullptr;
-        enum State { Idle, Work, Stop };
+        enum State { Idle, Pending, Work, Stop };
         std::atomic<State> state{Idle};
         bool ok = false;
-        const bool running;
+        bool running = false;
 
-        Worker() : running(pthread_create(&thread, nullptr, run, this) == 0) {}
+        bool launch() {
+            if (!running) running = pthread_create(&thread, nullptr, run, this) == 0;
+            return running;
+        }
         ~Worker() {
             if (!running || getpid() != owner) return;
             publish(Stop);
@@ -496,12 +757,17 @@ class Sm2BatchRandom {
             pthread_mutex_unlock(&lock);
         }
         State wait_for_change(State old) {
-            // Bound polling between short back-to-back batches. Sleep when idle.
-            for (int i = 0; i < 18000; ++i) {
-                const State s = state.load(std::memory_order_acquire);
-                if (s != old) return s;
-                __builtin_ia32_pause();
-            }
+            // The latency of PAUSE varies across cores. Bound the idle wait by
+            // elapsed time, checking the clock only between short polling bursts.
+            using Clock = std::chrono::steady_clock;
+            const auto until = Clock::now() + std::chrono::microseconds(old == Idle ? 600 : 150);
+            do {
+                for (int i = 0; i < 128; ++i) {
+                    const State s = state.load(std::memory_order_acquire);
+                    if (s != old) return s;
+                    __builtin_ia32_pause();
+                }
+            } while (Clock::now() < until);
             pthread_mutex_lock(&lock);
             while (state.load(std::memory_order_acquire) == old)
                 pthread_cond_wait(&changed, &lock);
@@ -510,7 +776,11 @@ class Sm2BatchRandom {
         }
         static void* run(void* p) {
             auto& w = *static_cast<Worker*>(p);
-            while (w.wait_for_change(Idle) == Work) {
+            while (w.wait_for_change(Idle) != Stop) {
+                // Never read the request pointer until this worker has claimed it.
+                State pending = Pending;
+                if (!w.state.compare_exchange_strong(pending, Work, std::memory_order_acq_rel))
+                    continue;
                 w.ok = w.job->sample();
                 w.job = nullptr;
                 w.publish(Idle);
@@ -519,10 +789,17 @@ class Sm2BatchRandom {
         }
         void start(Sm2BatchRandom* request) {
             job = request;
-            publish(Work);
+            publish(Pending);
         }
         bool wait() {
-            (void)wait_for_change(Work);
+            // The caller has already claimed the remaining chunks or is
+            // unwinding. A helper which has not started can be cancelled.
+            State pending = Pending;
+            if (state.compare_exchange_strong(pending, Idle, std::memory_order_acq_rel)) {
+                job = nullptr;
+                return true;
+            }
+            if (pending == Work) (void)wait_for_change(Work);
             return ok;
         }
     };
@@ -530,7 +807,15 @@ class Sm2BatchRandom {
     // request sampling after the worker threads have been shut down.
     static constexpr unsigned busy = 1, closing = 2;
     inline static std::atomic<unsigned> gate{0};
-    struct Pool { Worker workers[3]; };
+    struct Pool {
+        static constexpr int capacity = 12;
+        Worker workers[capacity];
+        static int concurrency() {
+            cpu_set_t cpus;
+            if (sched_getaffinity(0, sizeof(cpus), &cpus) != 0) return 3;
+            return std::max(0, std::min(capacity, CPU_COUNT(&cpus) - 1));
+        }
+    };
     struct Drain {
         pid_t owner;
         ~Drain() {
@@ -555,8 +840,12 @@ public:
         static Pool pool;
         static Drain drain{owner}; // Close admission before destroying any worker.
         active = &pool;
-        for (auto& worker : pool.workers) {
-            if (!worker.running) break;
+        // Keep at least two full draws per helper, and leave a core for
+        // the caller. Helpers are created only when their slot is used.
+        const int helpers = std::min(Pool::concurrency(), (int)std::min(n / 256u, size_t(Pool::capacity)));
+        for (int i = 0; i < helpers; ++i) {
+            auto& worker = pool.workers[i];
+            if (!worker.launch()) break;
             worker.start(this);
             ++started;
         }
@@ -693,8 +982,7 @@ bool verify_digests_batch_cuda(const uint8_t* pubkeys64, const uint8_t* digests3
     GUOMI_CUDA_TRY(cudaMemcpy(d_pub.get(),  pubkeys64, n * 64u, cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpy(d_dgst.get(), digests32, n * 32u, cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpy(d_sig.get(),  sigs64,    n * 64u, cudaMemcpyHostToDevice));
-    launch_sm2_verify(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n, query_gpu_hw_info(), nullptr);
-    GUOMI_CUDA_TRY(cudaGetLastError());
+    GUOMI_CUDA_TRY(launch_sm2_verify(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n, query_gpu_hw_info(), nullptr));
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_ok.get(), n, cudaMemcpyDeviceToHost));
     return true;
@@ -760,20 +1048,35 @@ static Status sm2_span_end_status(const size_t* offs, const size_t* lens, size_t
                                   const uint8_t* buf, size_t max_single_len, size_t& out_bytes,
                                   Sm2SpanLayout* layout = nullptr) {
     out_bytes = 0;
-    bool packed = layout != nullptr;
-    size_t stride = (packed && n) ? lens[0] : 0u;
-    for (size_t i = 0; i < n; ++i) {
-        if (max_single_len > 0 && lens[i] > max_single_len) return Status::InvalidArg;
-        if (packed && (!lens[i] || offs[i] != out_bytes)) packed = false;
-        if (lens[i] != stride) stride = 0;
-        if (lens[i] > 0) {
-            if (!buf) return Status::InvalidArg;
-            if (offs[i] > SIZE_MAX - lens[i]) return Status::Overflow;
-            size_t e = offs[i] + lens[i];
-            if (e > out_bytes) out_bytes = e;
+    // Scan a packed prefix while offsets and lengths agree. A hole, a
+    // repeated offset or an empty item switches to general span bounds.
+    size_t i = 0;
+    size_t end = 0;
+    if (layout && buf && n) {
+        const size_t first = lens[0];
+        size_t varied = 0;
+        for (; i < n; ++i) {
+            const size_t len = lens[i];
+            if (!len || (max_single_len && len > max_single_len) || offs[i] != end) break;
+            if (end > SIZE_MAX - len) return Status::Overflow;
+            end += len;
+            varied |= len ^ first;
+        }
+        if (i == n) {
+            *layout = {true, varied ? 0u : first};
+            out_bytes = end;
+            return Status::Ok;
         }
     }
-    if (layout) *layout = {packed, packed ? stride : 0u};
+    for (; i < n; ++i) {
+        const size_t len = lens[i];
+        if (!len) continue;
+        if (!buf || (max_single_len && len > max_single_len)) return Status::InvalidArg;
+        if (offs[i] > SIZE_MAX - len) return Status::Overflow;
+        end = std::max(end, offs[i] + len);
+    }
+    if (layout) *layout = {n == 0, 0u};
+    out_bytes = end;
     return Status::Ok;
 }
 
@@ -920,21 +1223,20 @@ Status sign_messages_batch(GpuWorkspace& ws,
     if (err != cudaSuccess) return fail_cuda(err);
 
     int sms = query_gpu_hw_info().num_sms;
-    size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)sms * 32u);
-    if (grid_m == 0) grid_m = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
-        d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
-    err = cudaGetLastError();
-    if (err != cudaSuccess) return fail_cuda(err);
-
     size_t grid_s = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
     if (grid_s == 0) grid_s = 1;
     const bool prepare = n >= SM2_PREPARE_MIN_BATCH;
     if (prepare) {
-        k_sm2_prepare_sign<<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_retry, n);
-        err = cudaGetLastError();
-        if (err != cudaSuccess) return fail_cuda(err);
+        k_sm2_prepare_messages<<<(unsigned)grid_s, 64, 0, stream>>>(
+            d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, d_priv, d_retry, n);
+    } else {
+        size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)sms * 32u);
+        if (grid_m == 0) grid_m = 1;
+        k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
+            d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
     }
+    err = cudaGetLastError();
+    if (err != cudaSuccess) return fail_cuda(err);
 
     // Neither the digest nor private-key inversion depends on the nonce.
     if (!sampler.finish()) {
@@ -1026,16 +1328,8 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     if (err == cudaSuccess) err = msg_layout.upload(impl, msg_span, msg_bytes, n, msg_offsets, msg_lengths);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    const auto hw = query_gpu_hw_info();
-    size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)hw.num_sms * 32u);
-    if (grid_m == 0) grid_m = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
-        d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
-    err = cudaGetLastError();
-    if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-
-    launch_sm2_verify(d_pub, d_dgst, d_sig, d_ok, n, hw, stream);
-    err = cudaGetLastError();
+    err = launch_sm2_verify(d_pub, d_dgst, d_sig, d_ok, n, query_gpu_hw_info(), stream,
+                            {d_ids, id_span, d_msgs, msg_span, true});
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
     err = cudaMemcpyAsync(valid_out, d_ok, n, cudaMemcpyDeviceToHost, stream);

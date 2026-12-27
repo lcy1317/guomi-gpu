@@ -5,6 +5,7 @@
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
 #include "core/cuda_host_transfer.h"
+#include "core/cuda_duplex.h"
 #ifdef OPENSMX_HAS_SM4_GCM_C90
 #include "backends/cuda/sm4/sm4_gcm_c90.cuh"
 #endif
@@ -430,19 +431,23 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
 
 namespace {
 
-// With pageable host buffers a D2H can block the submitting host thread.
-// For large, disjoint buffers let one extra thread drain finished chunks.
-// Never use this for CTR (atomic state/output) or authenticated decryption.
-constexpr size_t COPY_CHUNK_BYTES = 16u << 20;
+// Stream only independently releasable output on disjoint buffers. The
+// pageable fallback drains completed chunks on a separate host thread.
+// CTR and single-message GCM decryption retain their atomic output paths.
+constexpr size_t COPY_CHUNK_BYTES = 2u << 20;
 static bool can_stream_output(const uint8_t* src, const uint8_t* dst, size_t bytes) {
     const uintptr_t a = reinterpret_cast<uintptr_t>(src);
     const uintptr_t b = reinterpret_cast<uintptr_t>(dst);
-    return bytes >= 2 * COPY_CHUNK_BYTES && (a > b ? a - b : b - a) >= bytes;
+    return bytes >= (32u << 20) && (a > b ? a - b : b - a) >= bytes;
 }
 
 template<class Transform>
 static cudaError_t sm4_stream_chunks(const uint8_t* src, uint8_t* dst, uint4* d_src, uint4* d_dst,
                                       size_t bytes, cudaStream_t stream, Transform transform) {
+    bool used = false;
+    const auto duplex = cuda_detail::duplex_chunks(src, dst, d_src, d_dst, bytes, 16u,
+                                                   COPY_CHUNK_BYTES, stream, transform, used);
+    if (used || duplex != cudaSuccess) return duplex;
     int device = 0;
     cudaError_t err = cudaGetDevice(&device);
     if (err != cudaSuccess) return err;
@@ -2038,7 +2043,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
     return Status::Ok;
 }
 
-// The two streams use disjoint spans of the original device buffers.
+// Each chunk uses disjoint spans of the original device buffers.
 // Keep sparse layouts, aliasing and externally ordered streams on the
 // original one-stream path.
 static bool batch_can_overlap(const uint8_t* src, const uint8_t* dst,
@@ -2058,6 +2063,23 @@ template<class Launch>
 static cudaError_t batch_overlap(cudaStream_t primary, const uint8_t* src, uint8_t* dst,
                                   uint8_t* d_src, uint8_t* d_dst, size_t n, size_t bytes,
                                   Launch launch) {
+    // Keep transfers on whole messages. For large packets a fixed byte
+    // count can shrink the grid to a single block. Aim for at least 16
+    // blocks per full chunk and cap the count before multiplying by unit.
+    const size_t unit = bytes / n;
+    const size_t batch_chunk = std::min(n, std::max<size_t>(COPY_CHUNK_BYTES / unit,
+                                                           16u * GCM_ENCRYPT_THREADS));
+    bool used = false;
+    const auto duplex = cuda_detail::duplex_chunks(src, dst, d_src, d_dst, bytes, unit,
+        batch_chunk * unit, primary,
+        [&](size_t first, size_t count, size_t) { return launch(first, count, primary); }, used);
+    if (used) return duplex;
+    if (duplex != cudaSuccess) {
+        // Initialization failed before the duplex path drained the input
+        // stream. Keys and offsets may still refer to caller-owned pages.
+        (void)cudaStreamSynchronize(primary);
+        return duplex;
+    }
     // Finish uploading metadata and keys before another stream reads them.
     cudaError_t err = cudaStreamSynchronize(primary);
     if (err != cudaSuccess) return err;
@@ -2107,7 +2129,7 @@ static Status validate_gcm_batch_spans(const uint8_t* keys16, const uint8_t* ivs
     if (!gcm_api_valid_tag_len(tag_len)) return Status::InvalidArg;
     if (!keys16 || !ivs12 || !aad_offsets || !aad_lengths || !msg_offsets || !msg_lengths || !tags)
         return Status::InvalidArg;
-    if (n_msgs > SIZE_MAX / 16u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    if (n_msgs > (SIZE_MAX - 255u) / 16u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
     for (size_t i = 0; i < n_msgs; ++i) {
         if (aad_lengths[i] >= (1ULL << 61) || msg_lengths[i] > GCM_API_MAX_PAYLOAD_BYTES)
             return Status::Overflow;
@@ -2125,6 +2147,20 @@ static Status validate_gcm_batch_spans(const uint8_t* keys16, const uint8_t* ivs
         }
     }
     return Status::Ok;
+}
+
+// Match the order and alignment of the workspace slices below. Checking the
+// end of each span alone does not cover padding or the second payload copy.
+static bool batch_workspace_size(size_t& bytes, size_t iv, size_t aad, size_t payload,
+                                 size_t offsets, size_t tags, size_t flags = 0) {
+    bytes = 0;
+    for (const size_t size : {iv, aad, payload, payload, offsets, offsets, offsets, offsets, tags, flags}) {
+        if (size > SIZE_MAX - 255u) return false;
+        const size_t aligned = GpuWorkspace::Impl::align256(size);
+        if (aligned > SIZE_MAX - bytes) return false;
+        bytes += aligned;
+    }
+    return true;
 }
 
 } // namespace
@@ -2185,11 +2221,9 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     const size_t iv_bytes  = n_msgs * 12u;
     const size_t off_bytes = n_msgs * sizeof(size_t);
     const size_t tag_bytes = n_msgs * tag_len;
-    const size_t need_dev  = GpuWorkspace::Impl::align256(iv_bytes)
-                           + GpuWorkspace::Impl::align256(max_aad_end)
-                           + GpuWorkspace::Impl::align256(max_msg_end) * 2u
-                           + GpuWorkspace::Impl::align256(off_bytes) * 4u
-                           + GpuWorkspace::Impl::align256(tag_bytes);
+    size_t need_dev;
+    if (!batch_workspace_size(need_dev, iv_bytes, max_aad_end, max_msg_end,
+                              off_bytes, tag_bytes)) return Status::Overflow;
     Status ast = impl->ensure_dev_arena(need_dev);
     if (ast != Status::Ok) return ast;
     Status sst = impl->ensure_secret_arena(GpuWorkspace::Impl::align256(key_bytes));
@@ -2272,12 +2306,9 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     const size_t iv_bytes  = n_msgs * 12u;
     const size_t off_bytes = n_msgs * sizeof(size_t);
     const size_t tag_bytes = n_msgs * tag_len;
-    const size_t need_dev  = GpuWorkspace::Impl::align256(iv_bytes)
-                           + GpuWorkspace::Impl::align256(max_aad_end)
-                           + GpuWorkspace::Impl::align256(max_msg_end) * 2u
-                           + GpuWorkspace::Impl::align256(off_bytes) * 4u
-                           + GpuWorkspace::Impl::align256(tag_bytes)
-                           + GpuWorkspace::Impl::align256(n_msgs);
+    size_t need_dev;
+    if (!batch_workspace_size(need_dev, iv_bytes, max_aad_end, max_msg_end,
+                              off_bytes, tag_bytes, n_msgs)) return Status::Overflow;
     Status ast = impl->ensure_dev_arena(need_dev);
     if (ast != Status::Ok) return ast;
     Status sst = impl->ensure_secret_arena(GpuWorkspace::Impl::align256(key_bytes));

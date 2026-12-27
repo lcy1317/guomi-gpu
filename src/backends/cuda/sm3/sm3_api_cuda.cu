@@ -571,6 +571,29 @@ void k_sm3_api_uniform_128b(Sm3HmacKeyState key_st,
     }
 }
 
+// A matching packed layout certifies all lengths and offsets, including
+// each end, once n*stride has been checked. Validate irregular layouts in
+// the original per-span order to preserve the precise error status.
+static bool packed_spans(const size_t* offsets, const size_t* lengths, size_t n, size_t stride) {
+    size_t off = 0, i = 0;
+    while (n - i >= 64) {
+        size_t mismatch = 0;
+        // Check lengths first, since an empty entry needs no offset.
+        for (size_t j = 0; j < 64; ++j)
+            mismatch |= lengths[i + j] ^ stride;
+        if (mismatch) return false;
+        for (size_t j = 0; j < 64; ++j) {
+            mismatch |= offsets[i + j] ^ off;
+            off += stride;
+        }
+        if (mismatch) return false;
+        i += 64;
+    }
+    for (; i < n; ++i, off += stride)
+        if (lengths[i] != stride || offsets[i] != off) return false;
+    return true;
+}
+
 Status validate_sm3_spans(const uint8_t* msgs, const size_t* offsets,
                           const size_t* lengths, uint8_t* digests32_out,
                           size_t n_msgs, size_t& max_end_out,
@@ -586,6 +609,13 @@ Status validate_sm3_spans(const uint8_t* msgs, const size_t* offsets,
     // arrays. Leave room for the padding and outer HMAC blocks in the
     // cooperative kernel's signed block count.
     bool u128 = len0 >= 128u && (len0 & 127u) == 0u && (len0 >> 6) <= INT_MAX - 2;
+    if (u128 && n_msgs >= 64 && msgs && len0 < max_msg_len && n_msgs <= SIZE_MAX / len0 &&
+        packed_spans(offsets, lengths, n_msgs, len0)) {
+        max_end_out = n_msgs * len0;
+        if (uniform_128b_out) *uniform_128b_out = true;
+        if (uniform_len_out) *uniform_len_out = len0;
+        return Status::Ok;
+    }
     for (size_t i = 0; i < n_msgs; ++i) {
         if (lengths[i] >= max_msg_len) return Status::Overflow;
         if (lengths[i] > 0) {
@@ -609,6 +639,11 @@ Status validate_sm3_key_spans(const uint8_t* keys, const size_t* key_offsets,
     if (packed32_out) *packed32_out = true;
     if (!key_offsets || !key_lengths) return Status::InvalidArg;
     if (n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    if (packed32_out && n_msgs >= 64 && keys && n_msgs <= SIZE_MAX / 32u &&
+        packed_spans(key_offsets, key_lengths, n_msgs, 32u)) {
+        max_end_out = n_msgs * 32u;
+        return Status::Ok;
+    }
     for (size_t i = 0; i < n_msgs; ++i) {
         if (packed32_out && (key_lengths[i] != 32u || key_offsets[i] != i * 32u)) *packed32_out = false;
         if (key_lengths[i] >= (1ULL << 61)) return Status::Overflow;
@@ -652,18 +687,28 @@ static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
     cudaStream_t extra = nullptr;
     GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&extra, cudaStreamNonBlocking));
     cudaError_t err = cudaSuccess;
-    for (size_t first = 0; first < n; first += per_chunk) {
+    auto launch = [&](size_t index, cudaStream_t stream) {
+        const size_t first = index * per_chunk;
         const size_t count = std::min(n - first, per_chunk);
-        const size_t slot = (first / per_chunk) & 1u;
-        cudaStream_t stream = slot ? extra : nullptr;
-        uint8_t* input = storage.get() + slot * per_chunk * len;
-        err = stage.send(input, msgs + first * len, count * len, stream);
-        if (err != cudaSuccess) break;
+        uint8_t* input = storage.get() + (index & 1u) * per_chunk * len;
         k_sm3_api_uniform_128b<Mode, Packed32><<<(unsigned)((count + 127) / 128), 128, 0, stream>>>(
             key, Packed32 ? keys + first * 32u : keys, koff ? koff + first : nullptr, klen ? klen + first : nullptr,
             input, len, d_out + first * 32u, count);
-        err = cudaGetLastError();
-        if (err != cudaSuccess) break;
+        return cudaGetLastError();
+    };
+    if (stage.active()) {
+        err = stage.upload_chunks(storage.get(), msgs, n * len, per_chunk * len, extra, launch);
+    } else {
+        for (size_t first = 0; first < n; first += per_chunk) {
+            const size_t count = std::min(n - first, per_chunk);
+            const size_t index = first / per_chunk;
+            cudaStream_t stream = (index & 1u) ? extra : nullptr;
+            uint8_t* input = storage.get() + (index & 1u) * per_chunk * len;
+            err = stage.send(input, msgs + first * len, count * len, stream);
+            if (err != cudaSuccess) break;
+            err = launch(index, stream);
+            if (err != cudaSuccess) break;
+        }
     }
     const cudaError_t done = cudaDeviceSynchronize();
     const cudaError_t released = cudaStreamDestroy(extra);

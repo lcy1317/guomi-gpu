@@ -437,7 +437,7 @@ void k_build_torus_joint11(Fp6* __restrict__ dst, Fp12 G52, Fp12 Q52, Fp12 negQ5
 }
 
 // ============================================================================
-// 1. G1 Fixed-Base w=26 Zero-Spill Absorbing-ZZZ==0 Exact SoA XYZZ (v10.0)
+// 1. G1 fixed-base XYZZ with an exact fallback for ZZZ == 0.
 // ============================================================================
 __global__ __launch_bounds__(64, 8)
 void k_sm9_g1_w26_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256* __restrict__ d_ZZZ,
@@ -476,17 +476,18 @@ void k_sm9_g1_w26_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256*
         }
     };
     G1XYZZ acc; acc.inf = true; int state = 0;
-    G1Affine p_cur; int32_t s_cur = s0;
+    // Aligned, typed reads let the compiler schedule the next point's
+    // coordinates independently of arithmetic on the current point.
+    G1Affine p_cur{}; int32_t s_cur = s0;
     if (s_cur != 0) {
-        p_cur = ldcs_g1(&tbl[(uint64_t)(s_cur < 0 ? -s_cur : s_cur) - 1ULL]);
+        p_cur = tbl[(uint64_t)(s_cur < 0 ? -s_cur : s_cur) - 1ULL];
         if (s_cur < 0) fp_neg(p_cur.y, p_cur.y);
     }
     #pragma unroll 1
     for (int step = 0; step < 10; ++step) {
-        G1Affine p_nxt; int32_t s_nxt = (step < 9) ? get_s(step + 1) : 0;
+        G1Affine p_nxt{}; int32_t s_nxt = (step < 9) ? get_s(step + 1) : 0;
         if (s_nxt != 0) {
-            const G1Affine* p = &tbl[(uint64_t)(s_nxt < 0 ? -s_nxt : s_nxt) - 1ULL];
-            p_nxt = (step == 3 || step == 8) ? ldg_g1(p) : ldcs_g1(p);
+            p_nxt = tbl[(uint64_t)(s_nxt < 0 ? -s_nxt : s_nxt) - 1ULL];
         }
         if (s_cur != 0) {
             if (state == 0) { acc.X = p_cur.x; acc.Y = p_cur.y; fp_set_one(acc.ZZ); fp_set_one(acc.ZZZ); acc.inf = false; state = 1; }
@@ -566,14 +567,14 @@ void k_sm9_g1_w22_s1(G1Affine* __restrict__ d_xy, U256* __restrict__ d_ZZ, U256*
         }
     }
     G1XYZZ acc; acc.inf = true;
-    G1Affine p_cur; int d_cur = digs[0];
+    G1Affine p_cur{}; int d_cur = digs[0];
     if (d_cur != 0) {
         p_cur = ldg_g1(&tbl[(uint64_t)(d_cur < 0 ? -d_cur : d_cur) - 1ULL]);
         if (d_cur < 0) fp_neg(p_cur.y, p_cur.y);
     }
     #pragma unroll 1
     for (int step = 0; step < 12; ++step) {
-        G1Affine p_nxt; int d_nxt = (step < 11) ? digs[step + 1] : 0;
+        G1Affine p_nxt{}; int d_nxt = (step < 11) ? digs[step + 1] : 0;
         if (d_nxt != 0) {
             int w = (step + 1) >= 6 ? (step + 1 - 6) : (step + 1);
             p_nxt = ldg_g1(&tbl[offs[w] + (uint64_t)(d_nxt < 0 ? -d_nxt : d_nxt) - 1ULL]);
@@ -635,7 +636,7 @@ void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d
         if (k > 0) {
             U256 zv = d_ZZZ[i];
             if (u256_is_zero(zv)) fp_set_one(zv);
-            fp_mul_x2_s2(izzz, inv, pref[k - 1], inv, inv, zv);
+            fp_mul_x2(izzz, inv, pref[k - 1], inv, inv, zv);
         } else {
             izzz = inv;
         }
@@ -648,7 +649,7 @@ void k_sm9_g1_xyzz_s2(G1Affine* __restrict__ out, const G1Affine* __restrict__ d
             }
         } else {
             fp_mul(iz, zz, izzz); fp_sqr(izz, iz);
-            fp_mul_x2_s2(o.x, xy.x, izz, o.y, xy.y, izzz);
+            fp_mul_x2(o.x, xy.x, izz, o.y, xy.y, izzz);
         }
         stcs_g1(&out[i], o);
     }
@@ -674,7 +675,7 @@ __global__ void k_sm9_g1_fb_fix(G1Affine* __restrict__ out, const U256* __restri
 }
 
 // ============================================================================
-// 2. G2 Fixed-Base v11.0: Branchless Babai Pack + Zero-Spill Absorbing-ZZZ==0 Exact OCC=12!
+// 2. G2 fixed-base multiplication with packed digits and an exact ZZZ == 0 fallback.
 // ============================================================================
 __global__ __launch_bounds__(256, 4)
 void k_g2_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks, int n) {
@@ -723,7 +724,7 @@ void k_g2_pack_s10(int32_t* __restrict__ d_s10, const U256* __restrict__ ks, int
     d_s10[(size_t)9 * n + i] = enc2(top_0, top_1);
 }
 
-__global__ __launch_bounds__(64, 6)
+__global__ __launch_bounds__(64, 4)
 void k_sm9_g2_w26j_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* __restrict__ d_ZZZ,
                       const int32_t* __restrict__ d_s10, const G2Affine* __restrict__ tbl, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -731,34 +732,28 @@ void k_sm9_g2_w26j_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_ZZ, Fp2* 
     auto get_s = [&](int step) -> int32_t {
         return __ldg(&d_s10[(size_t)step * n + i]);
     };
-    auto pf = [&](int32_t s) {
-        if (s != 0) prefetch_l1(&tbl[(uint64_t)(s < 0 ? -s : s) - 1ULL]);
-    };
     int32_t s0 = get_s(0), s1 = get_s(1);
-    pf(s0); pf(s1); pf(get_s(2));
 
     G2XYZZ acc; acc.inf = true; int state = 0;
     if (s0 != 0) {
-        G2Affine pt = ldcs_g2(&tbl[(uint64_t)(s0 < 0 ? -s0 : s0) - 1ULL]);
+        G2Affine pt = tbl[(uint64_t)(s0 < 0 ? -s0 : s0) - 1ULL];
         if (s0 < 0) fp2_neg(pt.y, pt.y);
         acc.X = pt.x; acc.Y = pt.y; fp2_set_one(acc.ZZ); fp2_set_one(acc.ZZZ); acc.inf = false; state = 1;
     }
-    pf(get_s(3));
     if (s1 != 0) {
-        G2Affine pt = ldcs_g2(&tbl[(uint64_t)(s1 < 0 ? -s1 : s1) - 1ULL]);
+        G2Affine pt = tbl[(uint64_t)(s1 < 0 ? -s1 : s1) - 1ULL];
         if (s1 < 0) fp2_neg(pt.y, pt.y);
         if (state == 0) { acc.X = pt.x; acc.Y = pt.y; fp2_set_one(acc.ZZ); fp2_set_one(acc.ZZZ); acc.inf = false; state = 1; }
         else { G2Affine a0 = {acc.X, acc.Y}; g2_xyzz_add_aff_aff_168(acc, a0, pt); state = 2; }
     }
     if (state != 0) g2_xyzz_frob1(acc);
 
-    // Steps 2..9: Zero-Branch Zero-Spill OCC=12 (12 warps/SM = +50%!)
+    // Keep all four coordinates resident while accumulating the remaining digits.
     #pragma unroll 1
     for (int step = 2; step < 10; ++step) {
-        if (step < 8) pf(get_s(step + 2));
         int32_t s = get_s(step);
         if (s != 0) {
-            G2Affine pt = ldcs_g2(&tbl[(uint64_t)(s < 0 ? -s : s) - 1ULL]);
+            G2Affine pt = tbl[(uint64_t)(s < 0 ? -s : s) - 1ULL];
             if (s < 0) fp2_neg(pt.y, pt.y);
             g2_xyzz_add_168(acc, pt);
         }
@@ -930,72 +925,13 @@ __global__ void k_sm9_g2_fb_fix(G2Affine* __restrict__ out, const U256* __restri
 }
 
 
-// v8.0 Zero-Spill Split Scaled-Y (W=2Y) 8-Dbl+7-Add G1 Unknown PMul (11.57M+ op/s!)
-template<int K = 2>
-__global__ __launch_bounds__(64, 8)
-void k_g1_pm_pre_w5_v8(G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, int n, int stride) {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= stride) return;
-    U256 Z[K * 15], pref[K * 15], prod; fp_set_one(prod);
-    #pragma unroll 1
-    for (int b = 0; b < K; ++b) {
-        int i = tid + b * stride;
-        int base = b * 15;
-        G1Affine P = ldg_g1(&Ps[i]);
-        G1Affine Pw = P; fp_dbl(Pw.y, Pw.y);
-        d_t16[(size_t)0 * n + i] = Pw;
-
-        auto push = [&](int slot, const G1JacW& pt) {
-            G1Affine tmp = {pt.X, pt.W};
-            d_t16[(size_t)slot * n + i] = tmp;
-            U256 zv = pt.Z; if (pt.inf || u256_is_zero(zv)) fp_set_one(zv);
-            int idx = base + (slot - 1);
-            Z[idx] = zv;
-            if (idx == 0) prod = zv; else fp_mul(prod, prod, zv);
-            pref[idx] = prod;
-        };
-
-        G1JacW cur; g1w_from_affw(cur, Pw);
-        g1w_dbl_nz(cur, cur);        push(1, cur);
-        g1w_add_mixed_in(cur, cur, Pw); push(2, cur);
-        #pragma unroll 1
-        for (int k = 2; k <= 8; ++k) {
-            G1Affine par = d_t16[(size_t)(k - 1) * n + i];
-            cur.X = par.x; cur.W = par.y; cur.Z = Z[base + (k - 2)]; cur.inf = false;
-            g1w_dbl_nz(cur, cur); push(2 * k - 1, cur);
-            if (k < 8) {
-                g1w_add_mixed_in(cur, cur, Pw); push(2 * k, cur);
-            }
-        }
-    }
-    U256 inv; fp_inv(inv, prod);
-    #pragma unroll 1
-    for (int idx = K * 15 - 1; idx >= 0; --idx) {
-        int b = idx / 15, s = idx % 15;
-        int i = tid + b * stride;
-        U256 zi, z2, z3;
-        if (idx > 0) { fp_mul_x2(zi, inv, pref[idx - 1], inv, inv, Z[idx]); }
-        else zi = inv;
-        G1Affine pt = d_t16[(size_t)(s + 1) * n + i];
-        fp_sqr(z2, zi); fp_mul(z3, z2, zi);
-        fp_mul_x2(pt.x, pt.x, z2, pt.y, pt.y, z3);
-        d_t16[(size_t)(s + 1) * n + i] = pt;
-    }
-}
-
-__device__ __forceinline__ int booth_w5_128(unsigned __int128 a, int w, bool neg) {
-    int bit = w * 5;
-    uint32_t v = (uint32_t)((a >> bit) & 31u);
-    uint32_t prev = (w > 0) ? (uint32_t)((a >> (bit - 1)) & 1u) : 0u;
-    int d = (int)(v & 15u) + (int)prev - (int)(v & 16u);
-    return neg ? -d : d;
-}
-
 __global__ __launch_bounds__(64, 8)
 void k_g1_pm_loop_w5_v8(G1Affine* __restrict__ d_xy, U256* __restrict__ d_z,
-                        const G1Affine* __restrict__ d_t16, const U256* __restrict__ ks, int n) {
+                        G1Affine* __restrict__ d_t16, const G1Affine* __restrict__ Ps, const U256* __restrict__ ks, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
+    // Only thread i accesses slots {i + j*n} of the point table.
+    g1_pm_pre_w5(d_t16, Ps, n, i);
     U256 beta; u256_load_const(beta, DC_FROB_V2);
     unsigned __int128 d1, d2; bool neg1, neg2;
     glv_decompose_g1_tight(d1, neg1, d2, neg2, ks[i]);
@@ -1006,18 +942,18 @@ void k_g1_pm_loop_w5_v8(G1Affine* __restrict__ d_xy, U256* __restrict__ d_z,
         int s1 = booth_w5_128(d1, 25, neg1);
         int s2 = booth_w5_128(d2, 25, neg2);
         if (s1 != 0 && s2 != 0) {
-            G1Affine p1 = ldg_g1(&d_t16[(size_t)((s1 < 0 ? -s1 : s1) - 1) * n + i]);
+            G1Affine p1 = d_t16[(size_t)((s1 < 0 ? -s1 : s1) - 1) * n + i];
             if (s1 < 0) fp_neg(p1.y, p1.y);
-            G1Affine p2 = ldg_g1(&d_t16[(size_t)((s2 < 0 ? -s2 : s2) - 1) * n + i]);
+            G1Affine p2 = d_t16[(size_t)((s2 < 0 ? -s2 : s2) - 1) * n + i];
             fp_mul(p2.x, p2.x, beta);
             if (s2 < 0) fp_neg(p2.y, p2.y);
             g1w_add_aff_aff_in(acc, p1, p2);
         } else if (s1 != 0) {
-            G1Affine p1 = ldg_g1(&d_t16[(size_t)((s1 < 0 ? -s1 : s1) - 1) * n + i]);
+            G1Affine p1 = d_t16[(size_t)((s1 < 0 ? -s1 : s1) - 1) * n + i];
             if (s1 < 0) fp_neg(p1.y, p1.y);
             g1w_from_affw(acc, p1);
         } else if (s2 != 0) {
-            G1Affine p2 = ldg_g1(&d_t16[(size_t)((s2 < 0 ? -s2 : s2) - 1) * n + i]);
+            G1Affine p2 = d_t16[(size_t)((s2 < 0 ? -s2 : s2) - 1) * n + i];
             fp_mul(p2.x, p2.x, beta);
             if (s2 < 0) fp_neg(p2.y, p2.y);
             g1w_from_affw(acc, p2);
@@ -1033,16 +969,15 @@ void k_g1_pm_loop_w5_v8(G1Affine* __restrict__ d_xy, U256* __restrict__ d_z,
             #pragma unroll 1
             for (int b = 0; b < 5; ++b) g1w_dbl_nz(acc, acc);
         }
-        if (s1 != 0) {
-            G1Affine pt = ldg_g1(&d_t16[(size_t)((s1 < 0 ? -s1 : s1) - 1) * n + i]);
-            if (s1 < 0) fp_neg(pt.y, pt.y);
-            g1w_add_mixed_in(acc, acc, pt);
-        }
-        if (s2 != 0) {
-            G1Affine pt = ldg_g1(&d_t16[(size_t)((s2 < 0 ? -s2 : s2) - 1) * n + i]);
-            fp_mul(pt.x, pt.x, beta);
-            if (s2 < 0) fp_neg(pt.y, pt.y);
-            g1w_add_mixed_in(acc, acc, pt);
+        #pragma unroll 1
+        for (int t = 0; t < 2; ++t) {
+            const int s = t == 0 ? s1 : s2;
+            if (s != 0) {
+                G1Affine pt = d_t16[(size_t)(abs(s) - 1) * n + i];
+                if (t != 0) fp_mul(pt.x, pt.x, beta);
+                if (s < 0) fp_neg(pt.y, pt.y);
+                g1w_add_mixed_in(acc, acc, pt);
+            }
         }
     }
     if (acc.inf) {
@@ -1263,7 +1198,7 @@ void k_g2_pm_loop_s1(G2Affine* __restrict__ d_xy, Fp2* __restrict__ d_z,
         uint64_t k1 = __ldg(&d_kabs[(size_t)1 * n + i]);
         uint64_t k2 = __ldg(&d_kabs[(size_t)2 * n + i]);
         uint64_t k3 = __ldg(&d_kabs[(size_t)3 * n + i]);
-        G2JacW acc;
+        G2JacW acc{};
         // Tight basis guarantees |k_j| < 2^64 (k_top == 0 ALWAYS!): bit 63 initializes acc with 0 dbls/adds!
         int m63 = ((int)((k0 >> 63) & 1)) | ((int)((k1 >> 63) & 1) << 1) |
                   ((int)((k2 >> 63) & 1) << 2) | ((int)((k3 >> 63) & 1) << 3);
@@ -2129,7 +2064,7 @@ static void run_pairing_v4_pipeline(Fp12* d_out, const G1Affine* d_P, const G2Af
 
 static void run_g1_fixed_pipeline(G1Affine* d_out, const U256* d_ks, const G1Affine* d_p1_tbl,
                                   uint8_t* scratch, int n, bool use_w22) {
-    // v10.0 L2-Hot Tiled Zero-Spill Absorbing-ZZZ==0 Exact XYZZ + 2-Step Prefetch!
+    // Keep the XYZZ scratch tile resident between accumulation and normalization.
     constexpr int MAX_FB = 1023;
     int*     d_fb_cnt = reinterpret_cast<int*>(scratch);
     int*     d_fb_idx = d_fb_cnt + 1;
@@ -2157,7 +2092,7 @@ static void run_g1_fixed_pipeline(G1Affine* d_out, const U256* d_ks, const G1Aff
 
 static void run_g2_w22_pipeline(G2Affine* d_out, const U256* d_ks, const G2Affine* d_p2_tbl,
                                 uint8_t* scratch, int n, bool use_w26j = false) {
-    // v10.0 Full-grid Branchless Babai Pack + Zero-Spill Absorbing-ZZZ==0 Exact OCC=12 w26j + ILP=2 K=32 Divsteps!
+    // Accumulate XYZZ products before batch normalization and the exact fallback.
     constexpr int MAX_FB = 1023;
     int*     d_fb_cnt = reinterpret_cast<int*>(scratch);
     int*     d_fb_idx = d_fb_cnt + 1;
@@ -2183,8 +2118,7 @@ static void run_g1_pm_v8_to_jac(G1Affine* d_xy, U256* d_z, G1Affine* d_t16,
                                 const G1Affine* d_Ps, const U256* d_ks, int n, int tile_n) {
     for (int off = 0; off < n; off += tile_n) {
         int cur = (n - off < tile_n) ? (n - off) : tile_n;
-        k_g1_pm_pre_w5_v8<1><<<(cur + 63) / 64, 64>>>(d_t16, d_Ps + off, cur, cur);
-        k_g1_pm_loop_w5_v8<<<(cur + 63) / 64, 64>>>(d_xy + off, d_z + off, d_t16, d_ks + off, cur);
+        k_g1_pm_loop_w5_v8<<<(cur + 63) / 64, 64>>>(d_xy + off, d_z + off, d_t16, d_Ps + off, d_ks + off, cur);
     }
 }
 
@@ -2245,7 +2179,7 @@ static void launch_gt_torus_s1_prep(Fp6* d_N, Fp6* d_D, Fp2* d_F, void* d_s10_bu
 
 static void run_gt_torus_full_pipeline(Fp12* d_out, const U256* d_ks, const Fp6* d_gt_tbl,
                                        uint8_t* scratch, int n, int tile_n, int gt_tier = 0, bool to_norm = false) {
-    // v12.0: Fused OCC=12 Torus s1+prep (zero intermediate d_N/d_D I/O!) + 16-warp/SM streaming scale!
+    // Fuse torus exponentiation with preparation for batch inversion.
     for (int off = 0; off < n; off += tile_n) {
         int cur = (n - off < tile_n) ? (n - off) : tile_n;
         Fp6* d_N = reinterpret_cast<Fp6*>(scratch);

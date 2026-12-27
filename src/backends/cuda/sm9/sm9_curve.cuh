@@ -2764,5 +2764,56 @@ __device__ __forceinline__ void torus_frob1(Fp6& N, Fp6& D) {
     fp2_conj(t, D.c2); fp2_mul_fp(D.c2, t, w5);
 }
 
+// Variable-base G1 multiplication, using scaled Y and Booth windows of width 5.
+__device__ __forceinline__ void g1_pm_pre_w5(G1Affine* __restrict__ d_t16,
+                                             const G1Affine* __restrict__ Ps, int n, int i) {
+    U256 Z[15], pref[15], prod; fp_set_one(prod);
+    G1Affine P = Ps[i];
+    G1Affine Pw = P; fp_dbl(Pw.y, Pw.y);
+    d_t16[(size_t)0 * n + i] = Pw;
+
+    auto push = [&](int slot, const G1JacW& pt) {
+        G1Affine tmp = {pt.X, pt.W};
+        d_t16[(size_t)slot * n + i] = tmp;
+        U256 zv = pt.Z; if (pt.inf || u256_is_zero(zv)) fp_set_one(zv);
+        int idx = slot - 1;
+        Z[idx] = zv;
+        if (idx == 0) prod = zv; else fp_mul(prod, prod, zv);
+        pref[idx] = prod;
+    };
+
+    G1JacW cur; g1w_from_affw(cur, Pw);
+    g1w_dbl_nz(cur, cur);        push(1, cur);
+    g1w_add_mixed_in(cur, cur, Pw); push(2, cur);
+    #pragma unroll 1
+    for (int k = 2; k <= 8; ++k) {
+        G1Affine par = d_t16[(size_t)(k - 1) * n + i];
+        cur.X = par.x; cur.W = par.y; cur.Z = Z[k - 2]; cur.inf = false;
+        g1w_dbl_nz(cur, cur); push(2 * k - 1, cur);
+        if (k < 8) {
+            g1w_add_mixed_in(cur, cur, Pw); push(2 * k, cur);
+        }
+    }
+    U256 inv; fp_inv(inv, prod);
+    #pragma unroll 1
+    for (int idx = 14; idx >= 0; --idx) {
+        U256 zi, z2, z3;
+        if (idx > 0) { fp_mul_x2(zi, inv, pref[idx - 1], inv, inv, Z[idx]); }
+        else zi = inv;
+        G1Affine pt = d_t16[(size_t)(idx + 1) * n + i];
+        fp_sqr(z2, zi); fp_mul(z3, z2, zi);
+        fp_mul_x2(pt.x, pt.x, z2, pt.y, pt.y, z3);
+        d_t16[(size_t)(idx + 1) * n + i] = pt;
+    }
+}
+
+__device__ __forceinline__ int booth_w5_128(unsigned __int128 a, int w, bool neg) {
+    int bit = w * 5;
+    uint32_t v = (uint32_t)((a >> bit) & 31u);
+    uint32_t prev = (w > 0) ? (uint32_t)((a >> (bit - 1)) & 1u) : 0u;
+    int d = (int)(v & 15u) + (int)prev - (int)(v & 16u);
+    return neg ? -d : d;
+}
+
 } // namespace sm9
 } // namespace guomi

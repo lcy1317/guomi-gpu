@@ -515,6 +515,20 @@ static bool test_sm4_workspace_and_dispatch() {
     CHECK(ws.synchronize() == Status::Ok, "SM4-ECB async dec sync");
     CHECK(std::memcmp(pt.data(), rt.data(), N_BYTES) == 0, "SM4-ECB async roundtrip mismatch");
 
+    // Each span end fits in size_t. Alignment or the second message slice
+    // would overflow, so validation must stop before issuing a transfer.
+    for (size_t off : {SIZE_MAX - 1, SIZE_MAX / 2}) {
+        const size_t zero = 0, one = 1;
+        uint8_t tag[16]{}, valid = 0xa5, out = 0x5a;
+        CHECK(sm4::gcm_encrypt_batch(ws, key, iv, nullptr, &zero, &zero,
+                                     pt.data(), &out, &off, &one, tag, 16, 1) == Status::Overflow,
+              "SM4-GCM reject oversized encryption workspace");
+        CHECK(sm4::gcm_decrypt_batch(ws, key, iv, nullptr, &zero, &zero,
+                                     pt.data(), &out, &off, &one, tag, 16, &valid, 1) == Status::Overflow,
+              "SM4-GCM reject oversized decryption workspace");
+        CHECK(out == 0x5a && valid == 0xa5, "SM4-GCM overflow changed output");
+    }
+
     // Live SM4 calibrator + dispatcher
     DynamicDispatcher disp;
     CHECK(disp.calibrate_sm4(ws, OpKind::Sm4Ctr, 3) == Status::Ok, "calibrate_sm4 CTR");
@@ -790,6 +804,17 @@ static bool test_sm2_verify_batch_boundaries() {
     // Invalid r, invalid s, off-curve key and a changed message span different
     // warp and tile boundaries. Keep a valid final item in the partial tile.
     std::vector<uint8_t> expected(count, 1u), valid(count);
+    // Keep the input addresses unchanged. A new key in one slot must
+    // invalidate the old multiplication table without affecting neighbors.
+    for (int pass = 0; pass < 8; ++pass) {
+        if (pass == 2 || pass == 5) {
+            for (size_t j = 0; j < 64; ++j) std::swap(pub[j], pub[64 + j]);
+        }
+        CHECK(sm2::verify_digests_batch_cuda(pub.data(), digests.data(), sig.data(), valid.data(), tile),
+              "SM2 repeated and replaced public keys");
+        for (size_t i = 0; i < tile; ++i)
+            CHECK(valid[i] == (i >= 2 || pass < 2 || pass >= 5), "SM2 stale public key");
+    }
     std::memset(sig.data() + 31 * 64, 0, 32);
     std::memset(sig.data() + 32 * 64 + 32, 0, 32);
     std::memset(pub.data() + (tile - 2) * 64, 0, 64);

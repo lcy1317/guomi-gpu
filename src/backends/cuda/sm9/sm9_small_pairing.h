@@ -14,4 +14,7 @@ constexpr size_t small_pairing_bytes(size_t n) {
 cudaError_t small_pairing(Fp12* out, const G1Affine* P, const G2Affine* Q,
                           uint8_t* scratch, int n);
 
+cudaError_t small_gt_power(Fp12* out, const uint8_t* scalars, const Fp12* table,
+                           int n, cudaStream_t stream);
+
 } // namespace guomi::sm9::detail

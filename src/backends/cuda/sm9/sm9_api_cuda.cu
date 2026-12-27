@@ -1,10 +1,16 @@
 #include "guomi_gpu/sm9.h"
 #include "sm9_curve.cuh"
 #include "sm9_window_bases.cuh"
+#ifdef GUOMI_SM9_P1_W8
+#include "sm9_p1_w8.cuh"
+#endif
 #include "sm9_public_pairing.h"
 #include "sm9_small_pairing.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+#include "core/cuda_transfer_team.h"
+#endif
 #include <algorithm>
 #include <climits>
 #include <cstdio>
@@ -284,42 +290,60 @@ __device__ __noinline__ void sm9_gt_power4(Fp12& out, const Fp12* __restrict__ t
     if (!group.lane) out = acc;
 }
 
-// Distribute the 64 radix-16 windows across four lanes. A window
-// takes the top bit of the preceding window as its incoming carry.
-// This gives digits in [-8, 8], including the carry at bit 256.
-__device__ __noinline__ void sm9_p1_mul4(G1Jac& acc, const U256& k, Sm9Group group, const G1Affine* table = SM9_P1_TABLE) {
-    g1_set_inf(acc);
-    #pragma unroll
-    for (int limb = 0; limb < 8; ++limb) {
-        const unsigned prev = limb ? k.v[limb - 1] >> 31 : 0;
+// Each lane visits every Lanes-th window. The previous window's
+// high bit supplies the Booth carry. W8 absorbs it in the top row.
+template<unsigned Bits, unsigned Lanes>
+__device__ __forceinline__ void sm9_g1_accumulate(G1Jac& acc, const U256& k, unsigned lane, const G1Affine* table) {
+    constexpr unsigned rows = 256 / Bits, half = 1u << (Bits - 1);
+    #pragma unroll 1
+    for (unsigned w = lane; w < rows; w += Lanes) {
+        const unsigned bit = w * Bits, limb = bit / 32, shift = bit % 32;
         const unsigned word = k.v[limb];
-        #pragma unroll
-        for (int half = 0; half < 2; ++half) {
-            const unsigned pos = 4 * half + group.lane;
-            const unsigned shift = 4 * pos;
-            const unsigned carry = pos ? (word >> (shift - 1)) & 1 : prev;
-            const int digit = int((word >> shift) & 7) - int((word >> shift) & 8) + int(carry);
-            if (digit) {
-                G1Affine pt = table[(8 * limb + pos) * 8 + abs(digit) - 1];
-                if (digit < 0) fp_neg(pt.y, pt.y);
-                g1_add_mixed(acc, acc, pt);
-            }
+        const unsigned carry = shift ? (word >> (shift - 1)) & 1u : (limb ? k.v[limb - 1] >> 31 : 0u);
+        int digit = int((word >> shift) & (half - 1)) - int((word >> shift) & half) + int(carry);
+        if constexpr (Bits == 8) {
+            if (w == rows - 1) digit = int((word >> shift) + carry);
+        }
+        if (digit) {
+            G1Affine pt = table[w * half + abs(digit) - 1];
+            if (digit < 0) fp_neg(pt.y, pt.y);
+            g1_add_mixed_in(acc, acc, pt);
         }
     }
-    if (group.lane == 0 && (k.v[7] >> 31))
-        g1_add_mixed(acc, acc, table[512]);
+    if constexpr (Bits == 4) {
+        if (lane == 0 && (k.v[7] >> 31)) g1_add_mixed(acc, acc, table[rows * half]);
+    }
+}
+
+template<unsigned Lanes>
+__device__ __forceinline__ void sm9_p1_accumulate(G1Jac& acc, const U256& k, unsigned lane) {
+#ifdef GUOMI_SM9_P1_W8
+    sm9_g1_accumulate<8, Lanes>(acc, k, lane, SM9_P1_TABLE_W8);
+#else
+    sm9_g1_accumulate<4, Lanes>(acc, k, lane, SM9_P1_TABLE);
+#endif
+}
+
+template<unsigned Lanes>
+__device__ __forceinline__ void sm9_g1_reduce(G1Jac& acc, unsigned lane, unsigned mask) {
     #pragma unroll 1
-    for (int delta = 1; delta <= 2; ++delta) {
+    for (unsigned delta = 1; delta < Lanes; delta <<= 1) {
         G1Jac peer;
         #pragma unroll
         for (int j = 0; j < 8; ++j) {
-            peer.X.v[j] = __shfl_xor_sync(group.mask, acc.X.v[j], delta, 4);
-            peer.Y.v[j] = __shfl_xor_sync(group.mask, acc.Y.v[j], delta, 4);
-            peer.Z.v[j] = __shfl_xor_sync(group.mask, acc.Z.v[j], delta, 4);
+            peer.X.v[j] = __shfl_xor_sync(mask, acc.X.v[j], delta, Lanes);
+            peer.Y.v[j] = __shfl_xor_sync(mask, acc.Y.v[j], delta, Lanes);
+            peer.Z.v[j] = __shfl_xor_sync(mask, acc.Z.v[j], delta, Lanes);
         }
-        peer.inf = __shfl_xor_sync(group.mask, int(acc.inf), delta, 4) != 0;
-        if ((group.lane & (2 * delta - 1)) == 0) g1_add(acc, acc, peer);
+        peer.inf = __shfl_xor_sync(mask, int(acc.inf), delta, Lanes) != 0;
+        if ((lane & (2 * delta - 1)) == 0) g1_add(acc, acc, peer);
     }
+}
+
+__device__ __forceinline__ void sm9_p1_mul4(G1Jac& acc, const U256& k, Sm9Group group) {
+    g1_set_inf(acc);
+    sm9_p1_accumulate<4>(acc, k, group.lane);
+    sm9_g1_reduce<4>(acc, group.lane, group.mask);
 }
 
 __device__ __noinline__ void g2_mul_p2_gls_w5_tbl(G2Jac& out, const G2Affine* __restrict__ tbl, const U256& e) {
@@ -431,6 +455,49 @@ static cudaError_t sm9_expand_public(const Master& master, Fp12* table) {
     detail::public_window_table(detail::public_pairing(master), powers.get());
     return cudaMemcpy(table, powers.get(), API_GT_TBL_LEN * sizeof(Fp12), cudaMemcpyHostToDevice);
 }
+
+// Per-call storage for g^r or g^h. With two pairings per KA session the
+// independent power can run beside the validation pass. For IBS the shorter
+// preparation pass leaves more room for Miller on the original stream.
+class PreparedPowers {
+    CudaBuffer<Fp12> values{true};
+    cudaStream_t stream = nullptr;
+public:
+    Fp12* get() const { return values.get(); }
+
+    bool prepare(size_t n, bool overlap = false) {
+        if (n > API_COOP_LIMIT) return true;
+        const auto err = values.alloc(n);
+        if (err != cudaSuccess) return err == cudaErrorMemoryAllocation;
+        if (!overlap) return true;
+        const auto created = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+        if (created != cudaSuccess) return false;
+        // Make the scalar upload visible to the independent stream.
+        return cudaStreamSynchronize(nullptr) == cudaSuccess;
+    }
+    cudaError_t run(const uint8_t* scalars, const Fp12* table, size_t n) const {
+        return get() ? detail::small_gt_power(get(), scalars, table, static_cast<int>(n), stream)
+                     : cudaSuccess;
+    }
+    template<class Master>
+    cudaError_t expand_and_run(const Master& master, Fp12* table, const uint8_t* scalars, size_t n) {
+        if (!stream) {
+            const auto err = sm9_expand_public(master, table);
+            return err == cudaSuccess ? run(scalars, table, n) : err;
+        }
+        std::unique_ptr<Fp12[]> powers(new (std::nothrow) Fp12[API_GT_TBL_LEN]);
+        if (!powers) return cudaErrorMemoryAllocation;
+        detail::public_window_table(detail::public_pairing(master), powers.get());
+        auto err = cudaMemcpyAsync(table, powers.get(), API_GT_TBL_LEN * sizeof(Fp12),
+                                   cudaMemcpyHostToDevice, stream);
+        if (err == cudaSuccess) err = run(scalars, table, n);
+        const auto sync = cudaStreamSynchronize(stream);
+        return err == cudaSuccess ? sync : err;
+    }
+    ~PreparedPowers() {
+        if (stream) (void)cudaStreamDestroy(stream);
+    }
+};
 
 __global__ void k_api_sm9_prep_ibs(const uint8_t* __restrict__ ppubs129,
                                    G2Affine* __restrict__ ppubs_aff_out,
@@ -578,6 +645,41 @@ __global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hi
     }
 }
 
+static __device__ __noinline__ void small_mul_g1(G1Jac& out, const G1Affine& p, const U256& k) {
+    G1Affine tbl[16];
+    g1_pm_pre_w5(tbl, &p, 1, 0);
+    U256 beta;
+    u256_load_const(beta, DC_FROB_V2);
+    unsigned __int128 a, b;
+    bool sign_a, sign_b;
+    glv_decompose_g1_tight(a, sign_a, b, sign_b, k);
+    G1JacW acc{};
+    g1w_set_inf(acc);
+    #pragma unroll 1
+    for (int w = 25; w >= 0; --w) {
+        if (!acc.inf) {
+            #pragma unroll 1
+            for (int j = 0; j < 5; ++j) g1w_dbl_nz(acc, acc);
+        }
+        #pragma unroll 1
+        for (int t = 0; t < 2; ++t) {
+            const int digit = t ? booth_w5_128(b, w, sign_b) : booth_w5_128(a, w, sign_a);
+            if (digit) {
+                G1Affine q = tbl[abs(digit) - 1];
+                if (t) fp_mul(q.x, q.x, beta);
+                if (digit < 0) fp_neg(q.y, q.y);
+                g1w_add_mixed_in(acc, acc, q);
+            }
+        }
+    }
+    if (acc.inf) g1_set_inf(out);
+    else {
+        out.inf = false;
+        out.X = acc.X; out.Z = acc.Z;
+        fp_half(out.Y, acc.W);
+    }
+}
+
 __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
                                    const Fp12* __restrict__ gt_tbl,
                                    const uint8_t* __restrict__ dsa65_list,
@@ -585,8 +687,8 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
                                    const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                    const uint8_t* __restrict__ r32_list,
                                    uint8_t* __restrict__ h32_out, uint8_t* __restrict__ s65_out,
-                                   uint8_t* __restrict__ retry_out, size_t n, bool coop = false) {
-    const Sm9Group group(coop);
+                                   uint8_t* __restrict__ retry_out, size_t n, bool coop = false, const Fp12* powers = nullptr) {
+    const Sm9Group group(coop && !powers);
     for (size_t i = group.first(); i < n; i += group.stride()) {
         if (group.flag(retry_out + i) == 0u) continue;
         G1Affine dsA;
@@ -600,7 +702,8 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
             continue;
         }
         Fp12 w;
-        if (coop) sm9_gt_power4(w, gt_tbl, r, group);
+        if (powers) w = powers[i];
+        else if (coop) sm9_gt_power4(w, gt_tbl, r, group);
         else if (gt_tbl) fp12_pow_gls_w5_tbl(w, gt_tbl, r);
         else        gt_exp_gls(w, *g_base, r);
         if (group.lane) continue;
@@ -609,7 +712,7 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
         sm9_h2_full(h, ptr, (int)lens[i], w);
         U256 l; fn_sub(l, r, h);
         if (u256_is_zero(l)) { retry_out[i] = 1u; continue; }
-        G1Jac jS; g1_scalar_mul_glv_jac(jS, dsA, l);
+        G1Jac jS; small_mul_g1(jS, dsA, l);
         if (jS.inf) { retry_out[i] = 2u; continue; }
         G1Affine S; g1_to_affine_ct(S, jS);
         sm9_u256_to_be(h32_out + i * 32, h);
@@ -672,7 +775,8 @@ __global__ void k_api_sm9_check_master(const uint8_t* encoded, Affine* mpk, int*
 // of each public row in parallel, plus the input to the final carry.
 static constexpr int G1_TABLE_POINTS = 64 * 8 + 1;
 __global__ void k_sm9_public_g1_expand(const G1Affine* bases, G1Affine* table) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = (t % 64) * 8 + t / 64;
     if (i == 0) table[512] = bases[64];
     const G1Affine p = bases[i / 8];
     const int k = i % 8 + 1;
@@ -698,44 +802,55 @@ static cudaError_t expand_public_g1(const G1Affine& master, G1Affine* table) {
     return cudaGetLastError();
 }
 
+// KA can overlap the fixed-base product with CPU generation of the
+// public row bases. Both passes validate r before accessing the per-lane
+// partial products. KEM and the low-memory KA path use a single pass.
+enum class G1Pass { Full, Fixed, Finish };
+
+// g1_set_inf stores Z=0; all finite Jacobians have Z!=0. Store only
+// coordinates so the two passes never exchange structure padding.
+struct G1Partial { U256 x, y, z; };
+static_assert(sizeof(G1Partial) == 3 * sizeof(U256));
+
 // [r]([H1(ID)]P1 + Ppub) = [r H1(ID) mod n]P1 + [r]Ppub.
 // A nonzero scalar preserves the infinity test on the original sum.
-// Two four-lane groups compute the products. Only their leaders exchange
-// Jacobians. The KEM retry byte stays set until its KDF also succeeds.
+// Each octet accumulates both products. Only lane zero writes final results.
+// The KEM retry byte stays set until its KDF also succeeds.
+template<G1Pass Pass = G1Pass::Full>
 __global__ void k_sm9_public_g1_batch(const G1Affine* table, const uint8_t* ids,
                                       const size_t* offs, const size_t* lens, const uint8_t* scalars,
-                                      uint8_t* points, uint8_t* status, size_t n, uint8_t hid) {
-    const Sm9Group group(true);
-    const size_t i = group.first() / 2;
+                                      uint8_t* points, uint8_t* status, size_t n, uint8_t hid,
+                                      G1Partial* partial = nullptr) {
+    const size_t i = (size_t(blockIdx.x) * blockDim.x + threadIdx.x) / 8;
     if (i >= n) return;
-    const bool upper = (threadIdx.x & 4) != 0;
+    const unsigned lane = threadIdx.x & 7u;
+    const unsigned mask = 0xffu << (threadIdx.x & 24u);
     U256 r;
     sm9_u256_from_be(r, scalars + 32 * i);
     if (u256_is_zero(r) || !sm9_u256_lt_const(r, DC_N)) {
-        if (!upper && !group.lane && hid == HID_EXCH) status[i] = 0;
+        if (!lane && hid == HID_EXCH) status[i] = 0;
         return;
     }
-    U256 k = r;
-    if (!upper) {
-        U256 h, t, r2;
+    G1Jac a;
+    if constexpr (Pass == G1Pass::Finish) {
+        const auto p = partial[8 * i + lane];
+        a = {p.x, p.y, p.z, u256_is_zero(p.z)};
+    } else {
+        U256 h, t, r2, k;
         sm9_h1_generic(h, lens[i] ? ids + offs[i] : nullptr, (int)lens[i], hid);
         u256_load_const(r2, DC_N_R2);
         fn_mul(t, h, r2);
         fn_mul(k, t, r);
+        g1_set_inf(a);
+        sm9_p1_accumulate<8>(a, k, lane);
+        if constexpr (Pass == G1Pass::Fixed) {
+            partial[8 * i + lane] = {a.X, a.Y, a.Z};
+            return;
+        }
     }
-    G1Jac a, b;
-    sm9_p1_mul4(a, k, group, upper ? table : SM9_P1_TABLE);
-    if (group.lane) return;
-    const unsigned mask = 0x11u << (threadIdx.x & 24);
-    #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        b.X.v[j] = __shfl_xor_sync(mask, a.X.v[j], 4, 8);
-        b.Y.v[j] = __shfl_xor_sync(mask, a.Y.v[j], 4, 8);
-        b.Z.v[j] = __shfl_xor_sync(mask, a.Z.v[j], 4, 8);
-    }
-    b.inf = __shfl_xor_sync(mask, int(a.inf), 4, 8) != 0;
-    if (upper) return;
-    g1_add(a, a, b);
+    sm9_g1_accumulate<4, 8>(a, r, lane, table);
+    sm9_g1_reduce<8>(a, lane, mask);
+    if (lane) return;
     if (a.inf) {
         status[i] = hid == HID_EXCH ? 0 : 2;
         return;
@@ -757,15 +872,49 @@ __device__ __forceinline__ void sm9_master_pairing(const G1Affine& P, const G2Af
     fill_gt_w5_tbl_block(table, g, 1);
 }
 
+// The four Frobenius components of the fixed P2 product are independent.
+// Reduce as (A0 + psi(A1)) + psi^2(A2 + psi(A3)).
+static __device__ __noinline__ void public_p2_mul(G2Jac& acc, const U256& h, Sm9Group group) {
+    uint32_t digits[13];
+    gls_decompose_4d_tight_w5(digits, h);
+    g2_set_inf(acc);
+    #pragma unroll 1
+    for (int w = 0; w < 13; ++w) {
+        const int d = (int)(int8_t)(digits[w] >> (8 * group.lane));
+        if (d) {
+            G2Affine pt = SM9_P2_TABLE[16 * w + abs(d) - 1];
+            if (d < 0) fp2_neg(pt.y, pt.y);
+            g2_add_mixed_in(acc, acc, pt);
+        }
+    }
+    #pragma unroll 1
+    for (int delta = 1; delta <= 2; ++delta) {
+        G2Jac peer;
+        peer.X = sm9_gt_sibling(acc.X, group.mask, delta);
+        peer.Y = sm9_gt_sibling(acc.Y, group.mask, delta);
+        peer.Z = sm9_gt_sibling(acc.Z, group.mask, delta);
+        peer.inf = __shfl_xor_sync(group.mask, int(acc.inf), delta, 4) != 0;
+        if ((group.lane & (2 * delta - 1)) == 0) {
+            g2_jac_frob1(peer);
+            if (delta == 2) g2_jac_frob1(peer);
+            g2_add(acc, acc, peer);
+        }
+    }
+}
+
 __device__ __noinline__ bool sm9_ibs_message_pair(Fp12& u, const G2Affine& Ppubs, const U256& h,
                                                  const uint8_t* sig, const uint8_t* id_ptr, int id_len,
-                                                 PairingInputs inputs = {}, size_t index = 0) {
+                                                 PairingInputs inputs = {}, size_t index = 0, bool multi = false) {
     if (u256_is_zero(h) || !sm9_u256_lt_const(h, DC_N)) return false;
     G1Affine S;
     if (!g1_from_bytes65_checked(S, sig)) return false;
     U256 h1; sm9_h1_generic(h1, id_ptr, id_len, HID_SIGN);
     G2Jac jP;
-    g2_mul_p2_gls_w5_tbl(jP, SM9_P2_TABLE, h1);
+    if (multi) {
+        const Sm9Group group(true);
+        public_p2_mul(jP, h1, group);
+        if (group.lane) return false;
+    } else g2_mul_p2_gls_w5_tbl(jP, SM9_P2_TABLE, h1);
     g2_add_mixed_in(jP, jP, Ppubs);
     if (jP.inf) return false;
     G2Affine P; g2_to_affine(P, jP);
@@ -786,12 +935,15 @@ __global__ void k_api_sm9_ibs_pairings(const G2Affine* ppubs, Fp12* table,
         if (!inputs.p) sm9_master_pairing(SM9_P1_TABLE[0], *ppubs, table);
         return;
     }
-    const size_t i = (size_t)(blockIdx.x - 1) * blockDim.x + threadIdx.x;
+    const Sm9Group group(inputs.p && n <= API_COOP_LIMIT);
+    const size_t i = ((size_t)(blockIdx.x - 1) * blockDim.x + threadIdx.x) / group.width;
     if (i >= n) return;
     U256 h; sm9_u256_from_be(h, h32 + i * 32);
     const uint8_t* id = lens[i] ? ids + offs[i] : nullptr;
     Fp12 u;
-    valid[i] = sm9_ibs_message_pair(u, *ppubs, h, s65 + i * 65, id, (int)lens[i], inputs, i);
+    const bool ok = sm9_ibs_message_pair(u, *ppubs, h, s65 + i * 65, id, (int)lens[i], inputs, i, group.width == 4);
+    if (group.lane) return;
+    valid[i] = ok;
     if (inputs.p) {
         if (!valid[i]) inputs.dummy(i);
     } else if (valid[i]) {
@@ -808,8 +960,8 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
                                      const size_t* __restrict__ msg_offs, const size_t* __restrict__ msg_lens,
                                      const uint8_t* __restrict__ h32_list,
                                      const uint8_t* __restrict__ s65_list,
-                                     uint8_t* __restrict__ valid_out, size_t n, const Fp12* pairs = nullptr, bool coop = false) {
-    const Sm9Group group(coop);
+                                     uint8_t* __restrict__ valid_out, size_t n, const Fp12* pairs = nullptr, bool coop = false, const Fp12* powers = nullptr) {
+    const Sm9Group group(coop && !powers);
     G2Affine Ppubs = *ppubs_aff;
     for (size_t i = group.first(); i < n; i += group.stride()) {
         U256 h; sm9_u256_from_be(h, h32_list + i * 32);
@@ -825,7 +977,8 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
             }
         }
         Fp12 t;
-        if (coop) sm9_gt_power4(t, gt_tbl, h, group);
+        if (powers) t = powers[i];
+        else if (coop) sm9_gt_power4(t, gt_tbl, h, group);
         else if (gt_tbl) fp12_pow_gls_w5_tbl(t, gt_tbl, h);
         else        gt_exp_gls(t, *g_base, h);
 
@@ -886,8 +1039,8 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
                                         const uint8_t* __restrict__ r32_list,
                                         int klen, uint8_t* __restrict__ c65_out,
                                         uint8_t* __restrict__ key_out,
-                                        uint8_t* __restrict__ retry_out, size_t n, bool staged = false, bool coop = false) {
-    const Sm9Group group(coop);
+                                        uint8_t* __restrict__ retry_out, size_t n, bool staged = false, bool coop = false, const Fp12* powers = nullptr) {
+    const Sm9Group group(coop && !powers);
     G1Affine Ppube = *ppube_aff;
     for (size_t i = group.first(); i < n; i += group.stride()) {
         if (group.flag(retry_out + i) != 1u) continue;
@@ -904,7 +1057,8 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
             continue;
         }
         Fp12 w;
-        if (coop) sm9_gt_power4(w, gt_tbl, r, group);
+        if (powers) w = powers[i];
+        else if (coop) sm9_gt_power4(w, gt_tbl, r, group);
         else if (gt_tbl) fp12_pow_gls_w5_tbl(w, gt_tbl, r);
         else        gt_exp_gls(w, *g_base, r);
 
@@ -1049,7 +1203,7 @@ __global__ void k_api_sm9_ka_pairings(const G1Affine* ppube, Fp12* table,
     if (u256_is_zero(r) || !sm9_u256_lt_const(r, DC_N)) return;
     if (scaled) {
         G1Jac jR;
-        g1_scalar_mul_glv_jac(jR, pR, r);
+        small_mul_g1(jR, pR, r);
         if (jR.inf) return;
         g1_to_affine_ct(pR, jR);
     }
@@ -1084,8 +1238,8 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
                                   const uint8_t* __restrict__ peer_ids,
                                   const size_t* __restrict__ peer_id_offs, const size_t* __restrict__ peer_id_lens,
                                   int klen, uint8_t* __restrict__ sk_out,
-                                  uint8_t* __restrict__ ok_out, size_t n, const Fp12* pairs, bool coop = false) {
-    const Sm9Group group(coop);
+                                  uint8_t* __restrict__ ok_out, size_t n, const Fp12* pairs, bool coop = false, const Fp12* powers = nullptr) {
+    const Sm9Group group(coop && !powers);
     for (size_t i = group.first(); i < n; i += group.stride()) {
         G2Affine de; G1Affine sR, pR;
         const bool valid = pairs
@@ -1106,7 +1260,8 @@ __global__ void k_api_sm9_ka_skey(int is_initiator, const Fp12* __restrict__ g_b
         Fp12 g1, g2, g3;
         if (pairs) {
             Fp12 local;
-            if (coop) sm9_gt_power4(local, gt_tbl, r, group);
+            if (powers) local = powers[i];
+            else if (coop) sm9_gt_power4(local, gt_tbl, r, group);
             else      fp12_pow_gls_w5_tbl(local, gt_tbl, r);
             if (group.lane) continue;
             g1 = is_initiator ? local : pairs[i];
@@ -1174,7 +1329,7 @@ static bool sm9_sample_csprng_scalar(uint8_t out32[32]) {
     return false;
 }
 
-static bool sm9_sample_csprng_scalars(uint8_t* dst, size_t n) {
+static bool sm9_sample_range(uint8_t* dst, size_t n) {
     if (n == 0) return true;
     if (!fill_csprng_bytes(dst, n * 32)) return false;
     if (n < 32) {
@@ -1203,6 +1358,39 @@ static bool sm9_sample_csprng_scalars(uint8_t* dst, size_t n) {
         }
     }
     return true;
+}
+
+// Partition fresh OS draws into disjoint ranges. Each range still uses the
+// same rejection checks, retry bound and local wipe. The caller drains the
+// queue too, so an unavailable helper never leaves an unfilled range.
+static bool sm9_sample_csprng_scalars(uint8_t* dst, size_t n) {
+#if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
+    if (n >= 512) {
+        cuda_team::Team team;
+        if (team.claim(2)) {
+            constexpr size_t chunk = 128;
+            std::atomic<size_t> next{0};
+            std::atomic<bool> ok{true};
+            auto fill = [&]() noexcept {
+                for (;;) {
+                    const auto off = next.fetch_add(chunk, std::memory_order_relaxed);
+                    if (off >= n) return;
+                    if (!sm9_sample_range(dst + 32 * off, std::min(n - off, chunk))) {
+                        ok.store(false, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            };
+            auto run = [](void* p) noexcept { (*static_cast<decltype(fill)*>(p))(); };
+            team.submit_optional(0, run, &fill);
+            team.submit_optional(1, run, &fill);
+            fill();
+            team.cancel_or_join();
+            return ok.load(std::memory_order_relaxed);
+        }
+    }
+#endif
+    return sm9_sample_range(dst, n);
 }
 
 static bool sm9_checked_span_end(const size_t* offs, const size_t* lens, size_t n, size_t& out_bytes) {
@@ -1312,27 +1500,33 @@ bool sm9_ibs_keygen_batch_cuda(const uint8_t ks32[32],
     if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes)) return false;
     if (id_bytes > 0 && !ids) return false;
 
-    CudaBuffer<uint8_t> d_k(true), d_ids, d_out(true);
-    CudaBuffer<size_t> d_off, d_len;
-    CudaBuffer<int> d_err;
-    if ((d_k.alloc(32) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) || (d_out.alloc(n * 65) != cudaSuccess) || (d_err.alloc(1) != cudaSuccess)) return false;
-    GUOMI_CUDA_TRY(cudaMemsetAsync(d_err.get(), 0, sizeof(int)));
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k.get(), ks32, 32, cudaMemcpyHostToDevice));
+    // One allocation for the fixed-size fields, scrubbed as a unit.
+    constexpr size_t stride = 2 * sizeof(size_t) + 65;
+    if (n > (SIZE_MAX - 32 - sizeof(int)) / stride) return false;
+    CudaBuffer<uint8_t> fields(true), d_ids;
+    GUOMI_CUDA_TRY(fields.alloc(n * stride + 32 + sizeof(int)));
+    uint8_t* d_k = fields.get();
+    auto* d_off = reinterpret_cast<size_t*>(d_k + 32);
+    auto* d_len = d_off + n;
+    auto* d_err = reinterpret_cast<int*>(d_len + n);
+    auto* d_out = reinterpret_cast<uint8_t*>(d_err + 1);
+    GUOMI_CUDA_TRY(cudaMemsetAsync(d_err, 0, sizeof(int)));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k, ks32, 32, cudaMemcpyHostToDevice));
     if (id_bytes) {
         if ((d_ids.alloc(id_bytes) != cudaSuccess)) return false;
         GUOMI_CUDA_TRY(cudaMemcpyAsync(d_ids.get(), ids, id_bytes, cudaMemcpyHostToDevice));
     }
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off, id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len, id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     const bool coop = n <= API_COOP_LIMIT;
     k_api_sm9_ibs_keygen<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
-        d_k.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n, coop);
+        d_k, d_ids.get(), d_off, d_len, d_out, d_err, n, coop);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_err = 0;
-    GUOMI_CUDA_TRY(cudaMemcpy(&h_err, d_err.get(), sizeof(int), cudaMemcpyDeviceToHost));
+    GUOMI_CUDA_TRY(cudaMemcpy(&h_err, d_err, sizeof(int), cudaMemcpyDeviceToHost));
     if (h_err != 0) return false;
-    GUOMI_CUDA_TRY(cudaMemcpy(dsa65_out, d_out.get(), n * 65, cudaMemcpyDeviceToHost));
+    GUOMI_CUDA_TRY(cudaMemcpy(dsa65_out, d_out, n * 65, cudaMemcpyDeviceToHost));
     return true;
 }
 
@@ -1395,6 +1589,9 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
     if (!sm9_checked_span_end(msg_offsets, msg_lengths, n, msg_bytes)) return false;
     if (msg_bytes > 0 && !msgs) return false;
 
+    if constexpr (detail::host_pairing_available) {
+        if (n >= 512) detail::prepare_public_workers();
+    }
     CudaBuffer<uint8_t> d_mpk;
     CudaBuffer<Fp12> d_g, d_gt_tbl;
     CudaBuffer<int> d_ok;
@@ -1441,15 +1638,18 @@ bool sm9_ibs_sign_batch_cuda(const uint8_t ppubs129[129], const uint8_t* dsa65_l
         if (host_pair) GUOMI_CUDA_TRY(sm9_expand_public(master, d_gt_tbl.get()));
     }
 
+    PreparedPowers pre;
+    if (use_gt_tbl && !pre.prepare(n)) return false;
     std::vector<uint8_t> h_ret(n, 1u);
     bool success = false;
     int max_attempts = optional_r32 ? 1 : 8;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (cudaMemcpyAsync(d_r.get(), h_r.data(), n * 32, cudaMemcpyHostToDevice) != cudaSuccess) break;
         const bool coop = use_gt_tbl && n <= API_COOP_LIMIT;
-        k_api_sm9_ibs_sign<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
+        if (coop && pre.run(d_r.get(), d_gt_tbl.get(), n) != cudaSuccess) break;
+        k_api_sm9_ibs_sign<<<sm9_grid_dim(n, coop && !pre.get() ? 8 : 32), 32>>>(
             d_g.get(), d_gt_tbl.get(), d_dsa.get(), d_msgs.get(), d_off.get(), d_len.get(),
-            d_r.get(), d_h.get(), d_s.get(), d_ret.get(), n, coop);
+            d_r.get(), d_h.get(), d_s.get(), d_ret.get(), n, coop, pre.get());
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) break;
         if (cudaMemcpy(h_ret.data(), d_ret.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) break;
         bool any_retry = false, hard_err = false;
@@ -1543,24 +1743,26 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
 
     SmallPairingBatch batch;
     if (host_check && !batch.prepare(n, d_pairs.get())) return false;
+    PreparedPowers pre;
+    if (batch.result && !pre.prepare(n)) return false;
     if (parallel) {
-        k_api_sm9_ibs_pairings<<<sm9_grid_dim(n, 32) + 1, 32>>>(
+        k_api_sm9_ibs_pairings<<<sm9_grid_dim(n, batch.result && n <= API_COOP_LIMIT ? 8 : 32) + 1, 32>>>(
             d_ppubs_aff.get(), d_gt_tbl.get(), d_ids.get(), d_ioff.get(), d_ilen.get(),
             d_h.get(), d_s.get(), d_v.get(), d_pairs.get(), n, batch.inputs);
         GUOMI_CUDA_TRY(cudaGetLastError());
         if constexpr (detail::host_pairing_available) {
             if (batch.result) {
                 GUOMI_CUDA_TRY(batch.run());
-                GUOMI_CUDA_TRY(sm9_expand_public(master, d_gt_tbl.get()));
+                GUOMI_CUDA_TRY(pre.expand_and_run(master, d_gt_tbl.get(), d_h.get(), n));
             }
         }
     }
     const bool coop = parallel && n <= API_COOP_LIMIT;
-    k_api_sm9_ibs_verify<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
+    k_api_sm9_ibs_verify<<<sm9_grid_dim(n, coop && !pre.get() ? 8 : 32), 32>>>(
         d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(),
         d_ids.get(), d_ioff.get(), d_ilen.get(),
         d_msgs.get(), d_moff.get(), d_mlen.get(),
-        d_h.get(), d_s.get(), d_v.get(), n, d_pairs.get(), coop);
+        d_h.get(), d_s.get(), d_v.get(), n, d_pairs.get(), coop, pre.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_v.get(), n, cudaMemcpyDeviceToHost));
@@ -1581,6 +1783,9 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     if (!sm9_checked_span_end(id_offsets, id_lengths, n, id_bytes)) return false;
     if (id_bytes > 0 && !ids) return false;
 
+    if constexpr (detail::host_pairing_available) {
+        if (n >= 512) detail::prepare_public_workers();
+    }
     CudaBuffer<uint8_t> d_mpk;
     CudaBuffer<G1Affine> d_ppube_aff;
     CudaBuffer<Fp12> d_g, d_gt_tbl;
@@ -1627,6 +1832,8 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
 
     CudaBuffer<G1Affine> windows;
     if (host_pair && !sm9_prepare_g1_windows(windows, n)) return false;
+    PreparedPowers pre;
+    if (parallel && !pre.prepare(n)) return false;
     std::vector<uint8_t> h_ret(n, 1u);
     bool success = false;
     int max_attempts = optional_r32 ? 1 : 8;
@@ -1650,10 +1857,11 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
             }
         }
         const bool coop = staged && n <= API_COOP_LIMIT;
-        k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
+        if (coop && pre.run(d_r.get(), d_gt_tbl.get(), n) != cudaSuccess) break;
+        k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, coop && !pre.get() ? 8 : 32), 32>>>(
             d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(),
             d_ids.get(), d_off.get(), d_len.get(), d_r.get(), (int)klen,
-            d_c.get(), d_k.get(), d_ret.get(), n, staged, coop);
+            d_c.get(), d_k.get(), d_ret.get(), n, staged, coop, coop ? pre.get() : nullptr);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) break;
         if (cudaMemcpy(h_ret.data(), d_ret.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) break;
         bool any_retry = false, hard_err = false;
@@ -1733,11 +1941,24 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
     if (!sm9_checked_span_end(peer_id_offsets, peer_id_lengths, n, id_bytes)) return false;
     if (id_bytes > 0 && !peer_ids) return false;
 
-    CudaBuffer<uint8_t> d_mpk, d_ids, d_r(true), d_out, d_ok;
-    CudaBuffer<size_t> d_off, d_len;
-    if ((d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) ||
-        (d_r.alloc(n * 32) != cudaSuccess) || (d_out.alloc(n * 65) != cudaSuccess) || (d_ok.alloc(n) != cudaSuccess)) return false;
+    constexpr size_t stride = 2 * sizeof(size_t) + 32 + 65 + 1;
+    if (n > SIZE_MAX / stride) return false;
+    CudaBuffer<uint8_t> fields(true), d_mpk, d_ids;
     if (id_bytes) GUOMI_CUDA_TRY(d_ids.alloc(id_bytes));
+    // Reserve at most 768 KiB for the eight partial points per scalar.
+    size_t extra = (detail::host_pairing_available && n <= API_COOP_LIMIT) ? n * 8 * sizeof(G1Partial) : 0;
+    if (extra) {
+        const auto err = fields.alloc(n * stride + extra);
+        if (err == cudaErrorMemoryAllocation) extra = 0;
+        else if (err != cudaSuccess) return false;
+    }
+    if (!extra) GUOMI_CUDA_TRY(fields.alloc(n * stride));
+    auto* partial = extra ? reinterpret_cast<G1Partial*>(fields.get()) : nullptr;
+    auto* d_off = reinterpret_cast<size_t*>(fields.get() + extra);
+    auto* d_len = d_off + n;
+    auto* d_r = reinterpret_cast<uint8_t*>(d_len + n);
+    auto* d_out = d_r + n * 32;
+    auto* d_ok = d_out + n * 65;
     CudaBuffer<G1Affine> windows;
     if (!sm9_prepare_g1_windows(windows, n)) return false;
     G1Affine master;
@@ -1749,26 +1970,35 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
         GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65, 65, cudaMemcpyHostToDevice));
     }
     if (id_bytes) GUOMI_CUDA_TRY(cudaMemcpyAsync(d_ids.get(), peer_ids, id_bytes, cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_r.get(),   r32_list,        n * 32,             cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off, peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len, peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpyAsync(d_r,   r32_list,        n * 32,             cudaMemcpyHostToDevice));
 
     const bool coop = n <= API_COOP_LIMIT;
     if (windows) {
+        if (partial) {
+            k_sm9_public_g1_batch<G1Pass::Fixed><<<sm9_grid_dim(n, 4), 32>>>(
+                nullptr, d_ids.get(), d_off, d_len, d_r, nullptr, d_ok, n, HID_EXCH, partial);
+            GUOMI_CUDA_TRY(cudaGetLastError());
+        }
         GUOMI_CUDA_TRY(expand_public_g1(master, windows.get()));
-        k_sm9_public_g1_batch<<<sm9_grid_dim(n, 4), 32>>>(
-            windows.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n, HID_EXCH);
+        if (partial)
+            k_sm9_public_g1_batch<G1Pass::Finish><<<sm9_grid_dim(n, 4), 32>>>(
+                windows.get(), nullptr, nullptr, nullptr, d_r, d_out, d_ok, n, HID_EXCH, partial);
+        else
+            k_sm9_public_g1_batch<<<sm9_grid_dim(n, 4), 32>>>(
+                windows.get(), d_ids.get(), d_off, d_len, d_r, d_out, d_ok, n, HID_EXCH);
     } else {
         k_api_sm9_ka_msg_exch<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
-            d_mpk.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n, coop);
+            d_mpk.get(), d_ids.get(), d_off, d_len, d_r, d_out, d_ok, n, coop);
     }
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     std::vector<uint8_t> h_ok(n);
-    GUOMI_CUDA_TRY(cudaMemcpy(h_ok.data(), d_ok.get(), n, cudaMemcpyDeviceToHost));
+    GUOMI_CUDA_TRY(cudaMemcpy(h_ok.data(), d_ok, n, cudaMemcpyDeviceToHost));
     bool all_ok = true;
     for (uint8_t v : h_ok) if (!v) all_ok = false;
-    if (all_ok) GUOMI_CUDA_TRY(cudaMemcpy(r_pt65_out, d_out.get(), n * 65, cudaMemcpyDeviceToHost));
+    if (all_ok) GUOMI_CUDA_TRY(cudaMemcpy(r_pt65_out, d_out, n * 65, cudaMemcpyDeviceToHost));
     return all_ok;
 }
 
@@ -1848,6 +2078,8 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
         if (batch.result)
             GUOMI_CUDA_TRY(cudaMemcpy(&master, d_ppube.get(), sizeof(master), cudaMemcpyDeviceToHost));
     }
+    PreparedPowers pre;
+    if (batch.result && !pre.prepare(n, true)) return false;
     if (parallel) {
         k_api_sm9_ka_pairings<<<sm9_grid_dim(n, 32) * (coop ? 2 : 1) + 1, 32>>>(
             d_ppube.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
@@ -1856,14 +2088,14 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
         if constexpr (detail::host_pairing_available) {
             if (batch.result) {
                 GUOMI_CUDA_TRY(batch.run());
-                GUOMI_CUDA_TRY(sm9_expand_public(master, d_gt_tbl.get()));
+                GUOMI_CUDA_TRY(pre.expand_and_run(master, d_gt_tbl.get(), d_r.get(), n));
             }
         }
     }
-    k_api_sm9_ka_skey<<<sm9_grid_dim(n, coop ? 8 : 32), 32>>>(
+    k_api_sm9_ka_skey<<<sm9_grid_dim(n, coop && !pre.get() ? 8 : 32), 32>>>(
         is_initiator ? 1 : 0, d_g.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
         d_sids.get(), d_soff.get(), d_slen.get(), d_pids.get(), d_poff.get(), d_plen.get(),
-        (int)klen, d_sk.get(), d_res.get(), n, d_pairs.get(), coop);
+        (int)klen, d_sk.get(), d_res.get(), n, d_pairs.get(), coop, pre.get());
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     std::vector<uint8_t> h_res(n);
