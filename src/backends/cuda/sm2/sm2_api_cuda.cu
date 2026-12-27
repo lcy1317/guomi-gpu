@@ -98,7 +98,22 @@ struct Sm2Sm3Dev {
         if (pos == 64) { sm2_sm3_compress_blk(V, blk); pos = 0; }
     }
     __device__ __forceinline__ void update(const uint8_t* p, size_t len) {
-        for (size_t i = 0; i < len; ++i) update_byte(p[i]);
+        // Fill the current block before compressing. Different ID lengths
+        // can then reach compression together within the same warp.
+        total += len;
+        while (len) {
+            const int room = 64 - pos;
+            const int take = len < (size_t)room ? (int)len : room;
+            #pragma unroll 4
+            for (int i = 0; i < take; ++i) blk[pos + i] = p[i];
+            pos += take;
+            p += take;
+            len -= take;
+            if (pos == 64) {
+                sm2_sm3_compress_blk(V, blk);
+                pos = 0;
+            }
+        }
     }
     __device__ __forceinline__ void finish(uint8_t out[32]) {
         uint64_t bitlen = total * 8ULL;
@@ -251,6 +266,55 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
     }
 }
 
+__device__ __forceinline__ bool sm2_verify_inputs(const uint8_t* pub64, const uint8_t* dgst32,
+                                                   const uint8_t* sig64, size_t idx, Affine& PA,
+                                                   U256& e, U256& r, U256& s, U256& t) {
+    U256 px, py, zero = {{0,0,0,0,0,0,0,0}};
+    u256_from_be_dev(px, pub64  + idx * 64);
+    u256_from_be_dev(py, pub64  + idx * 64 + 32);
+    u256_from_be_dev(e,  dgst32 + idx * 32);
+    u256_from_be_dev(r,  sig64  + idx * 64);
+    u256_from_be_dev(s,  sig64  + idx * 64 + 32);
+
+    // GB/T 32918.2 Step B1-B2 + strict public key on-curve validation
+    if (!u256_lt_const(px, DC_SM2_P) || !u256_lt_const(py, DC_SM2_P)) return false;
+    if (u256_is_zero(r) || !u256_lt_const(r, DC_SM2_N)) return false;
+    if (u256_is_zero(s) || !u256_lt_const(s, DC_SM2_N)) return false;
+    fp_to_mont(PA.x, px); fp_to_mont(PA.y, py);
+    if (!sm2_point_on_curve_mont(PA)) return false;
+
+    fn_add(t, r, s);
+    if (u256_is_zero(t)) return false;
+    if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
+
+    return true;
+}
+
+__device__ __forceinline__ uint8_t sm2_verify_sum(const Jac& tPA, const Jac& sG,
+                                                  const U256& r, const U256& e) {
+    U256 VX, VZ; bool Vinf = false;
+    sm2_add_jac_w_xonly(VX, VZ, Vinf, tPA, sG);
+    if (Vinf || u256_is_zero(VZ)) return 0u;
+
+    // Guarded zero-inversion check: x1 == x_exp OR (x_exp < p - n && x1 == x_exp + n)
+    U256 x_exp, x_exp_m, z2, rhs, diff;
+    fn_sub(x_exp, r, e);
+    fp_to_mont(x_exp_m, x_exp);
+    fp_sqr(z2, VZ);
+    fp_mul(rhs, x_exp_m, z2);
+    fp_sub(diff, VX, rhs);
+    if (u256_is_zero(diff)) return 1u;
+    if (u256_lt_const(x_exp, DC_SM2_P_MINUS_N)) {
+        U256 n_u, n_m; u256_load(n_u, DC_SM2_N);
+        fp_to_mont(n_m, n_u);
+        fp_add(x_exp_m, x_exp_m, n_m);
+        fp_mul(rhs, x_exp_m, z2);
+        fp_sub(diff, VX, rhs);
+        return u256_is_zero(diff) ? 1u : 0u;
+    }
+    return 0u;
+}
+
 __global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
                                  const uint8_t* __restrict__ dgst32,
                                  const uint8_t* __restrict__ sig64,
@@ -258,51 +322,77 @@ __global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
-        U256 px, py, e, r, s, zero = {{0,0,0,0,0,0,0,0}};
-        u256_from_be_dev(px, pub64  + idx * 64);
-        u256_from_be_dev(py, pub64  + idx * 64 + 32);
-        u256_from_be_dev(e,  dgst32 + idx * 32);
-        u256_from_be_dev(r,  sig64  + idx * 64);
-        u256_from_be_dev(s,  sig64  + idx * 64 + 32);
-
-        // GB/T 32918.2 Step B1-B2 + strict public key on-curve validation
-        if (!u256_lt_const(px, DC_SM2_P) || !u256_lt_const(py, DC_SM2_P)) { valid_out[idx] = 0u; continue; }
-        if (u256_is_zero(r) || !u256_lt_const(r, DC_SM2_N)) { valid_out[idx] = 0u; continue; }
-        if (u256_is_zero(s) || !u256_lt_const(s, DC_SM2_N)) { valid_out[idx] = 0u; continue; }
-        Affine PA; fp_to_mont(PA.x, px); fp_to_mont(PA.y, py);
-        if (!sm2_point_on_curve_mont(PA)) { valid_out[idx] = 0u; continue; }
-
-        U256 t; fn_add(t, r, s);
-        if (u256_is_zero(t)) { valid_out[idx] = 0u; continue; }
-        if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
-
+        U256 e, r, s, t;
+        Affine PA;
+        if (!sm2_verify_inputs(pub64, dgst32, sig64, idx, PA, e, r, s, t)) {
+            valid_out[idx] = 0u;
+            continue;
+        }
         // Compute [s]G (fast 8-bit comb, W=2Y) + [t]PA (w=5 unknown mul -> W=2Y) with ZERO fp_inv!
         Jac sG, tPA;
         sm2_comb_mul_g_w(sG, s);
         sm2_unknown_mul_jac(tPA, PA, t);
         if (!tPA.inf) fp_dbl(tPA.Y, tPA.Y);
-        U256 VX, VZ; bool Vinf = false;
-        sm2_add_jac_w_xonly(VX, VZ, Vinf, tPA, sG);
-        if (Vinf || u256_is_zero(VZ)) { valid_out[idx] = 0u; continue; }
+        valid_out[idx] = sm2_verify_sum(tPA, sG, r, e);
+    }
+}
 
-        // Guarded zero-inversion check: x1 == x_exp OR (x_exp < p - n && x1 == x_exp + n)
-        U256 x_exp, x_exp_m, z2, rhs, diff;
-        fn_sub(x_exp, r, e);
-        fp_to_mont(x_exp_m, x_exp);
-        fp_sqr(z2, VZ);
-        fp_mul(rhs, x_exp_m, z2);
-        fp_sub(diff, VX, rhs);
-        if (u256_is_zero(diff)) { valid_out[idx] = 1u; continue; }
-        if (u256_lt_const(x_exp, DC_SM2_P_MINUS_N)) {
-            U256 n_u, n_m; u256_load(n_u, DC_SM2_N);
-            fp_to_mont(n_m, n_u);
-            fp_add(x_exp_m, x_exp_m, n_m);
-            fp_mul(rhs, x_exp_m, z2);
-            fp_sub(diff, VX, rhs);
-            valid_out[idx] = u256_is_zero(diff) ? 1u : 0u;
+// One block handles 128 signatures. The first four warps validate inputs
+// and compute [r+s]PA while the other four compute the independent [s]G.
+// Every thread reaches the barrier, including invalid and partial tiles.
+constexpr unsigned SM2_VERIFY_TILE = 128u;
+
+__global__ __launch_bounds__(2 * SM2_VERIFY_TILE)
+void k_sm2_verify_paired(const uint8_t* __restrict__ pub64,
+                         const uint8_t* __restrict__ dgst32,
+                         const uint8_t* __restrict__ sig64,
+                         uint8_t* __restrict__ valid_out, size_t n) {
+    __shared__ Jac fixed[SM2_VERIFY_TILE];
+    const unsigned lane = threadIdx.x % SM2_VERIFY_TILE;
+    const size_t idx = (size_t)blockIdx.x * SM2_VERIFY_TILE + lane;
+    U256 e, r;
+    Jac tPA;
+    bool ready = false;
+    if (idx < n) {
+        if (threadIdx.x < SM2_VERIFY_TILE) {
+            U256 s, t;
+            Affine PA;
+            ready = sm2_verify_inputs(pub64, dgst32, sig64, idx, PA, e, r, s, t);
+            if (ready) {
+                sm2_unknown_mul_jac(tPA, PA, t);
+                if (!tPA.inf) fp_dbl(tPA.Y, tPA.Y);
+            } else {
+                valid_out[idx] = 0u;
+            }
         } else {
-            valid_out[idx] = 0u;
+            U256 s;
+            u256_from_be_dev(s, sig64 + idx * 64u + 32u);
+            if (!u256_is_zero(s) && u256_lt_const(s, DC_SM2_N)) {
+                Jac sG;
+                sm2_comb_mul_g_w(sG, s);
+                fixed[lane] = sG;
+            }
         }
+    }
+    __syncthreads();
+    if (ready) {
+        const Jac sG = fixed[lane];
+        valid_out[idx] = sm2_verify_sum(tPA, sG, r, e);
+    }
+}
+
+static void launch_sm2_verify(const uint8_t* pub64, const uint8_t* dgst32, const uint8_t* sig64,
+                              uint8_t* valid_out, size_t n, const GpuHwInfo& hw, cudaStream_t stream) {
+    // On SM 12.0 the paired kernel fits one block per SM. Once the batch
+    // needs another wave, keep the denser one-thread-per-signature path.
+    const size_t tiles = (n + SM2_VERIFY_TILE - 1u) / SM2_VERIFY_TILE;
+    if (hw.cc_major == 12 && hw.cc_minor == 0 && tiles <= (size_t)hw.num_sms) {
+        k_sm2_verify_paired<<<(unsigned)tiles, 2 * SM2_VERIFY_TILE, 0, stream>>>(
+            pub64, dgst32, sig64, valid_out, n);
+    } else {
+        size_t grid = std::min<size_t>((n + 31u) / 32u, (size_t)hw.num_sms * 32u);
+        if (grid == 0) grid = 1;
+        k_sm2_verify_api<<<(unsigned)grid, 32, 0, stream>>>(pub64, dgst32, sig64, valid_out, n);
     }
 }
 
@@ -436,10 +526,7 @@ bool verify_digests_batch_cuda(const uint8_t* pubkeys64, const uint8_t* digests3
     GUOMI_CUDA_TRY(cudaMemcpy(d_pub.get(),  pubkeys64, n * 64u, cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpy(d_dgst.get(), digests32, n * 32u, cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpy(d_sig.get(),  sigs64,    n * 64u, cudaMemcpyHostToDevice));
-    int sms = query_gpu_hw_info().num_sms;
-    size_t grid = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
-    if (grid == 0) grid = 1;
-    k_sm2_verify_api<<<(unsigned)grid, 32>>>(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
+    launch_sm2_verify(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n, query_gpu_hw_info(), nullptr);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_ok.get(), n, cudaMemcpyDeviceToHost));
@@ -752,17 +839,15 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_mlen, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    int sms = query_gpu_hw_info().num_sms;
-    size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)sms * 32u);
+    const auto hw = query_gpu_hw_info();
+    size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)hw.num_sms * 32u);
     if (grid_m == 0) grid_m = 1;
     k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
         d_pub, d_ids, d_ioff, d_ilen, d_msgs, d_moff, d_mlen, d_dgst, n);
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    size_t grid_v = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
-    if (grid_v == 0) grid_v = 1;
-    k_sm2_verify_api<<<(unsigned)grid_v, 32, 0, stream>>>(d_pub, d_dgst, d_sig, d_ok, n);
+    launch_sm2_verify(d_pub, d_dgst, d_sig, d_ok, n, hw, stream);
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 

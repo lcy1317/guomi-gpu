@@ -407,7 +407,7 @@ __device__ __forceinline__ int api_sm3_swiz4(int i) {
 // where len >= 128, (len % 128) == 0, offsets[i] == i * len, and d_msgs is 32B-aligned (cudaMalloc/align256).
 // MODE: 0 = Full-Msg SM3, 1 = Shared-Key SM3-HMAC, 2 = Multi-Key SM3-HMAC (all key_lengths <= 64).
 // Single call site to api_sm3_compress_reg -> 0 bytes stack, 0 spills, 16 KiB SMEM (6 blocks/SM on sm_120)!
-template <int MODE>
+template <int MODE, bool Packed32 = false>
 __global__ __launch_bounds__(128, 6)
 void k_sm3_api_uniform_128b(Sm3HmacKeyState key_st,
                             const uint8_t* __restrict__ keys,
@@ -453,8 +453,13 @@ void k_sm3_api_uniform_128b(Sm3HmacKeyState key_st,
         const uint8_t* kptr = nullptr;
         size_t klen = 0u;
         if (MODE == 2 && active) {
-            klen = key_lengths[idx];
-            kptr = (klen > 0u && keys) ? (keys + key_offsets[idx]) : nullptr;
+            if constexpr (Packed32) {
+                klen = 32u;
+                kptr = keys + idx * 32u;
+            } else {
+                klen = key_lengths[idx];
+                kptr = (klen > 0u && keys) ? (keys + key_offsets[idx]) : nullptr;
+            }
         }
 
         uint32_t W[16];
@@ -590,12 +595,14 @@ Status validate_sm3_spans(const uint8_t* msgs, const size_t* offsets,
 
 Status validate_sm3_key_spans(const uint8_t* keys, const size_t* key_offsets,
                               const size_t* key_lengths, size_t n_msgs, size_t& max_end_out,
-                              bool* all_le64_out = nullptr) {
+                              bool* all_le64_out = nullptr, bool* packed32_out = nullptr) {
     max_end_out = 0;
     if (all_le64_out) *all_le64_out = true;
+    if (packed32_out) *packed32_out = true;
     if (!key_offsets || !key_lengths) return Status::InvalidArg;
     if (n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
     for (size_t i = 0; i < n_msgs; ++i) {
+        if (packed32_out && (key_lengths[i] != 32u || key_offsets[i] != i * 32u)) *packed32_out = false;
         if (key_lengths[i] >= (1ULL << 61)) return Status::Overflow;
         if (key_lengths[i] > 64u && all_le64_out) *all_le64_out = false;
         if (key_lengths[i] > 0) {
@@ -617,7 +624,7 @@ static bool sm3_pipeline_batch(size_t count, size_t bytes) {
     return count >= 2 * SM3_CHUNK_MESSAGES && bytes >= 16u * 1024u * 1024u;
 }
 
-template<int Mode>
+template<int Mode, bool Packed32 = false>
 static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
                                  uint8_t* out, const Sm3HmacKeyState& key,
                                  const uint8_t* keys = nullptr, const size_t* koff = nullptr,
@@ -637,8 +644,8 @@ static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
         uint8_t* input = d_msgs.get() + slot * SM3_CHUNK_MESSAGES * len;
         err = cudaMemcpyAsync(input, msgs + first * len, count * len, cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) break;
-        k_sm3_api_uniform_128b<Mode><<<(unsigned)((count + 127) / 128), 128, 0, stream>>>(
-            key, keys, koff ? koff + first : nullptr, klen ? klen + first : nullptr,
+        k_sm3_api_uniform_128b<Mode, Packed32><<<(unsigned)((count + 127) / 128), 128, 0, stream>>>(
+            key, Packed32 ? keys + first * 32u : keys, koff ? koff + first : nullptr, klen ? klen + first : nullptr,
             input, len, d_out.get() + first * 32u, count);
         err = cudaGetLastError();
         if (err != cudaSuccess) break;
@@ -974,8 +981,8 @@ bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, c
                                uint8_t* macs32_out, size_t n_msgs) {
     if (n_msgs == 0) return true;
     size_t max_key_end = 0, max_msg_end = 0, u_len = 0;
-    bool all_k_le64 = true, u128 = false;
-    if (validate_sm3_key_spans(keys, key_offsets, key_lengths, n_msgs, max_key_end, &all_k_le64) != Status::Ok) return false;
+    bool all_k_le64 = true, u128 = false, packed32 = false;
+    if (validate_sm3_key_spans(keys, key_offsets, key_lengths, n_msgs, max_key_end, &all_k_le64, &packed32) != Status::Ok) return false;
     if (validate_sm3_spans(msgs, msg_offsets, msg_lengths, macs32_out, n_msgs, max_msg_end, &u128, &u_len, (1ULL << 61) - 64ULL) != Status::Ok)
         return false;
     const bool fast_mk = u128 && all_k_le64;
@@ -987,6 +994,10 @@ bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, c
         GUOMI_CUDA_TRY(d_keys.alloc(max_key_end));
         GUOMI_CUDA_TRY(cudaMemcpy(d_keys.get(), keys, max_key_end, cudaMemcpyHostToDevice));
     }
+    // Contiguous 32-byte keys have an implicit stride. No device key-span
+    // arrays are needed, including when the final chunk is incomplete.
+    if (fast_mk && packed32 && sm3_pipeline_batch(n_msgs, max_msg_end))
+        return sm3_uniform_pipeline<2, true>(msgs, u_len, n_msgs, macs32_out, Sm3HmacKeyState{}, d_keys.get());
     GUOMI_CUDA_TRY(d_koff.alloc(n_msgs));
     GUOMI_CUDA_TRY(d_klen.alloc(n_msgs));
     GUOMI_CUDA_TRY(cudaMemcpy(d_koff.get(), key_offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));

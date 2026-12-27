@@ -11,6 +11,9 @@
 #endif
 #ifdef GUOMI_ENABLE_SM2
 #include "guomi_gpu/sm2.h"
+#ifdef GUOMI_ENABLE_CUDA
+#include <cuda_runtime_api.h>
+#endif
 #endif
 #ifdef GUOMI_ENABLE_SM9
 #include "guomi_gpu/sm9.h"
@@ -388,6 +391,21 @@ static bool test_sm3_workspace_and_dispatch() {
         CHECK(sm3::hmac_messages_batch_cuda(msgs.data(), 16, packed.data(), offs.data(), lens.data(),
                                             out.data(), count) && ref == out, "HMAC partial warp");
         std::vector<size_t> key_lens(count, 32u);
+        if (count > 32768u) {
+            std::vector<size_t> key_off(count);
+            for (size_t i = 0; i < count; ++i) key_off[i] = 32 * i;
+            // First run with a fixed stride, then break it only at the
+            // last message to exercise the general path on the same batch.
+            for (size_t last : {32u * (count - 1u), size_t(0)}) {
+                key_off.back() = last;
+                CHECK(sm3::hmac_multi_key_batch_cpu(packed.data(), key_off.data(), key_lens.data(),
+                                                     packed.data(), offs.data(), lens.data(), ref.data(),
+                                                     count) == Status::Ok, "HMAC key stride CPU");
+                CHECK(sm3::hmac_multi_key_batch_cuda(packed.data(), key_off.data(), key_lens.data(),
+                                                      packed.data(), offs.data(), lens.data(), out.data(),
+                                                      count) && ref == out, "HMAC key stride and partial chunk");
+            }
+        }
         key_lens[0] = 7u;
         if (count > 1u) key_lens[count - 1] = 1u;
         CHECK(sm3::hmac_multi_key_batch_cpu(packed.data(), offs.data(), key_lens.data(), packed.data(),
@@ -512,6 +530,40 @@ static bool test_sm4_workspace_and_dispatch() {
 #endif
 
 #if defined(GUOMI_ENABLE_SM4) && defined(GUOMI_ENABLE_CUDA)
+static bool test_sm4_chunk_boundaries() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    // Two full transfers plus a short final transfer, with and without
+    // complete GHASH tiles and a partial host-side block.
+    constexpr size_t boundary = 32u << 20;
+    const size_t bytes = boundary + 16384u + 53u;
+    uint8_t key[16] = {13}, iv[17] = {25}, aad[39] = {81}, tag[16], expected[16];
+    std::vector<uint8_t> pt(bytes), ct(bytes), ref(bytes);
+    for (size_t i = 0; i < bytes; ++i) pt[i] = uint8_t(i * 71u + (i >> 15) + (i >> 24));
+    for (size_t len : {boundary + 16u, bytes}) {
+        // In-place runs use the unsplit implementation.
+        ++iv[0];
+        ref = pt;
+        CHECK(sm4::sm4_gcm_encrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, ref.data(), ref.data(),
+                                        len, expected), "GCM in-place reference");
+        CHECK(sm4::sm4_gcm_encrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, pt.data(), ct.data(),
+                                        len, tag), "GCM chunked encryption");
+        CHECK(std::memcmp(ct.data(), ref.data(), len) == 0 && !std::memcmp(tag, expected, 16),
+              "GCM chunked payload and tag");
+        tag[0] ^= 1;
+        CHECK(!sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, ct.data(), ct.data(),
+                                         len, tag) && std::memcmp(ct.data(), ref.data(), len) == 0,
+              "GCM invalid tag must leave ciphertext intact");
+    }
+    const size_t len = boundary + 48u;
+    ref = pt;
+    CHECK(sm4::sm4_ecb_crypt_cuda(key, ref.data(), ref.data(), len, false), "ECB in-place reference");
+    CHECK(sm4::sm4_ecb_crypt_cuda(key, pt.data(), ct.data(), len, false) &&
+          std::memcmp(ct.data(), ref.data(), len) == 0, "ECB chunked encryption");
+    CHECK(sm4::sm4_ecb_crypt_cuda(key, ct.data(), ref.data(), len, true) &&
+          std::memcmp(pt.data(), ref.data(), len) == 0, "ECB chunked decryption");
+    return true;
+}
+
 static bool test_gcm_uneven_partitions() {
     if (!BackendSelector::is_available(BackendType::Cuda)) return true;
     // On the 36-SM GPU this spans 288 warps with one or two whole
@@ -544,6 +596,59 @@ static bool test_gcm_uneven_partitions() {
                                         ct.data(), tile_bytes, tag), "GCM counter offsets");
         CHECK(std::memcmp(ct.data(), ref.data(), tile_bytes) == 0 &&
               std::memcmp(tag, expected, sizeof tag) == 0, "GCM counter carry mismatch");
+    }
+    return true;
+}
+#endif
+
+#ifdef GUOMI_ENABLE_SM2
+static bool test_sm2_der_integer_boundaries() {
+    // 00 80 encodes a 31-byte magnitude with a required sign octet.
+    // 7f and 80 start 32-byte magnitudes without and with a sign octet.
+    for (uint8_t r : {0x00u, 0x7fu, 0x80u}) {
+        for (uint8_t s : {0x00u, 0x7fu, 0x80u}) {
+            uint8_t raw[64];
+            for (size_t i = 0; i < sizeof(raw); ++i) raw[i] = static_cast<uint8_t>(i + 1);
+            raw[0] = r;
+            raw[32] = s;
+            raw[1] = raw[33] = 0x80u;
+            std::vector<uint8_t> der{0x30u, 0u};
+            for (size_t off : {0u, 32u}) {
+                der.push_back(0x02u);
+                der.push_back(raw[off] == 0x80u ? 33u : 32u);
+                if (raw[off] == 0x80u) der.push_back(0u);
+                der.insert(der.end(), raw + off, raw + off + 32);
+            }
+            der[1] = static_cast<uint8_t>(der.size() - 2);
+
+            const std::vector<uint8_t> untouched(80, 0xa5u);
+            auto buf = untouched;
+            size_t len = der.size() - 1;
+            CHECK(!sm2::sig_raw_to_der_cpu(raw, buf.data(), &len) && len == der.size() && buf == untouched,
+                  "SM2 short DER buffer must report the exact size and remain unchanged");
+            for (size_t shift : {0u, 7u}) {
+                std::memcpy(buf.data(), raw, sizeof(raw));
+                len = der.size();
+                CHECK(sm2::sig_raw_to_der_cpu(buf.data(), buf.data() + shift, &len) && len == der.size() &&
+                      std::memcmp(buf.data() + shift, der.data(), len) == 0, "SM2 overlapping DER encode");
+                CHECK(sm2::sig_der_to_raw_cpu(buf.data() + shift, len, buf.data() + 2 * shift) &&
+                      std::memcmp(buf.data() + 2 * shift, raw, sizeof(raw)) == 0, "SM2 overlapping DER decode");
+            }
+
+            // Reject a nonzero 33rd magnitude byte, even when its sign is positive.
+            buf = untouched;
+            if (s == 0x80u) {
+                der[der.size() - 33] = 1u;
+                CHECK(!sm2::sig_der_to_raw_cpu(der.data(), der.size(), buf.data()) && buf == untouched,
+                      "SM2 oversized DER magnitude must leave raw output unchanged");
+                der[der.size() - 33] = 0u;
+            }
+            // Invalidate s after a valid r by making s negative or its padding redundant.
+            const size_t magnitude = s == 0u ? 31u : 32u;
+            der[der.size() - magnitude] = s == 0x7fu ? 0x80u : 0x7fu;
+            CHECK(!sm2::sig_der_to_raw_cpu(der.data(), der.size(), buf.data()) && buf == untouched,
+                  "SM2 malformed 32/33-byte INTEGER must leave raw output unchanged");
+        }
     }
     return true;
 }
@@ -603,6 +708,84 @@ static bool test_sm2_sign_batch_boundary() {
               "SM2 digest boundary verify");
         for (uint8_t v : valid) CHECK(v == 1u, "SM2 digest signature failed verification");
         CHECK(priv == original, "SM2 digest signing changed host private keys");
+    }
+
+    // ZA includes 2 bytes of ENTL and 192 bytes of curve/public-key data.
+    // The message digest starts with the 32-byte ZA. Straddle both the
+    // 56-byte padding cutoff and the 64-byte block boundary in a single warp.
+    const std::vector<size_t> id_sizes{0, 1, 13, 16, 53, 54, 55, 61, 62, 63, 64, 65, 126, 8191};
+    const std::vector<size_t> msg_sizes{0, 1, 23, 24, 25, 31, 32, 33, 63, 64, 65, 95, 96, 129};
+    const size_t count = id_sizes.size();
+    std::vector<uint8_t> data(8191), sigs(count * 64), digests(count * 32), valid(count);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i * 7u + 3u);
+    CHECK(sm2::sign_messages_batch(ws, priv.data(), pub.data(), data.data(), off.data(), id_sizes.data(),
+                                   data.data(), off.data(), msg_sizes.data(), sigs.data(), count) == Status::Ok,
+          "SM2 sign across SM3 block boundaries");
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(sm2::compute_msg_digest_cpu_checked(pub.data() + 64 * i, data.data(), id_sizes[i],
+                                                  data.data(), msg_sizes[i], digests.data() + 32 * i),
+              "SM2 CPU digest at block boundary");
+    }
+    CHECK(sm2::verify_digests_batch_cuda(pub.data(), digests.data(), sigs.data(), valid.data(), count),
+          "SM2 verify GPU signatures against CPU digests");
+    for (uint8_t v : valid) CHECK(v == 1u, "SM2 block boundary digest mismatch");
+    return true;
+}
+
+static bool test_sm2_verify_batch_boundaries() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    int device = 0, sms = 0;
+    CHECK(cudaGetDevice(&device) == cudaSuccess &&
+          cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device) == cudaSuccess && sms > 0,
+          "SM2 verification device geometry");
+    const size_t tile = 128;
+    const size_t wave = tile * static_cast<size_t>(sms);
+    const size_t count = wave + 1;
+    GpuWorkspace ws;
+    std::vector<uint8_t> priv(32 * count), pub(64 * count), sig(64 * count), digests(32 * count);
+    std::vector<uint8_t> ids, msgs(64 * count);
+    std::vector<size_t> io(count), il(count), mo(count), ml(count, 64);
+    for (size_t i = 0; i < count; ++i) {
+        priv[32 * i + 30] = static_cast<uint8_t>((i + 1) >> 8);
+        priv[32 * i + 31] = static_cast<uint8_t>(i + 1);
+        io[i] = ids.size();
+        il[i] = (i & 1u) ? 13u : 16u;
+        ids.insert(ids.end(), il[i], static_cast<uint8_t>(i));
+        mo[i] = 64 * i;
+        msgs[mo[i]] = static_cast<uint8_t>(i + 1);
+    }
+    CHECK(sm2::pubkey_from_privkey(ws, priv.data(), pub.data(), count) == Status::Ok,
+          "SM2 verification boundary public keys");
+    CHECK(sm2::sign_messages_batch(ws, priv.data(), pub.data(), ids.data(), io.data(), il.data(),
+                                   msgs.data(), mo.data(), ml.data(), sig.data(), count) == Status::Ok,
+          "SM2 packed IDs and fixed-length message signing");
+    for (size_t i = 0; i < count; ++i) {
+        CHECK(sm2::compute_msg_digest_cpu_checked(pub.data() + i * 64, ids.data() + io[i], il[i],
+                                                  msgs.data() + mo[i], ml[i], digests.data() + i * 32),
+              "SM2 CPU reference digest for packed spans");
+    }
+
+    // Invalid r, invalid s, off-curve key and a changed message span different
+    // warp and tile boundaries. Keep a valid final item in the partial tile.
+    std::vector<uint8_t> expected(count, 1u), valid(count);
+    std::memset(sig.data() + 31 * 64, 0, 32);
+    std::memset(sig.data() + 32 * 64 + 32, 0, 32);
+    std::memset(pub.data() + (tile - 2) * 64, 0, 64);
+    msgs[mo[wave - 1]] ^= 1u;
+    digests[(wave - 1) * 32] ^= 1u;
+    expected[31] = expected[32] = expected[tile - 2] = expected[wave - 1] = 0u;
+    for (size_t n : {size_t(1), tile - 1, tile, tile + 1, wave - 1, wave, wave + 1}) {
+        std::fill(valid.begin(), valid.end(), 0xffu);
+        CHECK(sm2::verify_digests_batch_cuda(pub.data(), digests.data(), sig.data(), valid.data(), n),
+              "SM2 digest verify at tile and wave boundaries");
+        CHECK(std::equal(valid.begin(), valid.begin() + n, expected.begin()),
+              "SM2 digest verify returned an incorrect bitmap");
+        std::fill(valid.begin(), valid.end(), 0xffu);
+        CHECK(sm2::verify_messages_batch(ws, pub.data(), ids.data(), io.data(), il.data(), msgs.data(),
+                                         mo.data(), ml.data(), sig.data(), valid.data(), n) == Status::Ok,
+              "SM2 message verify at tile and wave boundaries");
+        CHECK(std::equal(valid.begin(), valid.begin() + n, expected.begin()),
+              "SM2 message verify returned an incorrect bitmap");
     }
     return true;
 }
@@ -730,6 +913,66 @@ static bool test_sm2_der_bitmap_and_async() {
 #endif
 
 #if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+static bool test_sm9_standalone_agreement() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    // Include a partially occupied block and a second KDF output block.
+    constexpr size_t n = 33, klen = 37;
+    const uint8_t ke[32] = {0x73, 0x29};
+    uint8_t mpk[65];
+    CHECK(sm9::sm9_ibe_master_pubkey_cuda(ke, mpk), "SM9 KA master key");
+    std::vector<size_t> off(n), len(n, 5);
+    std::vector<uint8_t> alice(n * 5), bob(n * 5), ra(n * 32), rb(n * 32);
+    std::vector<uint8_t> da(n * 129), db(n * 129), point_a(n * 65), point_b(n * 65);
+    std::vector<uint8_t> a(n * klen), b(n * klen);
+    for (size_t i = 0; i < n; ++i) {
+        off[i] = 5 * i;
+        for (int j = 0; j < 5; ++j) {
+            alice[off[i] + j] = uint8_t((i >> j) + j * 13);
+            bob[off[i] + j] = uint8_t((i >> j) + j * 7 + 17);
+        }
+        for (int j = 0; j < 32; ++j) {
+            ra[i * 32 + j] = uint8_t((i >> 3) + j * 29);
+            rb[i * 32 + j] = uint8_t(i + j * 17);
+        }
+        ra[i * 32] = 7;
+        rb[i * 32] = 0x1e;
+        ra[i * 32 + 31] = rb[i * 32 + 31] = uint8_t(i);
+    }
+    CHECK(sm9::sm9_ka_keygen_batch_cuda(ke, alice.data(), off.data(), len.data(), da.data(), n), "KA key A");
+    CHECK(sm9::sm9_ka_keygen_batch_cuda(ke, bob.data(), off.data(), len.data(), db.data(), n), "KA key B");
+    CHECK(sm9::sm9_ka_msg_exchange_batch_cuda(mpk, bob.data(), off.data(), len.data(), ra.data(),
+                                              point_a.data(), n), "KA point A");
+    CHECK(sm9::sm9_ka_msg_exchange_batch_cuda(mpk, alice.data(), off.data(), len.data(), rb.data(),
+                                              point_b.data(), n), "KA point B");
+    auto derive = [&](bool initiator) {
+        return sm9::sm9_ka_session_key_batch_cuda(initiator, mpk,
+            (initiator ? da : db).data(), (initiator ? ra : rb).data(),
+            (initiator ? point_a : point_b).data(), (initiator ? point_b : point_a).data(),
+            (initiator ? alice : bob).data(), off.data(), len.data(),
+            (initiator ? bob : alice).data(), off.data(), len.data(),
+            klen, (initiator ? a : b).data(), n);
+    };
+    CHECK(derive(true) && derive(false) && a == b, "KA roles must agree on all keys");
+#ifdef GUOMI_ENABLE_SM3
+    // SM3 of all 33 session keys from the v14.1.0 serial path.
+    const uint8_t reference[32] = {
+        0xf4,0x37,0x9c,0x06,0x1f,0x31,0xd3,0x35,0x45,0xbb,0xb7,0x04,0x8e,0xca,0xa4,0x63,
+        0xb0,0x30,0xa5,0x37,0x89,0x80,0xed,0x16,0x44,0x25,0x48,0xf5,0x60,0xf5,0xf4,0x02
+    };
+    uint8_t digest[32];
+    sm3::sm3_cpu(a.data(), a.size(), digest);
+    CHECK(std::memcmp(digest, reference, sizeof digest) == 0, "KA serial reference");
+#endif
+    const std::vector<uint8_t> untouched(n * klen, 0x55);
+    a = untouched;
+    da[129 * (n - 1)] = 0;
+    CHECK(!derive(true) && a == untouched, "Invalid final private key must reject the batch");
+    da[129 * (n - 1)] = 4;
+    std::fill(ra.end() - 32, ra.end(), 0);
+    CHECK(!derive(true) && a == untouched, "Invalid final scalar must reject the batch");
+    return true;
+}
+
 static bool test_sm9_workspace_mpk_cache() {
     if (!BackendSelector::is_available(BackendType::Cuda)) return true;
 
@@ -767,6 +1010,20 @@ static bool test_sm9_workspace_mpk_cache() {
           "SM9 IBS sign A");
     auto st1 = ws.stats();
     CHECK(st1.sm9_mpk_cache_misses == 1u && st1.sm9_mpk_cache_hits == 0u, "first ppubsA must miss MPK cache once");
+
+    // Standalone verification also consumes the workspace's signatures.
+    for (size_t count : {size_t(1), N}) {
+        auto sig = sA;
+        auto verify = [&]() {
+            return sm9::sm9_ibs_verify_batch_cuda(ppubsA, ids.data(), ioff.data(), ilen.data(),
+                msgs.data(), moff.data(), mlen.data(), hA.data(), sig.data(), vA.data(), count);
+        };
+        CHECK(verify() && std::count(vA.begin(), vA.begin() + count, 1u) == (int)count,
+              "Standalone IBS verification");
+        sig[(count - 1) * 65] = 0;
+        CHECK(verify() && vA[count - 1] == 0u && std::count(vA.begin(), vA.begin() + count, 0u) == 1,
+              "Reject only the invalid IBS signature");
+    }
 
     // The first verification reuses the master public key cached by signing.
     CHECK(sm9::ibs_verify_batch(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
@@ -873,6 +1130,27 @@ static bool test_sm9_workspace_mpk_cache() {
     CHECK(st4.sm9_mpk_cache_misses == st_ibe1.sm9_mpk_cache_misses &&
           st4.sm9_mpk_cache_hits == st_ibe1.sm9_mpk_cache_hits + 1u,
           "IBE ppube65 second encap must hit cache");
+
+    // Compare the staged standalone path with the cached workspace using
+    // identical test-only scalars, then reject malformed inputs atomically.
+    std::vector<uint8_t> scalars(N * 32), c_ref(N * 65), k_ref(N * 32);
+    for (size_t i = 0; i < N; ++i) scalars[i * 32 + 31] = uint8_t(1 + i);
+    auto encapsulate = [&] {
+        return sm9::sm9_ibe_kem_encap_batch_cuda(ppube, ids.data(), ioff.data(), ilen.data(),
+                                                32, c65.data(), k_enc.data(), N, scalars.data());
+    };
+    CHECK(sm9::ibe_kem_encap_batch(ws, ppube, ids.data(), ioff.data(), ilen.data(), 32,
+                                  c_ref.data(), k_ref.data(), N, scalars.data()) == Status::Ok,
+          "IBE fixed-scalar reference");
+    CHECK(encapsulate() && c65 == c_ref && k_enc == k_ref, "IBE staged encapsulation differs");
+    const std::vector<uint8_t> no_ct(N * 65, 0x55), no_key(N * 32, 0x55);
+    c65 = no_ct;
+    k_enc = no_key;
+    scalars.back() = 0;
+    CHECK(!encapsulate() && c65 == no_ct && k_enc == no_key, "IBE invalid tail scalar");
+    scalars.back() = uint8_t(N);
+    ppube[0] = 0;
+    CHECK(!encapsulate() && c65 == no_ct && k_enc == no_key, "IBE invalid master key");
 
     std::printf("[v13 Test] SM9 Workspace MPK cache & async verify: PASS (hits=%zu, misses=%zu)\n",
                 st4.sm9_mpk_cache_hits, st4.sm9_mpk_cache_misses);
@@ -1057,14 +1335,20 @@ int main() {
 #ifdef GUOMI_ENABLE_SM4
     all_ok &= test_sm4_workspace_and_dispatch();
 #ifdef GUOMI_ENABLE_CUDA
+    all_ok &= test_sm4_chunk_boundaries();
     all_ok &= test_gcm_uneven_partitions();
 #endif
 #endif
+#ifdef GUOMI_ENABLE_SM2
+    all_ok &= test_sm2_der_integer_boundaries();
+#endif
 #if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
     all_ok &= test_sm2_sign_batch_boundary();
+    all_ok &= test_sm2_verify_batch_boundaries();
     all_ok &= test_sm2_der_bitmap_and_async();
 #endif
 #if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+    all_ok &= test_sm9_standalone_agreement();
     all_ok &= test_sm9_workspace_mpk_cache();
 #endif
 #ifdef GUOMI_ENABLE_CUDA

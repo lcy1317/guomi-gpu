@@ -72,6 +72,33 @@ void compute_msg_digest_cpu(const uint8_t pubkey64[64], const uint8_t* id, size_
 
 bool sig_raw_to_der_cpu(const uint8_t sig64[64], uint8_t* der_out, size_t* der_len_io) {
     if (!sig64 || !der_len_io) return false;
+    // Both integers have full-width magnitudes. Their high bits determine
+    // whether DER needs a leading sign octet. Snapshot both before writing
+    // so that overlapping input and output remain supported.
+    if (sig64[0] != 0 && sig64[32] != 0) {
+        const size_t r_pad = sig64[0] >> 7;
+        const size_t s_pad = sig64[32] >> 7;
+        const size_t total = 70u + r_pad + s_pad;
+        if (!der_out || *der_len_io < total) {
+            *der_len_io = total;
+            return false;
+        }
+        uint8_t raw[64];
+        std::memcpy(raw, sig64, sizeof(raw));
+        der_out[0] = 0x30u;
+        der_out[1] = static_cast<uint8_t>(total - 2u);
+        der_out[2] = 0x02u;
+        der_out[3] = static_cast<uint8_t>(32u + r_pad);
+        der_out[4] = 0;
+        std::memcpy(der_out + 4u + r_pad, raw, 32u);
+        uint8_t* s = der_out + 36u + r_pad;
+        s[0] = 0x02u;
+        s[1] = static_cast<uint8_t>(32u + s_pad);
+        s[2] = 0;
+        std::memcpy(s + 2u + s_pad, raw + 32u, 32u);
+        *der_len_io = total;
+        return true;
+    }
     auto is_zero32 = [](const uint8_t p[32]) -> bool {
         uint8_t nz = 0;
         for (int i = 0; i < 32; ++i) nz |= p[i];
@@ -120,6 +147,17 @@ bool sig_der_to_raw_cpu(const uint8_t* der, size_t der_len, uint8_t sig64_out[64
         if (len == 0 || len > 33 || pos + len > der_len) return false;
         const uint8_t* p = der + pos;
         pos += len;
+        // A 32-byte magnitude is canonical iff the sign octet is present
+        // exactly when the magnitude has its high bit set. A 32-byte INTEGER
+        // may also contain a shorter magnitude, handled below.
+        if (len >= 32u) {
+            const size_t pad = len - 32u;
+            const uint8_t* raw = p + pad;
+            if ((p[0] == 0) == (pad != 0) && (raw[0] >> 7) == pad) {
+                std::memcpy(out, raw, 32u);
+                return true;
+            }
+        }
         // Reject negative ASN.1 INTEGER (MSB=1 without leading 0x00 sign byte)
         if ((p[0] & 0x80u) != 0u) return false;
         // Handle canonical leading 0x00: ONLY valid when len > 1 AND (p[1] & 0x80) != 0

@@ -1,5 +1,6 @@
 #include "guomi_gpu/sm4.h"
 #include "sm4_shared.cuh"
+#include "sm4_bs32.cuh"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
@@ -10,6 +11,10 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <thread>
+#include <system_error>
+#include <condition_variable>
+#include <mutex>
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDA_ARCH__)
 #include <wmmintrin.h>
 #define OPENSMX_SM4_HOST_PCLMUL 1
@@ -409,6 +414,82 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
     return true;
 }
 
+namespace {
+
+// With pageable host buffers a D2H can block the submitting host thread.
+// For large, disjoint buffers let one extra thread drain finished chunks.
+// Never use this for CTR (atomic state/output) or authenticated decryption.
+constexpr size_t COPY_CHUNK_BYTES = 16u << 20;
+static bool can_stream_output(const uint8_t* src, const uint8_t* dst, size_t bytes) {
+    const uintptr_t a = reinterpret_cast<uintptr_t>(src);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(dst);
+    return bytes >= 2 * COPY_CHUNK_BYTES && (a > b ? a - b : b - a) >= bytes;
+}
+
+template<class Transform>
+static cudaError_t sm4_stream_chunks(const uint8_t* src, uint8_t* dst, uint4* d_src, uint4* d_dst,
+                                      size_t bytes, cudaStream_t stream, Transform transform) {
+    int device = 0;
+    cudaError_t err = cudaGetDevice(&device);
+    if (err != cudaSuccess) return err;
+    cudaStream_t output = nullptr;
+    err = cudaStreamCreateWithFlags(&output, cudaStreamNonBlocking);
+    if (err != cudaSuccess) return err;
+
+    std::mutex mutex;
+    std::condition_variable pending;
+    size_t ready = 0;
+    bool stop = false;
+    bool use_caller = true;
+    cudaError_t result = cudaSuccess;
+    auto download = [&] {
+        // A custom driver context may not be current on the new thread.
+        // In that case leave the copies to the original calling context.
+        unsigned flags = 0;
+        if (cudaSetDevice(device) != cudaSuccess || cudaStreamGetFlags(output, &flags) != cudaSuccess)
+            return;
+        use_caller = false;
+        for (size_t off = 0; off < bytes && result == cudaSuccess; off += COPY_CHUNK_BYTES) {
+            std::unique_lock<std::mutex> lock(mutex);
+            pending.wait(lock, [&] { return ready > off || stop; });
+            if (stop) break;
+            lock.unlock();
+            result = cudaMemcpyAsync(dst + off, d_dst + off / 16, std::min(bytes - off, COPY_CHUNK_BYTES),
+                                     cudaMemcpyDeviceToHost, output);
+        }
+    };
+    std::thread worker;
+    try {
+        worker = std::thread(download);
+    } catch (const std::system_error&) {
+        // Thread resources exhausted. Download the complete result on the calling thread.
+    }
+    for (size_t off = 0; off < bytes && err == cudaSuccess; off += COPY_CHUNK_BYTES) {
+        const size_t n = std::min(bytes - off, COPY_CHUNK_BYTES);
+        err = cudaMemcpyAsync(d_src + off / 16, src + off, n, cudaMemcpyHostToDevice, stream);
+        if (err == cudaSuccess) err = transform(off / 16, n / 16, off / COPY_CHUNK_BYTES);
+        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+        if (err == cudaSuccess && worker.joinable()) {
+            // The input stream has completed this entire chunk, including its kernel.
+            { std::lock_guard<std::mutex> lock(mutex); ready = off + n; }
+            pending.notify_one();
+        }
+    }
+    if (err != cudaSuccess) {
+        { std::lock_guard<std::mutex> lock(mutex); stop = true; }
+        pending.notify_one();
+        (void)cudaStreamSynchronize(stream);
+    }
+    if (worker.joinable()) worker.join();
+    if (use_caller && err == cudaSuccess)
+        result = cudaMemcpyAsync(dst, d_dst, bytes, cudaMemcpyDeviceToHost, output);
+    const cudaError_t done = cudaStreamSynchronize(output);
+    (void)cudaStreamDestroy(output);
+    if (err != cudaSuccess) return err;
+    return result != cudaSuccess ? result : done;
+}
+}  // namespace
+
 bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
                         size_t len_bytes, bool decrypt) {
     if (len_bytes == 0) return true;
@@ -420,12 +501,23 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     CudaBuffer<uint4> d_in, d_out;
     GUOMI_CUDA_TRY(d_in.alloc((size_t)n_blocks));
     GUOMI_CUDA_TRY(d_out.alloc((size_t)n_blocks));
+    const unsigned max_grid = (unsigned)query_gpu_hw_info().num_sms * 12u;
+    auto launch = [&](size_t start, size_t count, cudaStream_t stream) {
+        const unsigned grid = (unsigned)std::min<size_t>((count + 1023u) / 1024u, max_grid);
+        k_sm4_api_ecb_blocks<<<std::max(1u, grid), 512, 0, stream>>>(
+            d_in.get() + start, d_out.get() + start, rk_arg, count);
+        return cudaGetLastError();
+    };
+    if (can_stream_output(in, out, len_bytes)) {
+        cudaStream_t stream = nullptr;
+        GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+        const cudaError_t err = sm4_stream_chunks(in, out, d_in.get(), d_out.get(), len_bytes, stream,
+            [&](size_t first, size_t count, size_t) { return launch(first, count, stream); });
+        (void)cudaStreamDestroy(stream);
+        return err == cudaSuccess;
+    }
     GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in, len_bytes, cudaMemcpyHostToDevice));
-    int sms = query_gpu_hw_info().num_sms;
-    uint64_t grid = std::min<uint64_t>((n_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
-    if (grid == 0) grid = 1;
-    k_sm4_api_ecb_blocks<<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, n_blocks);
-    GUOMI_CUDA_TRY(cudaGetLastError());
+    GUOMI_CUDA_TRY(launch(0, n_blocks, nullptr));
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), len_bytes, cudaMemcpyDeviceToHost));
     return true;
@@ -692,81 +784,6 @@ __device__ __forceinline__ uint4 gcm_mul_h64_u4(uint4 x, const uint4* __restrict
     return make_uint4(o0, o1, o2, o3);
 }
 
-// ----------------------------------------------------------------------------
-// 13-LOP3 Canright Normal-Basis Bitsliced-32 SM4 (0 SMEM, 0 S-Box Lookups, Constant-Time!)
-// ----------------------------------------------------------------------------
-__device__ __forceinline__ void gcm_gf4_mul_lop3(uint32_t& r1, uint32_t& r0,
-                                                 uint32_t a1, uint32_t a0, uint32_t sa,
-                                                 uint32_t b1, uint32_t b0) {
-    uint32_t t = gcm_lop3<0x60>(sa, b1, b0);
-    r1 = gcm_lop3<0x6A>(a1, b1, t);
-    r0 = gcm_lop3<0x6A>(a0, b0, t);
-}
-
-__device__ __forceinline__ void gcm_sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t* um) {
-    uint32_t x0 = b[0], x1 = b[1], x2 = b[2], x3 = b[3];
-    uint32_t x4 = b[4], x5 = b[5], x6 = b[6], x7 = b[7];
-    uint32_t u5  = gcm_lop3<0x96>(x2, x6, um[0]);
-    uint32_t u4  = gcm_lop3<0x96>(u5, x1, um[1]);
-    uint32_t t35 = gcm_lop3<0x96>(x3, x5, um[2]);
-    uint32_t u1  = t35 ^ x7;
-    uint32_t t24 = x2 ^ x4;
-    uint32_t u3  = gcm_lop3<0x96>(t24, t35, um[3]);
-    uint32_t t07 = gcm_lop3<0x96>(x0, x7, um[4]);
-    uint32_t u7  = gcm_lop3<0x96>(u1, t07, x1);
-    uint32_t u0  = gcm_lop3<0x96>(t07, t24, um[5]);
-    uint32_t t36 = x3 ^ x6;
-    uint32_t u6  = gcm_lop3<0x96>(u0, t36, um[6]);
-    uint32_t t13 = gcm_lop3<0x96>(x1, x3, um[7]);
-    uint32_t u2  = t13 ^ x7;
-
-    uint32_t u76 = u7 ^ u6, u54 = u5 ^ u4, u75 = u7 ^ u5, u64 = u6 ^ u4;
-    uint32_t u31 = u3 ^ u1, u20 = u2 ^ u0;
-    uint32_t s0 = u4 ^ u0, s1 = u5 ^ u1, s2 = u6 ^ u2, s3 = u7 ^ u3;
-    uint32_t p1, p0, q1, q0, t1, t0;
-    gcm_gf4_mul_lop3(p1, p0, u7, u6, u76, u3, u2);
-    gcm_gf4_mul_lop3(q1, q0, u5, u4, u54, u1, u0);
-    gcm_gf4_mul_lop3(t1, t0, u75, u64, u76 ^ u54, u31, u20);
-    uint32_t ts0 = t0 ^ s0, t10 = t1 ^ t0;
-    uint32_t d0 = gcm_lop3<0x96>(q0, t1, ts0);
-    uint32_t d1 = gcm_lop3<0x96>(q1, ts0, s1);
-    uint32_t d2 = gcm_lop3<0x96>(p0, t10, s1 ^ s3);
-    uint32_t d3 = gcm_lop3<0x96>(p1, ts0, s2);
-
-    uint32_t i0 = gcm_lop3<0xCA>(d3, gcm_lop3<0xF6>(d2, d1, d0), gcm_lop3<0x50>(d2, d1, d0));
-    uint32_t i1 = gcm_lop3<0xCA>(d3, gcm_lop3<0xC9>(d2, d1, d0), d2);
-    uint32_t i2 = gcm_lop3<0xCA>(d3, gcm_lop3<0x8E>(d2, d1, d0), gcm_lop3<0xCA>(d2, d1, d0));
-    uint32_t i3 = gcm_lop3<0xCA>(d3, gcm_lop3<0xEA>(d2, d1, d0), gcm_lop3<0x26>(d2, d1, d0));
-
-    uint32_t si_hi = i3 ^ i2, si_lo = i1 ^ i0, si_all = si_hi ^ si_lo;
-    uint32_t i31 = i3 ^ i1, i20 = i2 ^ i0;
-    uint32_t v7, v6, v5, v4, v3, v2, v1;
-    gcm_gf4_mul_lop3(p1, p0, i3, i2, si_hi, u3, u2);
-    gcm_gf4_mul_lop3(q1, q0, i1, i0, si_lo, u1, u0);
-    gcm_gf4_mul_lop3(t1, t0, i31, i20, si_all, u31, u20);
-    v7 = p1 ^ t0; v6 = gcm_lop3<0x96>(p0, t1, t0);
-    v5 = q1 ^ t0; v4 = gcm_lop3<0x96>(q0, t1, t0);
-    gcm_gf4_mul_lop3(p1, p0, i3, i2, si_hi, u7, u6);
-    gcm_gf4_mul_lop3(q1, q0, i1, i0, si_lo, u5, u4);
-    gcm_gf4_mul_lop3(t1, t0, i31, i20, si_all, u75, u64);
-    v3 = p1 ^ t0; v2 = gcm_lop3<0x96>(p0, t1, t0);
-    v1 = q1 ^ t0;
-    // v0 is only needed in v0 ^ v1. The two copies of t0 cancel.
-    uint32_t v01 = gcm_lop3<0x96>(q0, q1, t1);
-
-    // b[2] already contains v0 ^ v1 ^ v3 ^ v5. Reuse it in
-    // the six-term XOR for b[1] and b[6].
-    b[0] = gcm_lop3<0x96>(v3, v4, v7);
-    b[2] = gcm_lop3<0x96>(v01, v3, v5);
-    uint32_t v012345 = gcm_lop3<0x96>(b[2], v2, v4);
-    b[1] = v012345 ^ v7;
-    b[3] = v2;
-    b[4] = b[0] ^ v5;
-    b[5] = gcm_lop3<0x96>(v01, v3, v7);
-    b[6] = v012345 ^ v6;
-    b[7] = v1;
-}
-
 // Bswap32-folded PRMT 32x32 transpose: outputs byte-swapped LE uint32 words directly at 0 extra cost!
 __device__ __forceinline__ void gcm_transpose32_bswap(uint32_t a[32]) {
     auto sw = [&](int step, uint32_t mask) {
@@ -800,39 +817,15 @@ __device__ __forceinline__ void gcm_transpose32_bswap(uint32_t a[32]) {
     }
 }
 
-__device__ __forceinline__ void gcm_sm4_round_bs32(uint32_t X0[32], const uint32_t X1[32],
-                                                   const uint32_t X2[32], const uint32_t X3[32],
-                                                   const uint32_t* __restrict__ um) {
-    uint32_t t[32];
-    #pragma unroll
-    for (int i = 0; i < 32; ++i) t[i] = gcm_lop3<0x96>(X1[i], X2[i], X3[i]);
-    gcm_sm4_sbox_bs32_rk(t + 0,  um + 0);
-    gcm_sm4_sbox_bs32_rk(t + 8,  um + 8);
-    gcm_sm4_sbox_bs32_rk(t + 16, um + 16);
-    gcm_sm4_sbox_bs32_rk(t + 24, um + 24);
-    // The L outputs i and i+8 share three rotated input bits and the same
-    // affine flip. Compute their shared XOR once (5 LOP3s per output pair).
-    #pragma unroll
-    for (int j = 0; j < 16; ++j) {
-        constexpr uint32_t flip = 0x4Fu;
-        const int i = (j & 7) + (j & 8) * 2;
-        const uint32_t common = ((flip >> (i & 7)) & 1u)
-            ? gcm_lop3<0x69>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31])
-            : gcm_lop3<0x96>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31]);
-        X0[i]     = common ^ gcm_lop3<0x96>(X0[i], t[i], t[(i - 18) & 31]);
-        X0[i + 8] = common ^ gcm_lop3<0x96>(X0[i + 8], t[i + 6], t[(i + 16) & 31]);
-    }
-}
-
 __device__ __forceinline__ void gcm_sm4_32rounds_bs32(uint32_t X0[32], uint32_t X1[32],
                                                       uint32_t X2[32], uint32_t X3[32],
                                                       const uint32_t* __restrict__ u_mask) {
     #pragma unroll 1
     for (int r = 0; r < 32; r += 4) {
-        gcm_sm4_round_bs32(X0, X1, X2, X3, u_mask + (r + 0) * 32);
-        gcm_sm4_round_bs32(X1, X2, X3, X0, u_mask + (r + 1) * 32);
-        gcm_sm4_round_bs32(X2, X3, X0, X1, u_mask + (r + 2) * 32);
-        gcm_sm4_round_bs32(X3, X0, X1, X2, u_mask + (r + 3) * 32);
+        detail::sm4_round_bs32(X0, X1, X2, X3, u_mask + (r + 0) * 32);
+        detail::sm4_round_bs32(X1, X2, X3, X0, u_mask + (r + 1) * 32);
+        detail::sm4_round_bs32(X2, X3, X0, X1, u_mask + (r + 2) * 32);
+        detail::sm4_round_bs32(X3, X0, X1, X2, u_mask + (r + 3) * 32);
     }
 }
 
@@ -1319,7 +1312,7 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
         size_t pos = 0;
 
         if (mlen >= 32u && (((uintptr_t)pt & 31u) == 0u) && (((uintptr_t)ct & 31u) == 0u)) {
-            // 32-byte aligned fast path: 256-bit LDG/STG (100% sector efficiency) + ILP2 SM4 + 2-way delayed-reduction Karatsuba!
+            // Process two aligned blocks with independent SM4 counters.
             #pragma unroll 1
             while (mlen - pos >= 32u) {
                 uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = ctr;
@@ -1353,7 +1346,15 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
                 ulonglong2 blk0 = be_words_to_rev(w0, w1, w2, w3);
                 ulonglong2 blk1 = be_words_to_rev(v0, v1, v2, v3);
                 y_rev.x ^= blk0.x; y_rev.y ^= blk0.y;
+                #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200
+                // Inlining both GHASH steps lets SM 12 reuse H masks in registers.
+                y_rev = gf128_mul_rev(y_rev, h_rev);
+                y_rev.x ^= blk1.x; y_rev.y ^= blk1.y;
+                y_rev = gf128_mul_rev(y_rev, h_rev);
+                #else
+                // Keep delayed reduction on targets where inlining can spill.
                 y_rev = gf128_mul_2x_rev(y_rev, h2_rev, blk1, h_rev);
+                #endif
                 pos += 32u;
             }
         }
@@ -1845,6 +1846,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
 
     // 2. Fused BS32 GCTR + 24 KiB 3-stage cp.async DMA + Parallel Stride-64 GHASH over full 16B payload blocks
     uint4* d_out = nullptr;
+    const bool overlap = !is_decrypt && impl->owns_stream && can_stream_output(in, out, len_bytes);
     if (use_gpu_body) {
         if (full_bytes > SIZE_MAX / 2u - 65536u) return Status::Overflow;
         const uint64_t n_tiles_total = n_full / 1024ULL;
@@ -1854,7 +1856,13 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
             ? (size_t)std::min<uint64_t>(std::max<uint64_t>(1ULL, (n_tiles_total + 7ULL) / 8ULL), (uint64_t)sms)
             : 0u;
         const size_t   n_warps       = grid * 8u;
-        const size_t   n_part_slots  = n_warps + (rem_blocks > 0u ? 1u : 0u);
+        // Every chunk starts at a complete 1024-block tile. The last chunk
+        // can also contain a partial tile, whose GHASH occupies the final slot.
+        constexpr size_t tiles_per_chunk = COPY_CHUNK_BYTES / (16u * 1024u);
+        const size_t chunks = overlap ? 1 + (full_bytes - 1) / COPY_CHUNK_BYTES : 1;
+        const size_t n_part_slots = n_warps * chunks + (rem_blocks > 0u ? 1u : 0u);
+        if (n_part_slots > (SIZE_MAX - 2 * GpuWorkspace::Impl::align256(full_bytes) - 255) / sizeof(ulonglong2))
+            return Status::Overflow;
         const size_t   need          = GpuWorkspace::Impl::align256(full_bytes) * 2u
                                      + GpuWorkspace::Impl::align256(n_part_slots * sizeof(ulonglong2));
         Status ast = impl->ensure_dev_arena(need);
@@ -1863,9 +1871,9 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         uint4*      d_in   = impl->bump_dev<uint4>((size_t)n_full);
         d_out              = impl->bump_dev<uint4>((size_t)n_full);
         ulonglong2* d_part = impl->bump_dev<ulonglong2>(n_part_slots);
+        std::vector<ulonglong2> h_part(n_part_slots);
 
-        cudaError_t err = cudaMemcpyAsync(d_in, in, full_bytes, cudaMemcpyHostToDevice, stream);
-        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+        cudaError_t err = cudaSuccess;
 
         uint8_t cb1[16];
         std::memcpy(cb1, j0, 16u);
@@ -1875,52 +1883,72 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         uint32_t c2 = ((uint32_t)cb1[ 8]<<24)|((uint32_t)cb1[ 9]<<16)|((uint32_t)cb1[10]<<8)|cb1[11];
         uint32_t c3 = ((uint32_t)cb1[12]<<24)|((uint32_t)cb1[13]<<16)|((uint32_t)cb1[14]<<8)|cb1[15];
 
-        if (n_tiles_total > 0ULL) {
-            const bool enable_stagger = (n_full >= 131072ULL); // >= 2 MiB
+        auto transform = [&](size_t start, size_t count, size_t piece) -> cudaError_t {
+            const uint64_t tiles = count / 1024u;
+            uint4* src = d_in + start;
+            uint4* dst = d_out + start;
+            ulonglong2* parts = d_part + piece * n_warps;
+            const uint32_t counter = c3 + (uint32_t)start;
+            cudaError_t err = cudaSuccess;
+            if (tiles) {
+                const bool enable_stagger = (count >= 131072ULL); // >= 2 MiB
 #ifdef OPENSMX_HAS_SM4_GCM_C90
-            if (hw.cc_major >= 9) {
-                const auto* um_ptr = reinterpret_cast<const c90::Sm4GcmUMaskFull*>(impl->sm4_gcm_umask);
-                err = c90::launch_gcm_bs32_fused_c90(is_decrypt, d_in, d_out, d_part,
-                                                     c0, c1, c2, c3, n_tiles_total,
-                                                     impl->sm4_gcm_dev, *um_ptr,
-                                                     (unsigned)grid, enable_stagger, stream);
-            } else
+                if (hw.cc_major >= 9) {
+                    const auto* um_ptr = reinterpret_cast<const c90::Sm4GcmUMaskFull*>(impl->sm4_gcm_umask);
+                    err = c90::launch_gcm_bs32_fused_c90(is_decrypt, src, dst, parts,
+                                                         c0, c1, c2, counter, tiles,
+                                                         impl->sm4_gcm_dev, *um_ptr,
+                                                         (unsigned)grid, enable_stagger, stream);
+                } else
 #endif
-            {
+                {
+                    if (is_decrypt) {
+                        k_sm4_gcm_bs32_fused<true><<<(unsigned)grid, 256, 94208, stream>>>(
+                            src, dst, parts, c0, c1, c2, counter, tiles, impl->sm4_gcm_dev, enable_stagger);
+                    } else {
+                        k_sm4_gcm_bs32_fused<false><<<(unsigned)grid, 256, 94208, stream>>>(
+                            src, dst, parts, c0, c1, c2, counter, tiles, impl->sm4_gcm_dev, enable_stagger);
+                    }
+                    err = cudaGetLastError();
+                }
+                if (err != cudaSuccess) return err;
+            }
+            if (count % 1024u) {
+                const uint32_t c3_tail = c3 + (uint32_t)main_blocks;
                 if (is_decrypt) {
-                    k_sm4_gcm_bs32_fused<true><<<(unsigned)grid, 256, 94208, stream>>>(
-                        d_in, d_out, d_part, c0, c1, c2, c3, n_tiles_total, impl->sm4_gcm_dev, enable_stagger);
+                    k_sm4_gcm_tail_blocks<true><<<1, 256, 0, stream>>>(
+                        d_in + main_blocks, d_out + main_blocks, d_part + n_part_slots - 1,
+                        rk_arg, c0, c1, c2, c3_tail, rem_blocks, impl->sm4_gcm_dev);
                 } else {
-                    k_sm4_gcm_bs32_fused<false><<<(unsigned)grid, 256, 94208, stream>>>(
-                        d_in, d_out, d_part, c0, c1, c2, c3, n_tiles_total, impl->sm4_gcm_dev, enable_stagger);
+                    k_sm4_gcm_tail_blocks<false><<<1, 256, 0, stream>>>(
+                        d_in + main_blocks, d_out + main_blocks, d_part + n_part_slots - 1,
+                        rk_arg, c0, c1, c2, c3_tail, rem_blocks, impl->sm4_gcm_dev);
                 }
                 err = cudaGetLastError();
+                if (err != cudaSuccess) return err;
             }
-            if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+            return cudaSuccess;
+        };
+        if (overlap) {
+            err = sm4_stream_chunks(in, out, d_in, d_out, full_bytes, stream, transform);
+        } else {
+            err = cudaMemcpyAsync(d_in, in, full_bytes, cudaMemcpyHostToDevice, stream);
+            if (err == cudaSuccess) err = transform(0, n_full, 0);
         }
-        if (rem_blocks > 0u) {
-            const uint32_t c3_tail = c3 + (uint32_t)main_blocks;
-            if (is_decrypt) {
-                k_sm4_gcm_tail_blocks<true><<<1, 256, 0, stream>>>(
-                    d_in + main_blocks, d_out + main_blocks, d_part + n_warps,
-                    rk_arg, c0, c1, c2, c3_tail, rem_blocks, impl->sm4_gcm_dev);
-            } else {
-                k_sm4_gcm_tail_blocks<false><<<1, 256, 0, stream>>>(
-                    d_in + main_blocks, d_out + main_blocks, d_part + n_warps,
-                    rk_arg, c0, c1, c2, c3_tail, rem_blocks, impl->sm4_gcm_dev);
-            }
-            err = cudaGetLastError();
-            if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        }
+        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-        std::vector<ulonglong2> h_part(n_part_slots);
         err = cudaMemcpyAsync(h_part.data(), d_part, n_part_slots * sizeof(ulonglong2), cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-        host_ghash_combine(y_total, h_host, h_part.data(), n_warps, n_tiles_total, 1024);
+        // Fold partial hashes in message order, independent of transfer completion.
+        for (size_t i = 0; i < chunks; ++i) {
+            const uint64_t tiles = overlap ? std::min<uint64_t>(tiles_per_chunk, n_tiles_total - i * tiles_per_chunk)
+                                           : n_tiles_total;
+            host_ghash_combine(y_total, h_host, h_part.data() + i * n_warps, n_warps, tiles, 1024);
+        }
         if (rem_blocks > 0u) {
-            HostGf128 p = host_gf128_from_rev(h_part[n_warps]);
+            HostGf128 p = host_gf128_from_rev(h_part.back());
             y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, (uint64_t)rem_blocks));
             y_total.hi ^= p.hi; y_total.lo ^= p.lo;
         }
@@ -1979,7 +2007,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
     }
 
     // Tag verified (or encrypt mode): commit output to host buffer
-    if (use_gpu_body) {
+    if (use_gpu_body && !overlap) {
         cudaError_t err = cudaMemcpyAsync(out, d_out, full_bytes, cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
@@ -1989,6 +2017,64 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
 
     impl->last_st = Status::Ok;
     return Status::Ok;
+}
+
+// The two streams use disjoint spans of the original device buffers.
+// Keep sparse layouts, aliasing and externally ordered streams on the
+// original one-stream path.
+static bool batch_can_overlap(const uint8_t* src, const uint8_t* dst,
+                              const size_t* offsets, const size_t* lengths,
+                              size_t n, size_t bytes) {
+    if (n < 4096u || bytes < (8u << 20) || bytes % n) return false;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(src);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(dst);
+    if ((a > b ? a - b : b - a) < bytes) return false;
+    const size_t len = bytes / n;
+    for (size_t i = 0; i < n; ++i)
+        if (lengths[i] != len || offsets[i] != i * len) return false;
+    return true;
+}
+
+template<class Launch>
+static cudaError_t batch_overlap(cudaStream_t primary, const uint8_t* src, uint8_t* dst,
+                                  uint8_t* d_src, uint8_t* d_dst, size_t n, size_t bytes,
+                                  Launch launch) {
+    // Finish uploading metadata and keys before another stream reads them.
+    cudaError_t err = cudaStreamSynchronize(primary);
+    if (err != cudaSuccess) return err;
+    cudaStream_t side = nullptr;
+    err = cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking);
+    if (err != cudaSuccess) return err;
+    const size_t len = bytes / n;
+    const size_t chunk = 1u + (n - 1u) / 2u;
+    auto download = [&](size_t start, cudaStream_t stream) {
+        const size_t count = std::min(chunk, n - start);
+        return cudaMemcpyAsync(dst + start * len, d_dst + start * len,
+                               count * len, cudaMemcpyDeviceToHost, stream);
+    };
+    size_t prev = 0;
+    cudaStream_t previous = nullptr;
+    // Submit the next H2D and kernel before issuing the previous D2H.
+    // D2H to ordinary pageable memory may block the submitting thread.
+    for (size_t first = 0; first < n && err == cudaSuccess; first += chunk) {
+        cudaStream_t stream = previous == primary ? side : primary;
+        const size_t count = std::min(chunk, n - first);
+        err = cudaMemcpyAsync(d_src + first * len, src + first * len,
+                              count * len, cudaMemcpyHostToDevice, stream);
+        if (err == cudaSuccess) err = launch(first, count, stream);
+        if (err == cudaSuccess && previous) err = download(prev, previous);
+        prev = first;
+        previous = stream;
+    }
+    if (err == cudaSuccess) err = download(prev, previous);
+    // Both streams must release the key arena even after a failed enqueue.
+    const cudaError_t done_side = cudaStreamSynchronize(side);
+    const cudaError_t done_main = cudaStreamSynchronize(primary);
+    const cudaError_t released = cudaStreamDestroy(side);
+    if (err != cudaSuccess) return err;
+    if (done_side != cudaSuccess) return done_side;
+    if (done_main != cudaSuccess) return done_main;
+    return released;
 }
 
 static Status validate_gcm_batch_spans(const uint8_t* keys16, const uint8_t* ivs12,
@@ -2103,12 +2189,14 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     size_t*  d_mlen = impl->bump_dev<size_t>(n_msgs);
     uint8_t* d_tags = impl->bump_dev<uint8_t>(tag_bytes);
     cudaStream_t stream = impl->stream;
+    const bool overlap = impl->owns_stream &&
+        batch_can_overlap(pts, cts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
 
     cudaError_t err = cudaMemcpyAsync(d_keys, keys16, key_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_ivs, ivs12, iv_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_aad_end > 0u) err = cudaMemcpyAsync(d_aads, aads, max_aad_end, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_msg_end > 0u) {
-        err = cudaMemcpyAsync(d_pts, pts, max_msg_end, cudaMemcpyHostToDevice, stream);
+        if (!overlap) err = cudaMemcpyAsync(d_pts, pts, max_msg_end, cudaMemcpyHostToDevice, stream);
         if (err == cudaSuccess) err = cudaMemsetAsync(d_cts, 0, max_msg_end, stream);
     }
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_aoff, aad_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
@@ -2117,15 +2205,20 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_mlen, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->scrub_secret_async(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    int sms = query_gpu_hw_info().num_sms;
-    const unsigned grid = gcm_encrypt_grid(n_msgs, sms);
-    k_sm4_gcm_encrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, stream>>>(
-        d_keys, d_ivs, d_aads, d_aoff, d_alen, d_pts, d_cts, d_moff, d_mlen, d_tags, tag_len, n_msgs);
-    err = cudaGetLastError();
+    const int sms = query_gpu_hw_info().num_sms;
+    auto launch = [&](size_t first, size_t count, cudaStream_t st) {
+        const unsigned grid = gcm_encrypt_grid(count, sms);
+        k_sm4_gcm_encrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, st>>>(
+            d_keys + first * 16u, d_ivs + first * 12u, d_aads, d_aoff + first, d_alen + first,
+            d_pts, d_cts, d_moff + first, d_mlen + first, d_tags + first * tag_len, tag_len, count);
+        return cudaGetLastError();
+    };
+    err = overlap ? batch_overlap(stream, pts, cts_out, d_pts, d_cts, n_msgs, max_msg_end, launch)
+                  : launch(0, n_msgs, stream);
     impl->scrub_secret_async();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    if (max_msg_end > 0u) {
+    if (!overlap && max_msg_end > 0u) {
         err = cudaMemcpyAsync(cts_out, d_cts, max_msg_end, cudaMemcpyDeviceToHost, stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }
@@ -2185,12 +2278,14 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     uint8_t* d_tags = impl->bump_dev<uint8_t>(tag_bytes);
     uint8_t* d_val  = impl->bump_dev<uint8_t>(n_msgs);
     cudaStream_t stream = impl->stream;
+    const bool overlap = impl->owns_stream &&
+        batch_can_overlap(cts, pts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
 
     cudaError_t err = cudaMemcpyAsync(d_keys, keys16, key_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_ivs, ivs12, iv_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_aad_end > 0u) err = cudaMemcpyAsync(d_aads, aads, max_aad_end, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_msg_end > 0u) {
-        err = cudaMemcpyAsync(d_cts, cts, max_msg_end, cudaMemcpyHostToDevice, stream);
+        if (!overlap) err = cudaMemcpyAsync(d_cts, cts, max_msg_end, cudaMemcpyHostToDevice, stream);
         if (err == cudaSuccess) err = cudaMemsetAsync(d_pts, 0, max_msg_end, stream);
     }
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_aoff, aad_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
@@ -2200,15 +2295,20 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_tags, tags, tag_bytes, cudaMemcpyHostToDevice, stream);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->scrub_secret_async(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    int sms = query_gpu_hw_info().num_sms;
-    const unsigned grid = gcm_encrypt_grid(n_msgs, sms);
-    k_sm4_gcm_decrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, stream>>>(
-        d_keys, d_ivs, d_aads, d_aoff, d_alen, d_cts, d_pts, d_moff, d_mlen, d_tags, tag_len, d_val, n_msgs);
-    err = cudaGetLastError();
+    const int sms = query_gpu_hw_info().num_sms;
+    auto launch = [&](size_t first, size_t count, cudaStream_t st) {
+        const unsigned grid = gcm_encrypt_grid(count, sms);
+        k_sm4_gcm_decrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, st>>>(
+            d_keys + first * 16u, d_ivs + first * 12u, d_aads, d_aoff + first, d_alen + first,
+            d_cts, d_pts, d_moff + first, d_mlen + first, d_tags + first * tag_len, tag_len, d_val + first, count);
+        return cudaGetLastError();
+    };
+    err = overlap ? batch_overlap(stream, cts, pts_out, d_cts, d_pts, n_msgs, max_msg_end, launch)
+                  : launch(0, n_msgs, stream);
     impl->scrub_secret_async();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-    if (max_msg_end > 0u) {
+    if (!overlap && max_msg_end > 0u) {
         err = cudaMemcpyAsync(pts_out, d_pts, max_msg_end, cudaMemcpyDeviceToHost, stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }

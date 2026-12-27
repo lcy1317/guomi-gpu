@@ -283,6 +283,58 @@ static void ref_sm4_gcm_encrypt(const V& key, const V& iv, const V& aad, const V
     for (size_t i = 0; i < tag_len; ++i) tag_out[i] = s[i] ^ ej0[i];
 }
 
+static void check_dense_gcm_batch(RNG& r, size_t NB, size_t plen, size_t tlen, bool use_aad) {
+    GpuWorkspace ws;
+    V bkeys = rand_bytes(r, NB * 16), bivs = rand_bytes(r, NB * 12);
+    V baads, bpts = rand_bytes(r, NB * plen);
+    Z aoff(NB), alen(NB), moff(NB), mlen(NB);
+    for (size_t i = 0; i < NB; ++i) {
+        alen[i] = !use_aad ? 0 : ((i % 4u == 0u) ? 16u : r() % 97u);
+        aoff[i] = baads.size();
+        V a = rand_bytes(r, alen[i]);
+        baads.insert(baads.end(), a.begin(), a.end());
+        mlen[i] = plen;
+        moff[i] = i * plen;
+    }
+    V bcts(bpts.size(), 0), bdec(bpts.size(), 0xCC), btags(NB * tlen, 0), bvalid(NB, 0xFF);
+    CHECK(sm4::gcm_encrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 bpts.data(), bcts.data(), moff.data(), mlen.data(), btags.data(), tlen, NB) == Status::Ok);
+    for (size_t i = 0; i < NB; ++i) {
+        V ki(bkeys.begin() + i * 16, bkeys.begin() + (i + 1) * 16);
+        V vi(bivs.begin() + i * 12, bivs.begin() + (i + 1) * 12);
+        V ai(baads.begin() + aoff[i], baads.begin() + aoff[i] + alen[i]);
+        V pi(bpts.begin() + moff[i], bpts.begin() + moff[i] + mlen[i]);
+        V rc, rt;
+        ref_sm4_gcm_encrypt(ki, vi, ai, pi, rc, rt, tlen);
+        CHECK(std::memcmp(rc.data(), bcts.data() + moff[i], mlen[i]) == 0);
+        CHECK(std::memcmp(rt.data(), btags.data() + i * tlen, tlen) == 0);
+    }
+    // In-place operations must match the disjoint-buffer output, including tags.
+    V inplace = bpts, tags2(btags.size(), 0u);
+    CHECK(sm4::gcm_encrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 inplace.data(), inplace.data(), moff.data(), mlen.data(), tags2.data(), tlen, NB) == Status::Ok);
+    CHECK(inplace == bcts && tags2 == btags);
+    for (size_t i = 0; i < NB; i += 5) btags[i * tlen + (i % tlen)] ^= 0x80u;
+    CHECK(sm4::gcm_decrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 bcts.data(), bdec.data(), moff.data(), mlen.data(), btags.data(), tlen, bvalid.data(), NB) == Status::Ok);
+    V valid2(NB, 0xff);
+    CHECK(sm4::gcm_decrypt_batch(ws, bkeys.data(), bivs.data(), baads.data(), aoff.data(), alen.data(),
+                                 inplace.data(), inplace.data(), moff.data(), mlen.data(), btags.data(), tlen, valid2.data(), NB) == Status::Ok);
+    CHECK(inplace == bdec && bvalid == valid2);
+    for (size_t i = 0; i < NB; ++i) {
+        if (i % 5 == 0) {
+            CHECK(bvalid[i] == 0u);
+            for (size_t j = 0; j < mlen[i]; ++j) CHECK(bdec[moff[i] + j] == 0u);
+        } else {
+            CHECK(bvalid[i] == 1u);
+            if (mlen[i] > 0) CHECK(std::memcmp(bdec.data() + moff[i], bpts.data() + moff[i], mlen[i]) == 0);
+        }
+    }
+
+    std::cout << "PASS SM4-GCM dense batch vs OpenSSL, in-place fallback and tamper n="
+              << NB << " bytes=" << plen << " tag=" << tlen << " AAD=" << use_aad << '\n';
+}
+
 static void run_sm4_gcm_diff(RNG& r) {
     GpuWorkspace ws;
     // 1. Single-stream SM4-GCM across 20 payload sizes (0..1 MiB), 5 IV lengths, 5 AAD lengths (incl. 32 KiB GPU AAD), 7 tag sizes
@@ -364,6 +416,10 @@ static void run_sm4_gcm_diff(RNG& r) {
         }
     }
     std::cout << "PASS SM4-GCM: 20 single-stream sizes (0..1MiB, 5 IVs, 32KiB AAD, 7 tags) + 1024-pkt batch vs OpenSSL oracle\n";
+
+    // Odd batches spanning the two-stream threshold with full and partial blocks.
+    check_dense_gcm_batch(r, 8193, 1024, 16, true);
+    check_dense_gcm_batch(r, 4101, 2049, 12, false);
 }
 
 static void run_sm2_diff(RNG& r) {

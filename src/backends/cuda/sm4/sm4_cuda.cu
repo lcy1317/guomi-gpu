@@ -1,5 +1,6 @@
 #include "guomi_gpu/sm4.h"
 #include "sm4_shared.cuh"
+#include "sm4_bs32.cuh"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include <algorithm>
@@ -59,110 +60,8 @@ __device__ __constant__ uint32_t DC_SM4_T0_CONST[256] = {
 
 __device__ __forceinline__ uint32_t bswap32(uint32_t x) { return __byte_perm(x, 0u, 0x0123u); }
 
-template<int LUT>
-__device__ __forceinline__ uint32_t lop3(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r;
-    asm("lop3.b32 %0, %1, %2, %3, %4;" : "=r"(r) : "r"(a), "r"(b), "r"(c), "n"(LUT));
-    return r;
-}
-
 // ============================================================================
-// 1. Minimal-LOP3 32-bit Canright Normal-Basis Bitsliced SM4 S-box (0 lookups!)
-//    - Host-folded round key + pre-affine constants (DC_SM4_U_MASK)
-//    - Explicit 3-input LOP3.B32 GF(2^2) mul & 11-LOP3 Shannon GF(2^4) inversion!
-//    - Verified bit-exact across all 256 byte values against GM/T 0002-2016!
-// ============================================================================
-__device__ __forceinline__ void gf4_mul_lop3(uint32_t& r1, uint32_t& r0,
-                                             uint32_t a1, uint32_t a0, uint32_t sa,
-                                             uint32_t b1, uint32_t b0) {
-    // t = sa & (b1 ^ b0) -> 0xF0 & (0xCC ^ 0xAA) = 0x60; r1 = (a1 & b1) ^ t -> 0x6A
-    uint32_t t = lop3<0x60>(sa, b1, b0);
-    r1 = lop3<0x6A>(a1, b1, t);
-    r0 = lop3<0x6A>(a0, b0, t);
-}
-
-
-__device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t um[8]) {
-    uint32_t x0 = b[0], x1 = b[1], x2 = b[2], x3 = b[3];
-    uint32_t x4 = b[4], x5 = b[5], x6 = b[6], x7 = b[7];
-
-    // 13-LOP3 Optimal Pre-Affine + Host-Folded Round Key (down from 16 LOP3s!)
-    // um layout: [um5, um4^um5, um1, um3^um1, um7^um1, um0^um7^um1, um6^um0, um2]
-    uint32_t u5  = lop3<0x96>(x2, x6, um[0]);
-    uint32_t u4  = lop3<0x96>(u5, x1, um[1]);
-    uint32_t t35 = lop3<0x96>(x3, x5, um[2]);
-    uint32_t u1  = t35 ^ x7;
-    uint32_t t24 = x2 ^ x4;
-    uint32_t u3  = lop3<0x96>(t24, t35, um[3]);
-    uint32_t t07 = lop3<0x96>(x0, x7, um[4]);
-    uint32_t u7  = lop3<0x96>(u1, t07, x1);
-    uint32_t u0  = lop3<0x96>(t07, t24, um[5]);
-    uint32_t t36 = x3 ^ x6;
-    uint32_t u6  = lop3<0x96>(u0, t36, um[6]);
-    uint32_t t13 = lop3<0x96>(x1, x3, um[7]);
-    uint32_t u2  = t13 ^ x7;
-
-    // Shared u-combinations reused across BOTH norm AND final GF(2^4) multiplies (saves 4 LOP3s!)
-    uint32_t u76 = u7 ^ u6, u54 = u5 ^ u4, u75 = u7 ^ u5, u64 = u6 ^ u4;
-    uint32_t u31 = u3 ^ u1, u20 = u2 ^ u0;
-    uint32_t s0 = u4 ^ u0, s1 = u5 ^ u1, s2 = u6 ^ u2, s3 = u7 ^ u3;
-
-    // GF(2^8) tower norm: d = u_hi * u_lo ^ sq_nu(u_hi ^ u_lo) (fused p0..p3 + s0..s3 saves 2 LOP3s!)
-    uint32_t p1, p0, q1, q0, t1, t0;
-    gf4_mul_lop3(p1, p0, u7, u6, u76, u3, u2);
-    gf4_mul_lop3(q1, q0, u5, u4, u54, u1, u0);
-    gf4_mul_lop3(t1, t0, u75, u64, u76 ^ u54, u31, u20);
-    uint32_t ts0 = t0 ^ s0;
-    uint32_t t10 = t1 ^ t0;
-    uint32_t d0 = lop3<0x96>(q0, t1, ts0);
-    uint32_t d1 = lop3<0x96>(q1, ts0, s1);
-    uint32_t d2 = lop3<0x96>(p0, t10, s1 ^ s3);
-    uint32_t d3 = lop3<0x96>(p1, ts0, s2);
-
-    // 11-LOP3 Depth-2 Shannon GF(2^4) inversion!
-    uint32_t i0 = lop3<0xCA>(d3, lop3<0xF6>(d2, d1, d0), lop3<0x50>(d2, d1, d0));
-    uint32_t i1 = lop3<0xCA>(d3, lop3<0xC9>(d2, d1, d0), d2);
-    uint32_t i2 = lop3<0xCA>(d3, lop3<0x8E>(d2, d1, d0), lop3<0xCA>(d2, d1, d0));
-    uint32_t i3 = lop3<0xCA>(d3, lop3<0xEA>(d2, d1, d0), lop3<0x26>(d2, d1, d0));
-
-    // Shared i-combinations for BOTH final GF(2^4) multiplies!
-    uint32_t si_hi = i3 ^ i2, si_lo = i1 ^ i0, si_all = si_hi ^ si_lo;
-    uint32_t i31 = i3 ^ i1, i20 = i2 ^ i0;
-
-    // Output (v7..v4) = u_lo * d_inv; (v3..v0) = u_hi * d_inv (reusing u31, u20, u75, u64!)
-    uint32_t v7, v6, v5, v4, v3, v2, v1;
-    {
-        gf4_mul_lop3(p1, p0, i3, i2, si_hi, u3, u2);
-        gf4_mul_lop3(q1, q0, i1, i0, si_lo, u1, u0);
-        gf4_mul_lop3(t1, t0, i31, i20, si_all, u31, u20);
-        v7 = p1 ^ t0; v6 = lop3<0x96>(p0, t1, t0);
-        v5 = q1 ^ t0; v4 = lop3<0x96>(q0, t1, t0);
-    }
-    {
-        gf4_mul_lop3(p1, p0, i3, i2, si_hi, u7, u6);
-        gf4_mul_lop3(q1, q0, i1, i0, si_lo, u5, u4);
-        gf4_mul_lop3(t1, t0, i31, i20, si_all, u75, u64);
-        v3 = p1 ^ t0; v2 = lop3<0x96>(p0, t1, t0);
-        v1 = q1 ^ t0;
-    }
-    // v0 is only needed in v0 ^ v1. The two copies of t0 cancel.
-    uint32_t v01 = lop3<0x96>(q0, q1, t1);
-
-    // b[2] already contains v0 ^ v1 ^ v3 ^ v5. Reuse it in
-    // the six-term XOR for b[1] and b[6].
-    b[0] = lop3<0x96>(v3, v4, v7);
-    b[2] = lop3<0x96>(v01, v3, v5);
-    uint32_t v012345 = lop3<0x96>(b[2], v2, v4);
-    b[1] = v012345 ^ v7;
-    b[3] = v2;
-    b[4] = b[0] ^ v5;
-    b[5] = lop3<0x96>(v01, v3, v7);
-    b[6] = v012345 ^ v6;
-    b[7] = v1;
-}
-
-// ============================================================================
-// 2. Pure-Register 1-Thread = 32-Block Coalesced Bitsliced SM4-CTR & SM4-ECB
+// 1. Pure-Register 1-Thread = 32-Block Coalesced Bitsliced SM4-CTR & SM4-ECB
 //    - ZERO shared memory! ZERO bank conflicts! ZERO warp shuffles!
 //    - 100% coalesced uint4 global loads & stores (stride = blockDim.x = 64)
 //    - 100% constant-time (immune to cache/shared-memory timing side-channels)
@@ -205,44 +104,16 @@ __device__ __forceinline__ void transpose32(uint32_t a[32]) {
     }
 }
 
-__device__ __forceinline__ void sm4_round_bs32(
-    uint32_t X0[32], const uint32_t X1[32], const uint32_t X2[32], const uint32_t X3[32],
-    const uint32_t um[32])
-{
-    uint32_t t[32];
-    #pragma unroll
-    for (int i = 0; i < 32; ++i) {
-        t[i] = lop3<0x96>(X1[i], X2[i], X3[i]);
-    }
-    sm4_sbox_bs32_rk(t + 0,  um + 0);
-    sm4_sbox_bs32_rk(t + 8,  um + 8);
-    sm4_sbox_bs32_rk(t + 16, um + 16);
-    sm4_sbox_bs32_rk(t + 24, um + 24);
-    // L1(B ^ 0xd3d3d3d3) = L1(B) ^ L1(0xd3d3d3d3) = L1(B) ^ 0x4f4f4f4f!
-    // Fold constant bit flip (0x4f = bits 0,1,2,3,6) directly into lop3<0x69> at ZERO cost!
-    // The L outputs i and i+8 share three rotated input bits and the same
-    // affine flip. Compute their shared XOR once (5 LOP3s per output pair).
-    #pragma unroll
-    for (int j = 0; j < 16; ++j) {
-        constexpr uint32_t flip = 0x4Fu;
-        const int i = (j & 7) + (j & 8) * 2;
-        const uint32_t common = ((flip >> (i & 7)) & 1u)
-            ? lop3<0x69>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31])
-            : lop3<0x96>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31]);
-        X0[i]     = common ^ lop3<0x96>(X0[i], t[i], t[(i - 18) & 31]);
-        X0[i + 8] = common ^ lop3<0x96>(X0[i + 8], t[i + 6], t[(i + 16) & 31]);
-    }
-}
-
+template<bool Ctr>
 __device__ __forceinline__ void sm4_32rounds_bs32(
     uint32_t X0[32], uint32_t X1[32], uint32_t X2[32], uint32_t X3[32])
 {
     #pragma unroll 1
     for (int r = 0; r < 32; r += 4) {
-        sm4_round_bs32(X0, X1, X2, X3, DC_SM4_U_MASK[r + 0]);
-        sm4_round_bs32(X1, X2, X3, X0, DC_SM4_U_MASK[r + 1]);
-        sm4_round_bs32(X2, X3, X0, X1, DC_SM4_U_MASK[r + 2]);
-        sm4_round_bs32(X3, X0, X1, X2, DC_SM4_U_MASK[r + 3]);
+        detail::sm4_round_bs32<Ctr>(X0, X1, X2, X3, DC_SM4_U_MASK[r + 0]);
+        detail::sm4_round_bs32<Ctr>(X1, X2, X3, X0, DC_SM4_U_MASK[r + 1]);
+        detail::sm4_round_bs32<Ctr>(X2, X3, X0, X1, DC_SM4_U_MASK[r + 2]);
+        detail::sm4_round_bs32<Ctr>(X3, X0, X1, X2, DC_SM4_U_MASK[r + 3]);
     }
 }
 
@@ -269,11 +140,11 @@ void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
     for (int i = 0; i < 32; ++i) {
         uint32_t a = ((c3_base >> i) & 1u) ? 0xFFFFFFFFu : 0u;
         uint32_t b = (i >= 6 && i < 11) ? kplanes[i - 6] : 0u;
-        X3[i] = lop3<0x96>(a, b, carry);
-        carry = lop3<0xE8>(a, b, carry);
+        X3[i] = detail::lop3<0x96>(a, b, carry);
+        carry = detail::lop3<0xE8>(a, b, carry);
     }
 
-    sm4_32rounds_bs32(X0, X1, X2, X3);
+    sm4_32rounds_bs32<true>(X0, X1, X2, X3);
 
     transpose32<false>(X3);
     transpose32<false>(X2);
@@ -332,7 +203,7 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
     transpose32<true>(X2);
     transpose32<true>(X3);
 
-    sm4_32rounds_bs32(X0, X1, X2, X3);
+    sm4_32rounds_bs32<false>(X0, X1, X2, X3);
 
     transpose32<false>(X3);
     transpose32<false>(X2);
@@ -356,7 +227,7 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
 }
 
 // ============================================================================
-// 3. Bank-Conflict-Reduced 4-Table Shared-Memory SM4-CTR / SM4-ECB (ILP-2)
+// 2. Bank-Conflict-Reduced 4-Table Shared-Memory SM4-CTR / SM4-ECB (ILP-2)
 // ============================================================================
 // With 16 copies, a bank serves at most two lanes for any table lookup.
 // Use 8 copies on devices that cannot opt in to a 64 KiB shared allocation.
@@ -488,7 +359,7 @@ static Sm4T4Launch configure_t4() {
 }
 
 // ============================================================================
-// 4. 32-Bank Zero-Bank-Conflict Shared-Memory SM4-CTR & SM4-ECB (32 KB sT0[256][32])
+// 3. 32-Bank Zero-Bank-Conflict Shared-Memory SM4-CTR & SM4-ECB (32 KB sT0[256][32])
 //    - Every lane (tid & 31) reads its own bank column -> MATHEMATICALLY 0 BANK CONFLICTS on 100% random data!
 //    - Exploits L1(S[b] << 24-8k) == rotl32(T0[b], 32-8k) via single-cycle PRMT (__byte_perm)!
 //    - Reaches ~1,507 Gbps (97.5% of raw GDDR7 memcpy speed-of-light on RTX 5060 Ti)!
@@ -1050,7 +921,7 @@ bool verify_sm4_cuda(bool verbose) {
             }
         }
 
-        // Aligned 32B-multiple batch SM4-GCM (64 x 1024B: exercises 256-bit LDG/STG + 2-way delayed-reduction Karatsuba fast path!)
+        // Aligned 32B-multiple batch SM4-GCM exercises the two-counter fast path.
         {
             const size_t NA = 64u, LA = 1024u, AA = 32u;
             std::vector<uint8_t> ak(NA * 16u), aiv(NA * 12u), aaad(NA * AA), apt(NA * LA);
