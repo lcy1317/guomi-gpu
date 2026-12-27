@@ -3,6 +3,7 @@
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 
@@ -289,12 +290,12 @@ void k_sm3_api_full_msg_batch(const uint8_t* __restrict__ msgs,
                               const size_t* __restrict__ offsets,
                               const size_t* __restrict__ lengths,
                               uint8_t* __restrict__ out_digests,
-                              size_t n_msgs) {
+                              size_t n_msgs, size_t uniform_len = 0) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n_msgs; idx += stride) {
-        size_t len = lengths[idx];
-        const uint8_t* msg = (len > 0 && msgs) ? (msgs + offsets[idx]) : nullptr;
+        size_t len = uniform_len ? uniform_len : lengths[idx];
+        const uint8_t* msg = (len > 0 && msgs) ? (msgs + (uniform_len ? idx * uniform_len : offsets[idx])) : nullptr;
         uint32_t V0 = 0x7380166fu, V1 = 0x4914b2b9u, V2 = 0x172442d7u, V3 = 0xda8a0600u;
         uint32_t V4 = 0xa96f30bcu, V5 = 0x163138aau, V6 = 0xe38dee4du, V7 = 0xb0fb0e4eu;
         api_sm3_hash_stream(V0, V1, V2, V3, V4, V5, V6, V7, msg, len, 0ULL);
@@ -308,12 +309,12 @@ void k_sm3_api_hmac_batch(Sm3HmacKeyState key_st,
                           const size_t* __restrict__ offsets,
                           const size_t* __restrict__ lengths,
                           uint8_t* __restrict__ out_macs,
-                          size_t n_msgs) {
+                          size_t n_msgs, size_t uniform_len = 0) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n_msgs; idx += stride) {
-        size_t len = lengths[idx];
-        const uint8_t* msg = (len > 0 && msgs) ? (msgs + offsets[idx]) : nullptr;
+        size_t len = uniform_len ? uniform_len : lengths[idx];
+        const uint8_t* msg = (len > 0 && msgs) ? (msgs + (uniform_len ? idx * uniform_len : offsets[idx])) : nullptr;
 
         // Inner hash: start from precomputed ipad_iv (64-byte prefix already compressed)
         uint32_t V0 = key_st.ipad_iv[0], V1 = key_st.ipad_iv[1], V2 = key_st.ipad_iv[2], V3 = key_st.ipad_iv[3];
@@ -568,7 +569,10 @@ Status validate_sm3_spans(const uint8_t* msgs, const size_t* offsets,
     if (!offsets || !lengths || !digests32_out) return Status::InvalidArg;
     if (n_msgs > SIZE_MAX / 32u || n_msgs > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
     const size_t len0 = (n_msgs > 0) ? lengths[0] : 0u;
-    bool u128 = (n_msgs >= 32u) && (len0 >= 128u) && ((len0 & 127u) == 0u);
+    // A partial warp can use the scalar per-message kernel without span
+    // arrays. Leave room for the padding and outer HMAC blocks in the
+    // cooperative kernel's signed block count.
+    bool u128 = len0 >= 128u && (len0 & 127u) == 0u && (len0 >> 6) <= INT_MAX - 2;
     for (size_t i = 0; i < n_msgs; ++i) {
         if (lengths[i] >= max_msg_len) return Status::Overflow;
         if (lengths[i] > 0) {
@@ -637,7 +641,10 @@ Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const si
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }
     int sms = query_gpu_hw_info().num_sms;
-    if (u128) {
+    if (u128 && n_msgs < 32u) {
+        k_sm3_api_full_msg_batch<<<1, 32, 0, st>>>(
+            d_msgs, nullptr, nullptr, d_out, n_msgs, u_len);
+    } else if (u128) {
         size_t grid = std::min<size_t>((n_msgs + 127u) / 128u, (size_t)sms * 64u);
         if (grid == 0) grid = 1;
         Sm3HmacKeyState dummy_k{};
@@ -683,7 +690,10 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
     }
     GUOMI_CUDA_TRY(d_out.alloc(n_msgs * 32u));
     int sms = query_gpu_hw_info().num_sms;
-    if (u128) {
+    if (u128 && n_msgs < 32u) {
+        k_sm3_api_full_msg_batch<<<1, 32>>>(
+            d_msgs.get(), nullptr, nullptr, d_out.get(), n_msgs, u_len);
+    } else if (u128) {
         size_t grid = std::min<size_t>((n_msgs + 127u) / 128u, (size_t)sms * 64u);
         if (grid == 0) grid = 1;
         Sm3HmacKeyState dummy_k{};
@@ -743,7 +753,10 @@ Status hmac_messages_batch_async(GpuWorkspace& ws, const uint8_t* key, size_t ke
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }
     int sms = query_gpu_hw_info().num_sms;
-    if (u128) {
+    if (u128 && n_msgs < 32u) {
+        k_sm3_api_hmac_batch<<<1, 32, 0, st>>>(
+            key_st, d_msgs, nullptr, nullptr, d_out, n_msgs, u_len);
+    } else if (u128) {
         size_t grid = std::min<size_t>((n_msgs + 127u) / 128u, (size_t)sms * 64u);
         if (grid == 0) grid = 1;
         k_sm3_api_uniform_128b<1><<<(unsigned)grid, 128, 0, st>>>(
@@ -798,7 +811,10 @@ bool hmac_messages_batch_cuda(const uint8_t* key, size_t key_len,
     }
     GUOMI_CUDA_TRY(d_out.alloc(n_msgs * 32u));
     int sms = query_gpu_hw_info().num_sms;
-    if (u128) {
+    if (u128 && n_msgs < 32u) {
+        k_sm3_api_hmac_batch<<<1, 32>>>(
+            key_st, d_msgs.get(), nullptr, nullptr, d_out.get(), n_msgs, u_len);
+    } else if (u128) {
         size_t grid = std::min<size_t>((n_msgs + 127u) / 128u, (size_t)sms * 64u);
         if (grid == 0) grid = 1;
         k_sm3_api_uniform_128b<1><<<(unsigned)grid, 128>>>(

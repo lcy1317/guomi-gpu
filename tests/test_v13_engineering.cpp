@@ -45,7 +45,7 @@
 using namespace guomi;
 
 static bool test_version_and_status() {
-    CHECK(OPENSMX_VERSION_MAJOR == 13, "major version must be 13");
+    CHECK(OPENSMX_VERSION_MAJOR == 14, "major version must be 14");
     CHECK(OPENSMX_ABI_VERSION == 1, "ABI version must be 1");
     CHECK(std::strcmp(status_string(Status::Ok), "ok") == 0, "status_string(Ok)");
     CHECK(std::strcmp(status_string(Status::Busy), "stream_busy") == 0, "status_string(Busy)");
@@ -347,7 +347,7 @@ static bool test_sm3_workspace_and_dispatch() {
     const size_t L = 257;
     std::vector<uint8_t> msgs(N * L);
     std::vector<size_t> off(N), len(N, L);
-    for (size_t i = 0; i < msgs.size(); ++i) msgs[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+    for (size_t i = 0; i < msgs.size(); ++i) msgs[i] = uint8_t(i * 37u + 11u + (i >> 8));
     for (size_t i = 0; i < N; ++i) off[i] = i * L;
 
     std::vector<uint8_t> d_cpu(N * 32), d_gpu(N * 32), d_disp(N * 32);
@@ -365,6 +365,28 @@ static bool test_sm3_workspace_and_dispatch() {
         return true;
     }
 
+    // Uniform inputs smaller than a warp skip the offset/length transfers.
+    for (size_t count : {1u, 31u, 33u}) {
+        std::vector<size_t> offs(count), lens(count, 256u);
+        std::vector<uint8_t> ref(count * 32), out(count * 32);
+        for (size_t i = 0; i < count; ++i) offs[i] = i * 256u;
+        CHECK(sm3::hash_messages_batch_cpu(msgs.data(), offs.data(), lens.data(), ref.data(), count)
+                  == Status::Ok, "SM3 partial warp reference");
+        CHECK(sm3::hash_messages_batch_cuda(msgs.data(), offs.data(), lens.data(), out.data(), count)
+                  && ref == out, "SM3 partial warp");
+        CHECK(sm3::hmac_messages_batch_cpu(msgs.data(), 16, msgs.data(), offs.data(), lens.data(),
+                                           ref.data(), count) == Status::Ok, "HMAC partial warp reference");
+        CHECK(sm3::hmac_messages_batch_cuda(msgs.data(), 16, msgs.data(), offs.data(), lens.data(),
+                                            out.data(), count) && ref == out, "HMAC partial warp");
+        std::vector<size_t> key_lens(count, 32u);
+        key_lens[0] = 7u;
+        CHECK(sm3::hmac_multi_key_batch_cpu(msgs.data(), offs.data(), key_lens.data(), msgs.data(),
+                                             offs.data(), lens.data(), ref.data(), count) == Status::Ok,
+              "Multi-key HMAC partial warp reference");
+        CHECK(sm3::hmac_multi_key_batch_cuda(msgs.data(), offs.data(), key_lens.data(), msgs.data(),
+                                              offs.data(), lens.data(), out.data(), count) && ref == out,
+              "Multi-key HMAC partial warp");
+    }
     GpuWorkspace ws;
     // First call allocates buffers
     CHECK(sm3::hash_messages_batch(ws, msgs.data(), off.data(), len.data(), d_gpu.data(), N) == Status::Ok,
@@ -479,6 +501,44 @@ static bool test_sm4_workspace_and_dispatch() {
 }
 #endif
 
+#if defined(GUOMI_ENABLE_SM4) && defined(GUOMI_ENABLE_CUDA)
+static bool test_gcm_uneven_partitions() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    // On the 36-SM GPU this spans 288 warps with one or two whole
+    // tiles each. Both the AAD and the body end on a partial block.
+    const size_t bytes = 289u * 16384u + 37u;
+    uint8_t key[16] = {7}, iv[12] = {8}, tag[16], expected[16];
+    std::vector<uint8_t> aad(16384u + 19u), pt(bytes), ref(bytes), ct(bytes), rt(bytes);
+    for (size_t i = 0; i < bytes; ++i) pt[i] = uint8_t(i * 17 + (i >> 13));
+    for (size_t i = 0; i < aad.size(); ++i) aad[i] = uint8_t(i * 23 + (i >> 7));
+    CHECK(sm4::sm4_gcm_encrypt_cpu(key, iv, sizeof iv, aad.data(), aad.size(), pt.data(),
+                                   ref.data(), bytes, expected) == Status::Ok, "GCM reference");
+    CHECK(sm4::sm4_gcm_encrypt_cuda(key, iv, sizeof iv, aad.data(), aad.size(), pt.data(),
+                                    ct.data(), bytes, tag), "GCM uneven encrypt");
+    CHECK(ct == ref && std::memcmp(tag, expected, sizeof tag) == 0, "GCM uneven ciphertext/tag");
+    CHECK(sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad.data(), aad.size(), ct.data(),
+                                    rt.data(), bytes, tag) && rt == pt, "GCM uneven decrypt");
+    aad.back() ^= 1u;
+    CHECK(!sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad.data(), aad.size(), ct.data(),
+                                     rt.data(), bytes, tag), "GCM reject modified AAD tail");
+
+    // A non-96-bit IV derives the initial counter via GHASH. Exercise
+    // different starting positions of the 32 bitsliced counter planes.
+    uint8_t long_iv[16] = {9};
+    constexpr size_t tile_bytes = 1024u * 16u;
+    for (unsigned i = 0; i < 32; ++i) {
+        long_iv[15] = uint8_t(i);
+        CHECK(sm4::sm4_gcm_encrypt_cpu(key, long_iv, sizeof long_iv, nullptr, 0, pt.data(),
+                                       ref.data(), tile_bytes, expected) == Status::Ok, "GCM counter reference");
+        CHECK(sm4::sm4_gcm_encrypt_cuda(key, long_iv, sizeof long_iv, nullptr, 0, pt.data(),
+                                        ct.data(), tile_bytes, tag), "GCM counter offsets");
+        CHECK(std::memcmp(ct.data(), ref.data(), tile_bytes) == 0 &&
+              std::memcmp(tag, expected, sizeof tag) == 0, "GCM counter carry mismatch");
+    }
+    return true;
+}
+#endif
+
 #if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
 static bool test_sm2_der_bitmap_and_async() {
     if (!BackendSelector::is_available(BackendType::Cuda)) return true;
@@ -508,6 +568,10 @@ static bool test_sm2_der_bitmap_and_async() {
         msgs.insert(msgs.end(), m.begin(), m.end());
     }
 
+    const size_t last = SIZE_MAX - 1, one = 1;
+    CHECK(sm2::sign_messages_batch(ws, priv.data(), pub.data(), ids.data(), &last, &one,
+                                   msgs.data(), moff.data(), mlen.data(), sigs.data(), 1)
+              == Status::Overflow, "SM2 reject combined arena overflow");
     CHECK(sm2::sign_messages_batch(ws, priv.data(), pub.data(),
                                    ids.data(), ioff.data(), ilen.data(),
                                    msgs.data(), moff.data(), mlen.data(),
@@ -515,6 +579,10 @@ static bool test_sm2_der_bitmap_and_async() {
 
     // Async raw verify
     std::vector<uint8_t> valid(N, 0u);
+    CHECK(sm2::verify_messages_batch_async(ws, pub.data(), ids.data(), &last, &one,
+                                           msgs.data(), moff.data(), mlen.data(),
+                                           sigs.data(), valid.data(), 1)
+              == Status::Overflow, "SM2 verify reject combined arena overflow");
     CHECK(sm2::verify_messages_batch_async(ws, pub.data(),
                                            ids.data(), ioff.data(), ilen.data(),
                                            msgs.data(), moff.data(), mlen.data(),
@@ -684,6 +752,26 @@ static bool test_sm9_workspace_mpk_cache() {
     CHECK(sm9::sm9_ibe_master_pubkey_cuda(ke, ppube), "SM9 IBE MPK");
     std::vector<uint8_t> deb(N * 129), c65(N * 65), k_enc(N * 32), k_dec(N * 32);
     CHECK(sm9::sm9_ibe_keygen_batch_cuda(ke, ids.data(), ioff.data(), ilen.data(), deb.data(), N), "SM9 IBE keygen");
+
+    // N=16 uses the general scalar path. Duplicate the same inputs to reach the
+    // P1/P2 window-table threshold (32), then compare every encoded private key.
+    {
+        std::vector<size_t> off(ioff), len(ilen);
+        off.insert(off.end(), ioff.begin(), ioff.end());
+        len.insert(len.end(), ilen.begin(), ilen.end());
+        std::vector<uint8_t> ibs(2 * N * 65), ibe(2 * N * 129);
+        CHECK(sm9::sm9_ibs_keygen_batch_cuda(ksA, ids.data(), off.data(), len.data(), ibs.data(), 2 * N),
+              "SM9 IBS P1 window keygen");
+        CHECK(sm9::sm9_ibe_keygen_batch_cuda(ke, ids.data(), off.data(), len.data(), ibe.data(), 2 * N),
+              "SM9 IBE P2 window keygen");
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK(std::memcmp(ibs.data() + i * dsaA.size(), dsaA.data(), dsaA.size()) == 0,
+                  "SM9 P1 windows must agree with general keygen");
+            CHECK(std::memcmp(ibe.data() + i * deb.size(), deb.data(), deb.size()) == 0,
+                  "SM9 P2 windows must agree with general keygen");
+        }
+    }
+
     CHECK(sm9::ibe_kem_encap_batch(ws, ppube, ids.data(), ioff.data(), ilen.data(), 32, c65.data(), k_enc.data(), N) == Status::Ok,
           "SM9 IBE encap #1");
     auto st_ibe1 = ws.stats();
@@ -880,6 +968,9 @@ int main() {
 #endif
 #ifdef GUOMI_ENABLE_SM4
     all_ok &= test_sm4_workspace_and_dispatch();
+#ifdef GUOMI_ENABLE_CUDA
+    all_ok &= test_gcm_uneven_partitions();
+#endif
 #endif
 #if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
     all_ok &= test_sm2_der_bitmap_and_async();

@@ -165,13 +165,17 @@ __device__ __forceinline__ void sm4_round_bs32(uint32_t X0[32], const uint32_t X
     sm4_sbox_rk(t + 8,  um + 8);
     sm4_sbox_rk(t + 16, um + 16);
     sm4_sbox_rk(t + 24, um + 24);
+    // The L outputs i and i+8 share three rotated input bits and the same
+    // affine flip. Compute their shared XOR once (5 LOP3s per output pair).
     #pragma unroll
-    for (int i = 0; i < 32; ++i) {
-        uint32_t p = ((0x4Fu >> (i & 7)) & 1u)
-            ? lop3<0x69>(X0[i], t[i], t[(i - 2) & 31])
-            : lop3<0x96>(X0[i], t[i], t[(i - 2) & 31]);
-        uint32_t q = lop3<0x96>(t[(i - 10) & 31], t[(i - 18) & 31], t[(i - 24) & 31]);
-        X0[i] = p ^ q;
+    for (int j = 0; j < 16; ++j) {
+        constexpr uint32_t flip = 0x4Fu;
+        const int i = (j & 7) + (j & 8) * 2;
+        const uint32_t common = ((flip >> (i & 7)) & 1u)
+            ? lop3<0x69>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31])
+            : lop3<0x96>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31]);
+        X0[i]     = common ^ lop3<0x96>(X0[i], t[i], t[(i - 18) & 31]);
+        X0[i + 8] = common ^ lop3<0x96>(X0[i + 8], t[i + 6], t[(i + 16) & 31]);
     }
 }
 
@@ -307,13 +311,19 @@ void k_sm4_gcm_bs32_fused_c90(const uint4* __restrict__ in,
         }
         #pragma unroll
         for (int b = 0; b < 5; ++b) X3[b] = ((c3_base >> b) & 1u) ? 0xFFFFFFFFu : 0u;
-        uint32_t carry = 0u;
+        // Bit k of each plane represents c3_base + 32*k. Rotate the five
+        // bit patterns by the starting index. Only the final phase lanes
+        // carry into bit 10, and a clamped shift by 32 gives zero for phase 0.
+        const uint32_t phase = (c3_base >> 5) & 31u;
         #pragma unroll
-        for (int b = 5; b < 32; ++b) {
-            uint32_t a  = ((c3_base >> b) & 1u) ? 0xFFFFFFFFu : 0u;
-            uint32_t kb = (b < 10) ? kbits[b - 5] : 0u;
-            X3[b] = lop3<0x96>(a, kb, carry);
-            carry = lop3<0xE8>(a, kb, carry);
+        for (int b = 5; b < 10; ++b)
+            X3[b] = __funnelshift_r(kbits[b - 5], kbits[b - 5], phase);
+        uint32_t carry = __funnelshift_lc(0u, 0xffffffffu, 32u - phase);
+        #pragma unroll
+        for (int b = 10; b < 32; ++b) {
+            uint32_t bits = 0u - ((c3_base >> b) & 1u);
+            X3[b] = bits ^ carry;
+            carry &= bits;
         }
         #pragma unroll 1
         for (int r = 0; r < 32; r += 4) {

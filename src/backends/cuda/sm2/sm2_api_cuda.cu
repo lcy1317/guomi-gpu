@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <vector>
 
 namespace guomi {
@@ -309,21 +310,6 @@ static bool sm2_sample_csprng_scalars(uint8_t* dst, size_t count) {
     return true;
 }
 
-static bool sm2_span_end_checked(const size_t* offs, const size_t* lens, size_t n,
-                                 const uint8_t* buf, size_t max_single_len, size_t& out_bytes) {
-    out_bytes = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (max_single_len > 0 && lens[i] > max_single_len) return false;
-        if (lens[i] > 0) {
-            if (!buf) return false;
-            if (offs[i] > SIZE_MAX - lens[i]) return false;
-            size_t e = offs[i] + lens[i];
-            if (e > out_bytes) out_bytes = e;
-        }
-    }
-    return true;
-}
-
 bool pubkey_from_privkey_cuda(const uint8_t* privkeys32, uint8_t* pubkeys64_out, size_t n) {
     if (n == 0) return true;
     if (!privkeys32 || !pubkeys64_out) return false;
@@ -437,39 +423,25 @@ bool verify_digests_batch_cuda(const uint8_t* pubkeys64, const uint8_t* digests3
     return true;
 }
 
+static cudaStream_t sm2_default_stream() {
+#ifdef CUDA_API_PER_THREAD_DEFAULT_STREAM
+    return cudaStreamPerThread;
+#else
+    return cudaStreamLegacy;
+#endif
+}
+
 bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys64,
                               const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
                               const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
                               uint8_t* sigs64_out, size_t n) {
     if (n == 0) return true;
-    if (!privkeys32 || !pubkeys64 || !sigs64_out || !id_offsets || !id_lengths || !msg_offsets || !msg_lengths) return false;
-    if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return false;
-    size_t id_bytes = 0, msg_bytes = 0;
-    if (!sm2_span_end_checked(id_offsets, id_lengths, n, ids, 8191u, id_bytes)) return false;
-    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes)) return false;
-
-    CudaBuffer<uint8_t> d_pub, d_ids, d_msgs, d_dgst;
-    CudaBuffer<size_t> d_ioff, d_ilen, d_moff, d_mlen;
-    GUOMI_CUDA_TRY(d_pub.alloc(n * 64u));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_pub.get(), pubkeys64, n * 64u, cudaMemcpyHostToDevice));
-    if (id_bytes > 0) { GUOMI_CUDA_TRY(d_ids.alloc(id_bytes)); GUOMI_CUDA_TRY(cudaMemcpy(d_ids.get(), ids, id_bytes, cudaMemcpyHostToDevice)); }
-    if (msg_bytes > 0) { GUOMI_CUDA_TRY(d_msgs.alloc(msg_bytes)); GUOMI_CUDA_TRY(cudaMemcpy(d_msgs.get(), msgs, msg_bytes, cudaMemcpyHostToDevice)); }
-    GUOMI_CUDA_TRY(d_ioff.alloc(n)); GUOMI_CUDA_TRY(d_ilen.alloc(n));
-    GUOMI_CUDA_TRY(d_moff.alloc(n)); GUOMI_CUDA_TRY(d_mlen.alloc(n));
-    GUOMI_CUDA_TRY(d_dgst.alloc(n * 32u));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_ioff.get(), id_offsets,  n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_ilen.get(), id_lengths,  n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_moff.get(), msg_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_mlen.get(), msg_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
-
-    int sms = query_gpu_hw_info().num_sms;
-    size_t grid = std::min<size_t>((n + 127) / 128, (size_t)sms * 32);
-    if (grid == 0) grid = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid, 128>>>(
-        d_pub.get(), d_ids.get(), d_ioff.get(), d_ilen.get(),
-        d_msgs.get(), d_moff.get(), d_mlen.get(), d_dgst.get(), n);
-    GUOMI_CUDA_TRY(cudaGetLastError());
-    return sm2_sign_device_digests(privkeys32, d_dgst.get(), sigs64_out, n, nullptr);
+    // Keep standalone calls synchronous, with one allocation per arena and
+    // no device state retained after return. Reuse the workspace validation,
+    // retry loop and secret cleanup rather than allocating per argument.
+    GpuWorkspace ws(sm2_default_stream());
+    return sign_messages_batch(ws, privkeys32, pubkeys64, ids, id_offsets, id_lengths,
+                               msgs, msg_offsets, msg_lengths, sigs64_out, n) == Status::Ok;
 }
 
 bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
@@ -477,45 +449,10 @@ bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
                                 const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
                                 const uint8_t* sigs64, uint8_t* valid_out, size_t n) {
     if (n == 0) return true;
-    if (!pubkeys64 || !sigs64 || !valid_out || !id_offsets || !id_lengths || !msg_offsets || !msg_lengths) return false;
-    if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return false;
-    size_t id_bytes = 0, msg_bytes = 0;
-    if (!sm2_span_end_checked(id_offsets, id_lengths, n, ids, 8191u, id_bytes)) return false;
-    if (!sm2_span_end_checked(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes)) return false;
-
-    CudaBuffer<uint8_t> d_pub, d_ids, d_msgs, d_dgst, d_sig, d_ok;
-    CudaBuffer<size_t> d_ioff, d_ilen, d_moff, d_mlen;
-    GUOMI_CUDA_TRY(d_pub.alloc(n * 64u));
-    GUOMI_CUDA_TRY(d_sig.alloc(n * 64u));
-    GUOMI_CUDA_TRY(d_dgst.alloc(n * 32u));
-    GUOMI_CUDA_TRY(d_ok.alloc(n));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_pub.get(), pubkeys64, n * 64u, cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_sig.get(), sigs64,    n * 64u, cudaMemcpyHostToDevice));
-    if (id_bytes > 0) { GUOMI_CUDA_TRY(d_ids.alloc(id_bytes)); GUOMI_CUDA_TRY(cudaMemcpy(d_ids.get(), ids, id_bytes, cudaMemcpyHostToDevice)); }
-    if (msg_bytes > 0) { GUOMI_CUDA_TRY(d_msgs.alloc(msg_bytes)); GUOMI_CUDA_TRY(cudaMemcpy(d_msgs.get(), msgs, msg_bytes, cudaMemcpyHostToDevice)); }
-    GUOMI_CUDA_TRY(d_ioff.alloc(n)); GUOMI_CUDA_TRY(d_ilen.alloc(n));
-    GUOMI_CUDA_TRY(d_moff.alloc(n)); GUOMI_CUDA_TRY(d_mlen.alloc(n));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_ioff.get(), id_offsets,  n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_ilen.get(), id_lengths,  n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_moff.get(), msg_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_mlen.get(), msg_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
-
-    int sms = query_gpu_hw_info().num_sms;
-    size_t grid_m = std::min<size_t>((n + 127) / 128, (size_t)sms * 32);
-    if (grid_m == 0) grid_m = 1;
-    k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128>>>(
-        d_pub.get(), d_ids.get(), d_ioff.get(), d_ilen.get(),
-        d_msgs.get(), d_moff.get(), d_mlen.get(), d_dgst.get(), n);
-    GUOMI_CUDA_TRY(cudaGetLastError());
-    size_t grid_v = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
-    if (grid_v == 0) grid_v = 1;
-    k_sm2_verify_api<<<(unsigned)grid_v, 32>>>(d_pub.get(), d_dgst.get(), d_sig.get(), d_ok.get(), n);
-    GUOMI_CUDA_TRY(cudaGetLastError());
-    GUOMI_CUDA_TRY(cudaDeviceSynchronize());
-    GUOMI_CUDA_TRY(cudaMemcpy(valid_out, d_ok.get(), n, cudaMemcpyDeviceToHost));
-    return true;
+    GpuWorkspace ws(sm2_default_stream());
+    return verify_messages_batch(ws, pubkeys64, ids, id_offsets, id_lengths,
+                                 msgs, msg_offsets, msg_lengths, sigs64, valid_out, n) == Status::Ok;
 }
-
 
 // ============================================================================
 // v13.0 Reusable-Workspace & Asynchronous Stream SM2 APIs
@@ -596,6 +533,15 @@ Status pubkey_from_privkey(GpuWorkspace& ws, const uint8_t* privkeys32, uint8_t*
     return Status::Ok;
 }
 
+// Bound the ten aligned allocations used by both message paths before
+// summing sizes. This also covers the smaller, separate signing secret arena.
+static bool sm2_message_arena_fits(size_t n, size_t id_bytes, size_t msg_bytes) {
+    constexpr size_t per_item = 2 * 64 + 32 + 1 + 4 * sizeof(size_t);
+    constexpr size_t limit = SIZE_MAX - 10 * 255;
+    return id_bytes <= limit && msg_bytes <= limit - id_bytes &&
+           n <= (limit - id_bytes - msg_bytes) / per_item;
+}
+
 Status sign_messages_batch(GpuWorkspace& ws,
                            const uint8_t* privkeys32, const uint8_t* pubkeys64,
                            const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
@@ -604,7 +550,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
     if (n == 0) return Status::Ok;
     if (!privkeys32 || !pubkeys64 || !sigs64_out || !id_offsets || !id_lengths || !msg_offsets || !msg_lengths)
         return Status::InvalidArg;
-    if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    if (!sm2_message_arena_fits(n, 0, 0)) return Status::Overflow;
     if (!ws.is_valid()) return Status::NotAvailable;
 
     size_t id_bytes = 0, msg_bytes = 0;
@@ -612,9 +558,16 @@ Status sign_messages_batch(GpuWorkspace& ws,
     if (sst != Status::Ok) return sst;
     sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes);
     if (sst != Status::Ok) return sst;
+    if (!sm2_message_arena_fits(n, id_bytes, msg_bytes)) return Status::Overflow;
 
-    SecureByteVector h_k(n * 32u);
-    if (!sm2_sample_csprng_scalars(h_k.data(), n)) return Status::RngFailed;
+    SecureByteVector h_k;
+    std::vector<uint8_t> h_retry;
+    try {
+        h_k.buf.resize(n * 32u);
+        h_retry.resize(n);
+    } catch (const std::bad_alloc&) {
+        return Status::OutOfMemory;
+    }
 
     auto* impl = ws.impl();
     cudaStream_t stream = impl->stream;
@@ -650,6 +603,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
     auto fail_cuda = [&](cudaError_t e) -> Status {
         (void)cudaGetLastError();
         impl->scrub_secret_async();
+        (void)cudaStreamSynchronize(stream);
         h_k.wipe();
         impl->last_st = cuda_err_to_status(e);
         return impl->last_st;
@@ -674,9 +628,15 @@ Status sign_messages_batch(GpuWorkspace& ws,
     err = cudaGetLastError();
     if (err != cudaSuccess) return fail_cuda(err);
 
+    // The message digest has no nonce dependency. Sample while it runs.
+    if (!sm2_sample_csprng_scalars(h_k.data(), n)) {
+        impl->scrub_secret_async();
+        (void)cudaStreamSynchronize(stream);
+        impl->last_st = Status::RngFailed;
+        return impl->last_st;
+    }
     size_t grid_s = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
     if (grid_s == 0) grid_s = 1;
-    std::vector<uint8_t> h_retry(n, 1u);
     Status res_st = Status::VerifyFailed;
     for (int attempt = 0; attempt < 8; ++attempt) {
         err = cudaMemcpyAsync(d_k, h_k.data(), n * 32u, cudaMemcpyHostToDevice, stream);
@@ -718,7 +678,7 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     if (n == 0) return Status::Ok;
     if (!pubkeys64 || !sigs64 || !valid_out || !id_offsets || !id_lengths || !msg_offsets || !msg_lengths)
         return Status::InvalidArg;
-    if (n > SIZE_MAX / 64u || n > SIZE_MAX / sizeof(size_t)) return Status::Overflow;
+    if (!sm2_message_arena_fits(n, 0, 0)) return Status::Overflow;
     if (!ws.is_valid()) return Status::NotAvailable;
 
     size_t id_bytes = 0, msg_bytes = 0;
@@ -726,6 +686,7 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     if (sst != Status::Ok) return sst;
     sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes);
     if (sst != Status::Ok) return sst;
+    if (!sm2_message_arena_fits(n, id_bytes, msg_bytes)) return Status::Overflow;
 
     auto* impl = ws.impl();
     const size_t off_bytes = n * sizeof(size_t);

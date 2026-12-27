@@ -1,5 +1,6 @@
 #include "guomi_gpu/sm9.h"
 #include "sm9_curve.cuh"
+#include "sm9_window_bases.cuh"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
 #include <algorithm>
@@ -335,28 +336,9 @@ __global__ void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
 
 // Build 13 x 16 G2Affine table for P2 (launched <<<1, 13>>>)
 __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
-    __shared__ G2Affine s_base[13];
-    if (threadIdx.x == 0) {
-        G2Affine P2;
-        u256_load_const(P2.x.c0, DC_P2_X0); u256_load_const(P2.x.c1, DC_P2_X1);
-        u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
-        s_base[0] = P2;
-        G2Jac cur; g2_from_affine(cur, P2);
-        G2Jac jb[12];
-        #pragma unroll 1
-        for (int w = 0; w < 12; ++w) {
-            #pragma unroll
-            for (int s = 0; s < 5; ++s) g2_dbl_in(cur, cur);
-            jb[w] = cur;
-        }
-        G2Affine ab[12];
-        g2_to_affine_local_batch<12>(ab, jb);
-        for (int w = 0; w < 12; ++w) s_base[w + 1] = ab[w];
-    }
-    __syncthreads();
-    int w = threadIdx.x;
+    const int w = threadIdx.x;
     if (w >= 13) return;
-    G2Affine bw = s_base[w];
+    const G2Affine bw = DC_SM9_P2_BASE[w];
     G2Jac J[16];
     g2_from_affine(J[0], bw);
     #pragma unroll 1
@@ -373,32 +355,10 @@ __global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
 
 // Build 64 x 8 + 1 G1Affine table for P1 (launched <<<1, 64>>>)
 __global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
-    __shared__ G1Affine s_base[64];
-    if (threadIdx.x == 0) {
-        G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
-        s_base[0] = P1;
-        G1Jac cur; g1_from_affine(cur, P1);
-        for (int blk = 0; blk < 4; ++blk) {
-            G1Jac jb[16];
-            #pragma unroll 1
-            for (int k = 0; k < 16; ++k) {
-                #pragma unroll
-                for (int s = 0; s < 4; ++s) g1_dbl_in(cur, cur);
-                jb[k] = cur;
-            }
-            G1Affine ab[16];
-            g1_to_affine_local_batch<16>(ab, jb);
-            for (int k = 0; k < 16; ++k) {
-                int idx = blk * 16 + k + 1;
-                if (idx < 64) s_base[idx] = ab[k];
-                else d_tbl[512] = ab[k]; // [2^256]P1
-            }
-        }
-    }
-    __syncthreads();
-    int w = threadIdx.x;
+    const int w = threadIdx.x;
     if (w >= 64) return;
-    G1Affine bw = s_base[w];
+    if (w == 0) d_tbl[512] = DC_SM9_P1_BASE[64]; // [2^256]P1 for the final carry
+    const G1Affine bw = DC_SM9_P1_BASE[w];
     G1Jac J[8];
     g1_from_affine(J[0], bw);
     g1_dbl_in(J[1], J[0]);

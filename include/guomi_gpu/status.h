@@ -1,10 +1,10 @@
 #pragma once
 #include <cstdint>
 
-#define OPENSMX_VERSION_MAJOR 13
-#define OPENSMX_VERSION_MINOR 2
+#define OPENSMX_VERSION_MAJOR 14
+#define OPENSMX_VERSION_MINOR 0
 #define OPENSMX_VERSION_PATCH 0
-#define OPENSMX_VERSION_STRING "13.2.0"
+#define OPENSMX_VERSION_STRING "14.0.0"
 #define OPENSMX_ABI_VERSION 1
 
 namespace guomi {

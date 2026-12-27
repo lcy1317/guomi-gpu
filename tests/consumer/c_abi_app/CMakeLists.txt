@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-find_package(OpenSMX 13.0 REQUIRED COMPONENTS c_api)
+find_package(OpenSMX 14.0 REQUIRED COMPONENTS c_api)
 
 add_executable(c_abi_consumer main.c)
 target_link_libraries(c_abi_consumer PRIVATE OpenSMX::c_api)

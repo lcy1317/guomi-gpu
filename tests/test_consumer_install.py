@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-End-to-end out-of-tree install, header-linkage & consumer verification for OpenSMX v13.1.
+End-to-end out-of-tree install, header-linkage & consumer verification for OpenSMX v14.0.
 
 Verifies:
-  1. SM3-only install + find_package(OpenSMX 13.0 REQUIRED COMPONENTS sm3)
+  1. SM3-only install + find_package(OpenSMX 14.0 REQUIRED COMPONENTS sm3)
      + full installed sm3.h declaration linkage probe (0 undefined symbols)
      + nm symbol audit proving ZERO SM2/SM4/SM9/benchmark symbols
      + negative check rejecting missing COMPONENTS sm9.
@@ -150,7 +150,7 @@ def check_installed_headers_linkable(prefix, components, work_parent):
         "project(hdr_link_probe LANGUAGES CXX)",
         "set(CMAKE_CXX_STANDARD 17)",
         "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
-        "find_package(OpenSMX 13.0 CONFIG REQUIRED COMPONENTS " + " ".join(components) + ")",
+        "find_package(OpenSMX 14.0 CONFIG REQUIRED COMPONENTS " + " ".join(components) + ")",
     ]
     total_fns = 0
     for algo in components:
@@ -241,7 +241,7 @@ def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
         with open(os.path.join(neg_src, "CMakeLists.txt"), "w") as f:
             f.write("cmake_minimum_required(VERSION 3.18)\n"
                     "project(neg LANGUAGES CXX)\n"
-                    "find_package(OpenSMX 13.0 REQUIRED COMPONENTS sm9)\n")
+                    "find_package(OpenSMX 14.0 REQUIRED COMPONENTS sm9)\n")
         run([
             "cmake", "-S", neg_src, "-B", os.path.join(work, "neg_build"),
             "-DCMAKE_PREFIX_PATH=" + pfx
@@ -269,7 +269,7 @@ def test_full_install(source_dir, build_dir):
         # Verify 100% of installed sm2.h/sm3.h/sm4.h/sm9.h declarations link cleanly
         check_installed_headers_linkable(pfx, ["sm2", "sm3", "sm4", "sm9"], work)
 
-        # Pure C99 consumer via find_package(OpenSMX 13.0 REQUIRED COMPONENTS c_api)
+        # Pure C99 consumer via find_package(OpenSMX 14.0 REQUIRED COMPONENTS c_api)
         c_bld = os.path.join(work, "c_abi_build")
         run([
             "cmake", "-S", os.path.join(source_dir, "tests/consumer/c_abi_app"),
@@ -278,7 +278,7 @@ def test_full_install(source_dir, build_dir):
         run(["cmake", "--build", c_bld, "-j"])
         run([os.path.join(c_bld, "c_abi_consumer")])
 
-        # Full C++17 consumer via find_package(OpenSMX 13.0 REQUIRED)
+        # Full C++17 consumer via find_package(OpenSMX 14.0 REQUIRED)
         cpp_bld = os.path.join(work, "cpp_full_build")
         run([
             "cmake", "-S", os.path.join(source_dir, "tests/consumer/cpp_full_app"),

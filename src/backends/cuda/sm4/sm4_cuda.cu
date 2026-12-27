@@ -165,6 +165,9 @@ __device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t u
 //    - 100% constant-time (immune to cache/shared-memory timing side-channels)
 //    - PRMT-accelerated 5-stage 32x32 bit-matrix transpose (2-op Stage 4 & 5!)
 // ============================================================================
+// Loading fuses the input byte swap into stage 4 (stages 1..3 commute
+// with a whole-byte swap). Storing fuses the output swap into stage 5.
+template<bool Loading>
 __device__ __forceinline__ void transpose32(uint32_t a[32]) {
     auto sw = [&](int step, uint32_t mask) {
         #pragma unroll
@@ -186,16 +189,16 @@ __device__ __forceinline__ void transpose32(uint32_t a[32]) {
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
             uint32_t x = a[j + i], y = a[j + i + 8];
-            a[j + i]     = __byte_perm(x, y, 0x6240u);
-            a[j + i + 8] = __byte_perm(x, y, 0x7351u);
+            a[j + i]     = __byte_perm(x, y, Loading ? 0x5173u : 0x6240u);
+            a[j + i + 8] = __byte_perm(x, y, Loading ? 0x4062u : 0x7351u);
         }
     }
     // Stage 5 (step=16): swap 16-bit halves via 2 PRMT instructions!
     #pragma unroll
     for (int i = 0; i < 16; ++i) {
         uint32_t x = a[i], y = a[i + 16];
-        a[i]      = __byte_perm(x, y, 0x5410u);
-        a[i + 16] = __byte_perm(x, y, 0x7632u);
+        a[i]      = __byte_perm(x, y, Loading ? 0x5410u : 0x0145u);
+        a[i + 16] = __byte_perm(x, y, Loading ? 0x7632u : 0x2367u);
     }
 }
 
@@ -214,13 +217,17 @@ __device__ __forceinline__ void sm4_round_bs32(
     sm4_sbox_bs32_rk(t + 24, um + 24);
     // L1(B ^ 0xd3d3d3d3) = L1(B) ^ L1(0xd3d3d3d3) = L1(B) ^ 0x4f4f4f4f!
     // Fold constant bit flip (0x4f = bits 0,1,2,3,6) directly into lop3<0x69> at ZERO cost!
+    // The L outputs i and i+8 share three rotated input bits and the same
+    // affine flip. Compute their shared XOR once (5 LOP3s per output pair).
     #pragma unroll
-    for (int i = 0; i < 32; ++i) {
-        uint32_t p = ((0x4Fu >> (i & 7)) & 1u)
-            ? lop3<0x69>(X0[i], t[i], t[(i - 2) & 31])
-            : lop3<0x96>(X0[i], t[i], t[(i - 2) & 31]);
-        uint32_t q = lop3<0x96>(t[(i - 10) & 31], t[(i - 18) & 31], t[(i - 24) & 31]);
-        X0[i] = p ^ q;
+    for (int j = 0; j < 16; ++j) {
+        constexpr uint32_t flip = 0x4Fu;
+        const int i = (j & 7) + (j & 8) * 2;
+        const uint32_t common = ((flip >> (i & 7)) & 1u)
+            ? lop3<0x69>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31])
+            : lop3<0x96>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31]);
+        X0[i]     = common ^ lop3<0x96>(X0[i], t[i], t[(i - 18) & 31]);
+        X0[i + 8] = common ^ lop3<0x96>(X0[i + 8], t[i + 6], t[(i + 16) & 31]);
     }
 }
 
@@ -265,18 +272,18 @@ void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
 
     sm4_32rounds_bs32(X0, X1, X2, X3);
 
-    transpose32(X3);
-    transpose32(X2);
-    transpose32(X1);
-    transpose32(X0);
+    transpose32<false>(X3);
+    transpose32<false>(X2);
+    transpose32<false>(X1);
+    transpose32<false>(X0);
 
     if (tile_base + 2048 <= n_blocks) {
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
             int idx = tile_base + k * 64 + tid;
             uint4 p = __ldg(in + idx);
-            out[idx] = make_uint4(bswap32(X3[k]) ^ p.x, bswap32(X2[k]) ^ p.y,
-                                  bswap32(X1[k]) ^ p.z, bswap32(X0[k]) ^ p.w);
+            out[idx] = make_uint4(X3[k] ^ p.x, X2[k] ^ p.y,
+                                  X1[k] ^ p.z, X0[k] ^ p.w);
         }
     } else {
         #pragma unroll
@@ -284,8 +291,8 @@ void k_sm4_ctr_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out,
             int idx = tile_base + k * 64 + tid;
             if (idx < n_blocks) {
                 uint4 p = __ldg(in + idx);
-                out[idx] = make_uint4(bswap32(X3[k]) ^ p.x, bswap32(X2[k]) ^ p.y,
-                                      bswap32(X1[k]) ^ p.z, bswap32(X0[k]) ^ p.w);
+                out[idx] = make_uint4(X3[k] ^ p.x, X2[k] ^ p.y,
+                                      X1[k] ^ p.z, X0[k] ^ p.w);
             }
         }
     }
@@ -304,44 +311,42 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
             uint4 p = __ldg(in + tile_base + k * 64 + tid);
-            X0[k] = bswap32(p.x); X1[k] = bswap32(p.y);
-            X2[k] = bswap32(p.z); X3[k] = bswap32(p.w);
+            X0[k] = p.x; X1[k] = p.y;
+            X2[k] = p.z; X3[k] = p.w;
         }
     } else {
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
             int idx = tile_base + k * 64 + tid;
             uint4 p = (idx < n_blocks) ? __ldg(in + idx) : make_uint4(0u, 0u, 0u, 0u);
-            X0[k] = bswap32(p.x); X1[k] = bswap32(p.y);
-            X2[k] = bswap32(p.z); X3[k] = bswap32(p.w);
+            X0[k] = p.x; X1[k] = p.y;
+            X2[k] = p.z; X3[k] = p.w;
         }
     }
 
-    transpose32(X0);
-    transpose32(X1);
-    transpose32(X2);
-    transpose32(X3);
+    transpose32<true>(X0);
+    transpose32<true>(X1);
+    transpose32<true>(X2);
+    transpose32<true>(X3);
 
     sm4_32rounds_bs32(X0, X1, X2, X3);
 
-    transpose32(X3);
-    transpose32(X2);
-    transpose32(X1);
-    transpose32(X0);
+    transpose32<false>(X3);
+    transpose32<false>(X2);
+    transpose32<false>(X1);
+    transpose32<false>(X0);
 
     if (tile_base + 2048 <= n_blocks) {
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
-            out[tile_base + k * 64 + tid] = make_uint4(bswap32(X3[k]), bswap32(X2[k]),
-                                                       bswap32(X1[k]), bswap32(X0[k]));
+            out[tile_base + k * 64 + tid] = make_uint4(X3[k], X2[k], X1[k], X0[k]);
         }
     } else {
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
             int idx = tile_base + k * 64 + tid;
             if (idx < n_blocks) {
-                out[idx] = make_uint4(bswap32(X3[k]), bswap32(X2[k]),
-                                      bswap32(X1[k]), bswap32(X0[k]));
+                out[idx] = make_uint4(X3[k], X2[k], X1[k], X0[k]);
             }
         }
     }
@@ -350,24 +355,55 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
 // ============================================================================
 // 3. Bank-Conflict-Reduced 4-Table Shared-Memory SM4-CTR / SM4-ECB (ILP-2)
 // ============================================================================
-__global__ __launch_bounds__(256, 6)
+// With 16 copies, a bank serves at most two lanes for any table lookup.
+// Use 8 copies on devices that cannot opt in to a 64 KiB shared allocation.
+template<int Copies>
+struct alignas(16) Sm4T4 {
+    static_assert(Copies == 8 || Copies == 16);
+    static constexpr int threads = 256 * Copies / 4;
+    uint32_t t0[256][Copies];
+    uint32_t t1[256][Copies];
+    uint32_t t2[256][Copies];
+    uint32_t t3[256][Copies];
+};
+
+template<int Copies>
+__device__ __forceinline__ Sm4T4<Copies>& initialize_t4() {
+    extern __shared__ uint4 storage[];
+    auto& tables = *reinterpret_cast<Sm4T4<Copies>*>(storage);
+    // Each thread writes four consecutive copies of a single row per table.
+    const int tid = threadIdx.x;
+    const int row = tid / (Copies / 4);
+    const uint32_t v0 = DC_SM4_T0[row];
+    const uint32_t v1 = DC_SM4_T1[row];
+    const uint32_t v2 = DC_SM4_T2[row];
+    const uint32_t v3 = DC_SM4_T3[row];
+    reinterpret_cast<uint4*>(tables.t0)[tid] = make_uint4(v0, v0, v0, v0);
+    reinterpret_cast<uint4*>(tables.t1)[tid] = make_uint4(v1, v1, v1, v1);
+    reinterpret_cast<uint4*>(tables.t2)[tid] = make_uint4(v2, v2, v2, v2);
+    reinterpret_cast<uint4*>(tables.t3)[tid] = make_uint4(v3, v3, v3, v3);
+    __syncthreads();
+    return tables;
+}
+
+template<int Copies>
+__device__ __forceinline__ uint32_t lookup_t4(const Sm4T4<Copies>& tables, uint32_t t) {
+    const int col = threadIdx.x & (Copies - 1);
+    return tables.t0[t >> 24][col] ^
+           tables.t1[(t >> 16) & 255u][col] ^
+           tables.t2[(t >> 8) & 255u][col] ^
+           tables.t3[t & 255u][col];
+}
+
+template<int Copies>
+__global__ __launch_bounds__(Sm4T4<Copies>::threads, 1)
 void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
                        uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
 {
-    __shared__ uint32_t sT0[256];
-    __shared__ uint32_t sT1[256];
-    __shared__ uint32_t sT2[256];
-    __shared__ uint32_t sT3[256];
-    int tid = threadIdx.x;
-    sT0[tid] = DC_SM4_T0[tid];
-    sT1[tid] = DC_SM4_T1[tid];
-    sT2[tid] = DC_SM4_T2[tid];
-    sT3[tid] = DC_SM4_T3[tid];
-    __syncthreads();
-
+    const auto& tables = initialize_t4<Copies>();
+    const int tid = threadIdx.x;
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
     uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T4(t) (sT0[(t) >> 24] ^ sT1[((t) >> 16) & 0xffu] ^ sT2[((t) >> 8) & 0xffu] ^ sT3[(t) & 0xffu])
 
     for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
         uint64_t base2 = base + stride;
@@ -376,10 +412,14 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
             uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
-            a0 ^= T4(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T4(b1 ^ b2 ^ b3 ^ rk0);
-            a1 ^= T4(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T4(b2 ^ b3 ^ b0 ^ rk1);
-            a2 ^= T4(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T4(b3 ^ b0 ^ b1 ^ rk2);
-            a3 ^= T4(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T4(b0 ^ b1 ^ b2 ^ rk3);
+            a0 ^= lookup_t4(tables, a1 ^ a2 ^ a3 ^ rk0);
+            b0 ^= lookup_t4(tables, b1 ^ b2 ^ b3 ^ rk0);
+            a1 ^= lookup_t4(tables, a2 ^ a3 ^ a0 ^ rk1);
+            b1 ^= lookup_t4(tables, b2 ^ b3 ^ b0 ^ rk1);
+            a2 ^= lookup_t4(tables, a3 ^ a0 ^ a1 ^ rk2);
+            b2 ^= lookup_t4(tables, b3 ^ b0 ^ b1 ^ rk2);
+            a3 ^= lookup_t4(tables, a0 ^ a1 ^ a2 ^ rk3);
+            b3 ^= lookup_t4(tables, b0 ^ b1 ^ b2 ^ rk3);
         }
         uint4 p0 = __ldcs(in + base);
         __stcs(out + base, make_uint4(bswap32(a3) ^ p0.x, bswap32(a2) ^ p0.y, bswap32(a1) ^ p0.z, bswap32(a0) ^ p0.w));
@@ -388,45 +428,59 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
             __stcs(out + base2, make_uint4(bswap32(b3) ^ p1.x, bswap32(b2) ^ p1.y, bswap32(b1) ^ p1.z, bswap32(b0) ^ p1.w));
         }
     }
-    #undef T4
 }
 
-__global__ __launch_bounds__(256, 6)
+template<int Copies>
+__global__ __launch_bounds__(Sm4T4<Copies>::threads, 1)
 void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks) {
-    __shared__ uint32_t sT0[256];
-    __shared__ uint32_t sT1[256];
-    __shared__ uint32_t sT2[256];
-    __shared__ uint32_t sT3[256];
-    int tid = threadIdx.x;
-    sT0[tid] = DC_SM4_T0[tid];
-    sT1[tid] = DC_SM4_T1[tid];
-    sT2[tid] = DC_SM4_T2[tid];
-    sT3[tid] = DC_SM4_T3[tid];
-    __syncthreads();
-
+    const auto& tables = initialize_t4<Copies>();
+    const int tid = threadIdx.x;
     int gid = blockIdx.x * blockDim.x + tid;
     int stride = gridDim.x * blockDim.x;
-    #define T4(t) (sT0[(t) >> 24] ^ sT1[((t) >> 16) & 0xffu] ^ sT2[((t) >> 8) & 0xffu] ^ sT3[(t) & 0xffu])
 
-    for (int base = gid * 2; base < n_blocks; base += stride * 2) {
-        uint4 p0 = __ldg(in + base);
-        uint4 p1 = (base + 1 < n_blocks) ? __ldg(in + base + 1) : make_uint4(0,0,0,0);
+    // Each half of a pair is contiguous across the warp.
+    for (int base = gid; base < n_blocks; base += stride * 2) {
+        uint4 p0 = __ldcs(in + base);
+        uint4 p1 = (base + stride < n_blocks) ? __ldcs(in + base + stride) : make_uint4(0,0,0,0);
         uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
         uint32_t b0 = bswap32(p1.x), b1 = bswap32(p1.y), b2 = bswap32(p1.z), b3 = bswap32(p1.w);
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
             uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
-            a0 ^= T4(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T4(b1 ^ b2 ^ b3 ^ rk0);
-            a1 ^= T4(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T4(b2 ^ b3 ^ b0 ^ rk1);
-            a2 ^= T4(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T4(b3 ^ b0 ^ b1 ^ rk2);
-            a3 ^= T4(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T4(b0 ^ b1 ^ b2 ^ rk3);
+            a0 ^= lookup_t4(tables, a1 ^ a2 ^ a3 ^ rk0);
+            b0 ^= lookup_t4(tables, b1 ^ b2 ^ b3 ^ rk0);
+            a1 ^= lookup_t4(tables, a2 ^ a3 ^ a0 ^ rk1);
+            b1 ^= lookup_t4(tables, b2 ^ b3 ^ b0 ^ rk1);
+            a2 ^= lookup_t4(tables, a3 ^ a0 ^ a1 ^ rk2);
+            b2 ^= lookup_t4(tables, b3 ^ b0 ^ b1 ^ rk2);
+            a3 ^= lookup_t4(tables, a0 ^ a1 ^ a2 ^ rk3);
+            b3 ^= lookup_t4(tables, b0 ^ b1 ^ b2 ^ rk3);
         }
-        out[base] = make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0));
-        if (base + 1 < n_blocks) {
-            out[base + 1] = make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0));
+        __stcs(out + base, make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
+        if (base + stride < n_blocks) {
+            __stcs(out + base + stride, make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0)));
         }
     }
-    #undef T4
+}
+
+struct Sm4T4Launch {
+    decltype(&k_sm4_ctr_t4_ilp2<16>) ctr;
+    decltype(&k_sm4_ecb_t4_ilp2<16>) ecb;
+    int threads;
+    size_t bytes;
+};
+
+static Sm4T4Launch configure_t4() {
+    constexpr int bytes = sizeof(Sm4T4<16>);
+    int limit = 0;
+    GUOMI_CUDA_CHECK(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                                             active_cuda_device()));
+    if (limit >= bytes) {
+        GUOMI_CUDA_CHECK(cudaFuncSetAttribute(k_sm4_ctr_t4_ilp2<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+        GUOMI_CUDA_CHECK(cudaFuncSetAttribute(k_sm4_ecb_t4_ilp2<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+        return {k_sm4_ctr_t4_ilp2<16>, k_sm4_ecb_t4_ilp2<16>, Sm4T4<16>::threads, bytes};
+    }
+    return {k_sm4_ctr_t4_ilp2<8>, k_sm4_ecb_t4_ilp2<8>, Sm4T4<8>::threads, sizeof(Sm4T4<8>)};
 }
 
 // ============================================================================
@@ -435,51 +489,12 @@ void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, in
 //    - Exploits L1(S[b] << 24-8k) == rotl32(T0[b], 32-8k) via single-cycle PRMT (__byte_perm)!
 //    - Reaches ~1,507 Gbps (97.5% of raw GDDR7 memcpy speed-of-light on RTX 5060 Ti)!
 // ============================================================================
-__global__ __launch_bounds__(256, 3)
-void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
-                   uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
-{
-    __shared__ uint32_t sT[256][32];
-    int tid = threadIdx.x;
-    #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) {
-        sT[i >> 5][i & 31] = DC_SM4_T0[i >> 5];
-    }
-    __syncthreads();
-    int lane = tid & 31;
-    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
-    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
-
-    for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
-        uint64_t base2 = base + stride;
-        uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = c3 + (uint32_t)base;
-        uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3 + (uint32_t)base2;
-        #pragma unroll
-        for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
-            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
-            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
-            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
-            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
-        }
-        uint4 p0 = __ldcs(in + base);
-        __stcs(out + base, make_uint4(bswap32(a3) ^ p0.x, bswap32(a2) ^ p0.y, bswap32(a1) ^ p0.z, bswap32(a0) ^ p0.w));
-        if (base2 < n_blocks) {
-            uint4 p1 = __ldcs(in + base2);
-            __stcs(out + base2, make_uint4(bswap32(b3) ^ p1.x, bswap32(b2) ^ p1.y, bswap32(b1) ^ p1.z, bswap32(b0) ^ p1.w));
-        }
-    }
-    #undef T0BC
-}
-
+// Callers pass the original cudaMalloc pointers. Pair offsets are multiples
+// of 32 bytes, as required by the 256-bit loads and stores on SM 10.0+.
 struct alignas(32) U4x2 {
     uint4 a, b;
 };
+static_assert(sizeof(U4x2) == 32 && alignof(U4x2) == 32);
 
 __device__ __forceinline__ U4x2 ldcs_u4x2(const U4x2* p) {
     U4x2 r;
@@ -510,9 +525,71 @@ __device__ __forceinline__ void stcs_u4x2(U4x2* p, const U4x2& v) {
 }
 
 __global__ __launch_bounds__(512, 3)
+void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
+                   uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
+{
+    __shared__ __align__(16) uint32_t sT[256][32];
+    int tid = threadIdx.x;
+    uint4* sT4 = reinterpret_cast<uint4*>(sT);
+    #pragma unroll
+    for (int i = tid; i < 256 * 8; i += 512) {
+        const uint32_t v = DC_SM4_T0[i >> 3];
+        sT4[i] = make_uint4(v, v, v, v);
+    }
+    __syncthreads();
+    int lane = tid & 31;
+    uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
+    uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
+    #define T0BC(t) ( \
+        sT[(t) >> 24][lane] ^ \
+        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
+        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
+        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+
+    for (uint64_t base = gid * 2; base < n_blocks; base += stride * 2) {
+        uint64_t base2 = base + 1;
+        uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = c3 + (uint32_t)base;
+        uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3 + (uint32_t)base2;
+        #pragma unroll
+        for (int r = 0; r < 16; r += 4) {
+            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
+            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
+            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
+            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
+        }
+        // Overlap the plaintext load with rounds 16..31. An odd final
+        // block uses exactly one 16-byte load and one 16-byte store.
+        U4x2 pt;
+        if (base2 < n_blocks) {
+            pt = ldcs_u4x2(reinterpret_cast<const U4x2*>(in + base));
+        } else {
+            pt.a = __ldcs(in + base);
+        }
+        #pragma unroll
+        for (int r = 16; r < 32; r += 4) {
+            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ rk0); b0 ^= T0BC(b1 ^ b2 ^ b3 ^ rk0);
+            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ rk1); b1 ^= T0BC(b2 ^ b3 ^ b0 ^ rk1);
+            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ rk2); b2 ^= T0BC(b3 ^ b0 ^ b1 ^ rk2);
+            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ rk3); b3 ^= T0BC(b0 ^ b1 ^ b2 ^ rk3);
+        }
+        U4x2 ct;
+        ct.a = make_uint4(bswap32(a3) ^ pt.a.x, bswap32(a2) ^ pt.a.y, bswap32(a1) ^ pt.a.z, bswap32(a0) ^ pt.a.w);
+        if (base2 < n_blocks) {
+            ct.b = make_uint4(bswap32(b3) ^ pt.b.x, bswap32(b2) ^ pt.b.y, bswap32(b1) ^ pt.b.z, bswap32(b0) ^ pt.b.w);
+            stcs_u4x2(reinterpret_cast<U4x2*>(out + base), ct);
+        } else {
+            __stcs(out + base, ct.a);
+        }
+    }
+    #undef T0BC
+}
+
+__global__ __launch_bounds__(512, 3)
 void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks)
 {
-    __shared__ uint32_t sT[256][32];
+    __shared__ __align__(16) uint32_t sT[256][32];
     int tid = threadIdx.x;
     uint4* sT4 = reinterpret_cast<uint4*>(sT);
     #pragma unroll
@@ -684,6 +761,7 @@ bool verify_sm4_cuda(bool verbose) {
     uint32_t rk[32];
     sm4_set_key_cpu(key, rk, false);
     upload_sm4_tables(rk);
+    const auto t4 = configure_t4();
 
     uint8_t cpu_ct[16];
     sm4_ecb_block_cpu(pt, cpu_ct, rk);
@@ -693,7 +771,7 @@ bool verify_sm4_cuda(bool verbose) {
     GUOMI_CUDA_CHECK(cudaMalloc(&d_out, 64 * 16));
     GUOMI_CUDA_CHECK(cudaMemcpy(d_in, pt, 16, cudaMemcpyHostToDevice));
     GUOMI_CUDA_CHECK(cudaMemcpy((uint8_t*)d_in + 16, pt, 16, cudaMemcpyHostToDevice));
-    k_sm4_ecb_t4_ilp2<<<1, 256>>>(d_in, d_out, 2);
+    t4.ecb<<<1, t4.threads, t4.bytes>>>(d_in, d_out, 2);
     uint8_t gpu_ct[16];
     GUOMI_CUDA_CHECK(cudaMemcpy(gpu_ct, d_out, 16, cudaMemcpyDeviceToHost));
 
@@ -714,9 +792,9 @@ bool verify_sm4_cuda(bool verbose) {
     uint8_t h_pt[VBLKS * 16], h_c0[VBLKS * 16], h_cb[VBLKS * 16], h_ct[VBLKS * 16], h_e0[VBLKS * 16], h_eb[VBLKS * 16];
     for (int i = 0; i < VBLKS * 16; ++i) h_pt[i] = (uint8_t)((i * 37 + 13) & 0xFF);
     GUOMI_CUDA_CHECK(cudaMemcpy(d_in2, h_pt, sizeof(h_pt), cudaMemcpyHostToDevice));
-    k_sm4_ctr_0bc<<<1, 256>>>(d_in2, d_out_c0, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
+    k_sm4_ctr_0bc<<<1, 512>>>(d_in2, d_out_c0, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
     k_sm4_ctr_bitsliced<<<1, 64>>>(d_in2, d_out_cb, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
-    k_sm4_ctr_t4_ilp2<<<1, 256>>>(d_in2, d_out_ct, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
+    t4.ctr<<<1, t4.threads, t4.bytes>>>(d_in2, d_out_ct, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, VBLKS);
     k_sm4_ecb_0bc<<<1, 512>>>(d_in2, d_out_e0, VBLKS);
     k_sm4_ecb_bitsliced<<<1, 64>>>(d_in2, d_out_eb, VBLKS);
     GUOMI_CUDA_CHECK(cudaMemcpy(h_c0, d_out_c0, sizeof(h_c0), cudaMemcpyDeviceToHost));
@@ -1030,6 +1108,7 @@ void run_sm4_benchmark(int runs) {
     uint32_t rk[32];
     sm4_set_key_cpu(key, rk, false);
     upload_sm4_tables(rk);
+    const auto t4 = configure_t4();
 
     // True pseudo-random plaintext >= max(108 MiB, 3x L2) -> ZERO L2 cache cheating on any GPU (36..188 SMs)!
     size_t wave_bytes = (size_t)sms * 4 * 2048 * 16; // 1 full wave of 4 BS32 blocks/SM
@@ -1072,8 +1151,8 @@ void run_sm4_benchmark(int runs) {
         return all_match;
     };
 
-    int grid_0bc = sms * 3 * 16; // 16 exact full waves at 3 blocks/SM -> >99.4% SM active!
-    int grid_t4  = sms * 6 * 32;
+    const int grid_0bc = sms * 3 * 4;
+    const int grid_t4  = sms * 8;
     int grid_bs  = n_blk / (64 * 32); // exact full waves at 4 blocks/SM!
     char lbl[64];
 
@@ -1094,14 +1173,13 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR 0-BC 32KB (%zu MiB)", mib);
     auto r_ctr_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ctr_0bc<<<grid_0bc, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
+        k_sm4_ctr_0bc<<<grid_0bc, 512>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 30, runs);
     verify_and_report_sm4(r_ctr_0bc, "SM4-CTR (0-BC 32KB)", "0-BC-32KB", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB 0-BC 32KB rand (%zu MiB)", mib);
-    int grid_0bc_ecb = sms * 3 * 4; // 4 full waves x 512 threads (48 warps/SM = 100% occ, 256-bit LDG/STG!)
     auto r_ecb_0bc = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ecb_0bc<<<grid_0bc_ecb, 512>>>(d_in, d_out, n_blk);
+        k_sm4_ecb_0bc<<<grid_0bc, 512>>>(d_in, d_out, n_blk);
     }, 30, runs);
     verify_and_report_sm4(r_ecb_0bc, "SM4-ECB (0-BC 32KB)", "0-BC-32KB", false);
 
@@ -1120,13 +1198,13 @@ void run_sm4_benchmark(int runs) {
 
     snprintf(lbl, sizeof(lbl), "SM4-CTR T4-ILP2 (%zu MiB)", mib);
     auto r_ctr = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ctr_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
+        t4.ctr<<<grid_t4, t4.threads, t4.bytes>>>(d_in, d_out, 0x01234567u, 0x89abcdefu, 0xfedcba98u, 0x76543210u, (uint64_t)n_blk);
     }, 10, runs);
     verify_and_report_sm4(r_ctr, "SM4-CTR (T4-ILP2)", "T4-ILP2", true);
 
     snprintf(lbl, sizeof(lbl), "SM4-ECB T4-ILP2 rand (%zu MiB)", mib);
     auto r_ecb = run_cuda_benchmark(lbl, n_blk, (double)bytes, [&]() {
-        k_sm4_ecb_t4_ilp2<<<grid_t4, 256>>>(d_in, d_out, n_blk);
+        t4.ecb<<<grid_t4, t4.threads, t4.bytes>>>(d_in, d_out, n_blk);
     }, 10, runs);
     verify_and_report_sm4(r_ecb, "SM4-ECB (T4-ILP2)", "T4-ILP2", false);
 

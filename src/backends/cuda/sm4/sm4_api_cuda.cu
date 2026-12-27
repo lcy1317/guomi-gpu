@@ -451,24 +451,6 @@ static constexpr size_t GCM_UMASK_OFFSET = 8448u;
 static constexpr size_t GCM_MH64_OFFSET  = 12544u;
 static constexpr size_t GCM_SLAB_BYTES   = GCM_MH64_OFFSET + 65536u; // 78,080 B (76.25 KiB)
 
-__device__ __constant__ uint32_t DC_SM4_SBOX[256] = {
-    0xd6,0x90,0xe9,0xfe,0xcc,0xe1,0x3d,0xb7,0x16,0xb6,0x14,0xc2,0x28,0xfb,0x2c,0x05,
-    0x2b,0x67,0x9a,0x76,0x2a,0xbe,0x04,0xc3,0xaa,0x44,0x13,0x26,0x49,0x86,0x06,0x99,
-    0x9c,0x42,0x50,0xf4,0x91,0xef,0x98,0x7a,0x33,0x54,0x0b,0x43,0xed,0xcf,0xac,0x62,
-    0xe4,0xb3,0x1c,0xa9,0xc9,0x08,0xe8,0x95,0x80,0xdf,0x94,0xfa,0x75,0x8f,0x3f,0xa6,
-    0x47,0x07,0xa7,0xfc,0xf3,0x73,0x17,0xba,0x83,0x59,0x3c,0x19,0xe6,0x85,0x4f,0xa8,
-    0x68,0x6b,0x81,0xb2,0x71,0x64,0xda,0x8b,0xf8,0xeb,0x0f,0x4b,0x70,0x56,0x9d,0x35,
-    0x1e,0x24,0x0e,0x5e,0x63,0x58,0xd1,0xa2,0x25,0x22,0x7c,0x3b,0x01,0x21,0x78,0x87,
-    0xd4,0x00,0x46,0x57,0x9f,0xd3,0x27,0x52,0x4c,0x36,0x02,0xe7,0xa0,0xc4,0xc8,0x9e,
-    0xea,0xbf,0x8a,0xd2,0x40,0xc7,0x38,0xb5,0xa3,0xf7,0xf2,0xce,0xf9,0x61,0x15,0xa1,
-    0xe0,0xae,0x5d,0xa4,0x9b,0x34,0x1a,0x55,0xad,0x93,0x32,0x30,0xf5,0x8c,0xb1,0xe3,
-    0x1d,0xf6,0xe2,0x2e,0x82,0x66,0xca,0x60,0xc0,0x29,0x23,0xab,0x0d,0x53,0x4e,0x6f,
-    0xd5,0xdb,0x37,0x45,0xde,0xfd,0x8e,0x2f,0x03,0xff,0x6a,0x72,0x6d,0x6c,0x5b,0x51,
-    0x8d,0x1b,0xaf,0x92,0xbb,0xdd,0xbc,0x7f,0x11,0xd9,0x5c,0x41,0x1f,0x10,0x5a,0xd8,
-    0x0a,0xc1,0x31,0x88,0xa5,0xcd,0x7b,0xbd,0x2d,0x74,0xd0,0x12,0xb8,0xe5,0xb4,0xb0,
-    0x89,0x69,0x97,0x4a,0x0c,0x96,0x77,0x7e,0x65,0xb9,0xf1,0x09,0xc5,0x6e,0xc6,0x84,
-    0x18,0xf0,0x7d,0xec,0x3a,0xdc,0x4d,0x20,0x79,0xee,0x5f,0x3e,0xd7,0xcb,0x39,0x48
-};
 __device__ __constant__ uint32_t DC_SM4_CK[32] = {
     0x00070e15u,0x1c232a31u,0x383f464du,0x545b6269u,0x70777e85u,0x8c939aa1u,0xa8afb6bdu,0xc4cbd2d9u,
     0xe0e7eef5u,0xfc030a11u,0x181f262du,0x343b4249u,0x50575e65u,0x6c737a81u,0x888f969du,0xa4abb2b9u,
@@ -490,10 +472,13 @@ __device__ __forceinline__ uint32_t gcm_lop3(uint32_t a, uint32_t b, uint32_t c)
 __device__ __forceinline__ uint32_t gcm_clmul16_3b(uint32_t a, uint32_t b) {
     const uint32_t a0 = a & 0x9249u, a1 = a & 0x2492u, a2 = a & 0x4924u;
     const uint32_t b0 = b & 0x9249u, b1 = b & 0x2492u, b2 = b & 0x4924u;
-    const uint32_t r0 = gcm_lop3<0x96>(a0 * b0, a1 * b2, a2 * b1) & 0x49249249u;
-    const uint32_t r1 = gcm_lop3<0x96>(a0 * b1, a1 * b0, a2 * b2) & 0x92492492u;
-    const uint32_t r2 = gcm_lop3<0x96>(a0 * b2, a1 * b1, a2 * b0) & 0x24924924u;
-    return gcm_lop3<0xFE>(r0, r1, r2);
+    const uint32_t r0 = gcm_lop3<0x96>(a0 * b0, a1 * b2, a2 * b1);
+    const uint32_t r1 = gcm_lop3<0x96>(a0 * b1, a1 * b0, a2 * b2);
+    const uint32_t r2 = gcm_lop3<0x96>(a0 * b2, a1 * b1, a2 * b0);
+    // The three masks partition all bits. Select between products with two
+    // LOP3s (0xe2 chooses a for each set bit of b and c otherwise).
+    const uint32_t r12 = gcm_lop3<0xE2>(r1, 0x92492492u, r2);
+    return gcm_lop3<0xE2>(r0, 0x49249249u, r12);
 }
 
 __device__ __forceinline__ uint64_t gcm_clmul32(uint32_t a, uint32_t b) {
@@ -523,6 +508,24 @@ __device__ __forceinline__ ulonglong2 gf128_reduce_rev(uint64_t c0, uint64_t c1,
     c1 ^= (c2 >> 57) ^ (c2 >> 62) ^ (c2 >> 63);
     c0 ^= c2 ^ (c2 << 1) ^ (c2 << 2) ^ (c2 << 7);
     return make_ulonglong2(c0, c1);
+}
+
+// In GF(2), squaring doubles each monomial degree. Expand the bits of
+// each 32-bit limb into the even positions and reuse the product reduction.
+__device__ __forceinline__ uint64_t gcm_square32(uint32_t x) {
+    auto expand = [](uint32_t a) {
+        a = (a | (a << 4)) & 0x0f0f0f0fu;
+        a = (a | (a << 2)) & 0x33333333u;
+        return (a | (a << 1)) & 0x55555555u;
+    };
+    uint32_t lo = expand(__byte_perm(x, 0u, 0x4140u));
+    uint32_t hi = expand(__byte_perm(x, 0u, 0x4342u));
+    return (uint64_t)lo | ((uint64_t)hi << 32);
+}
+
+__device__ __forceinline__ ulonglong2 gcm_square_rev(ulonglong2 h) {
+    return gf128_reduce_rev(gcm_square32((uint32_t)h.x), gcm_square32((uint32_t)(h.x >> 32)),
+                            gcm_square32((uint32_t)h.y), gcm_square32((uint32_t)(h.y >> 32)));
 }
 
 // Multiply a_rev * b_rev in GF(2^128) = F2[x]/(x^128 + x^7 + x^2 + x + 1).
@@ -803,13 +806,17 @@ __device__ __forceinline__ void gcm_sm4_round_bs32(uint32_t X0[32], const uint32
     gcm_sm4_sbox_bs32_rk(t + 8,  um + 8);
     gcm_sm4_sbox_bs32_rk(t + 16, um + 16);
     gcm_sm4_sbox_bs32_rk(t + 24, um + 24);
+    // The L outputs i and i+8 share three rotated input bits and the same
+    // affine flip. Compute their shared XOR once (5 LOP3s per output pair).
     #pragma unroll
-    for (int i = 0; i < 32; ++i) {
-        uint32_t p = ((0x4Fu >> (i & 7)) & 1u)
-            ? gcm_lop3<0x69>(X0[i], t[i], t[(i - 2) & 31])
-            : gcm_lop3<0x96>(X0[i], t[i], t[(i - 2) & 31]);
-        uint32_t q = gcm_lop3<0x96>(t[(i - 10) & 31], t[(i - 18) & 31], t[(i - 24) & 31]);
-        X0[i] = p ^ q;
+    for (int j = 0; j < 16; ++j) {
+        constexpr uint32_t flip = 0x4Fu;
+        const int i = (j & 7) + (j & 8) * 2;
+        const uint32_t common = ((flip >> (i & 7)) & 1u)
+            ? gcm_lop3<0x69>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31])
+            : gcm_lop3<0x96>(t[i + 8], t[(i - 2) & 31], t[(i - 10) & 31]);
+        X0[i]     = common ^ gcm_lop3<0x96>(X0[i], t[i], t[(i - 18) & 31]);
+        X0[i + 8] = common ^ gcm_lop3<0x96>(X0[i + 8], t[i + 6], t[(i + 16) & 31]);
     }
 }
 
@@ -839,7 +846,7 @@ __device__ __forceinline__ void gcm_st_v4_vol(uint4* ptr, uint4 v) {
                  :: "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w), "l"(ptr) : "memory");
 }
 
-// Fused 1-Pass Single-Stream SM4-GCM Kernel (v13.2 Champion — ~1,210 Gbps / >95.5% Silicon UB on RTX 5060 Ti):
+// Fused 1-Pass Single-Stream SM4-GCM Kernel (v14.0 Universal Fallback for sm_80..sm_89; sm_90+ uses c90 __grid_constant__ path):
 //   - Dynamic SMEM = 92 KiB (94,208 B, universal across sm_80..sm_120):
 //       * 64 KiB AoS uint4 M_H64[16][256] (stride-64 GF(2^128) byte table)
 //       * 24 KiB 3-stage cp.async DMA buffer (3 stages x 2 blocks/thread = 24 KiB in flight)
@@ -928,13 +935,16 @@ void k_sm4_gcm_bs32_fused(const uint4* __restrict__ in,
         }
         #pragma unroll
         for (int b = 0; b < 5; ++b) X3[b] = (uint32_t)((int32_t)(c3_base << (31 - b)) >> 31);
-        uint32_t carry = 0u;
+        const uint32_t phase = (c3_base >> 5) & 31u;
         #pragma unroll
-        for (int b = 5; b < 32; ++b) {
-            uint32_t a  = (uint32_t)((int32_t)(c3_base << (31 - b)) >> 31);
-            uint32_t kb = (b < 10) ? kbits[b - 5] : 0u;
-            X3[b] = gcm_lop3<0x96>(a, kb, carry);
-            carry = gcm_lop3<0xE8>(a, kb, carry);
+        for (int b = 5; b < 10; ++b)
+            X3[b] = __funnelshift_r(kbits[b - 5], kbits[b - 5], phase);
+        uint32_t carry = __funnelshift_lc(0u, 0xffffffffu, 32u - phase);
+        #pragma unroll
+        for (int b = 10; b < 32; ++b) {
+            uint32_t bits = 0u - ((c3_base >> b) & 1u);
+            X3[b] = bits ^ carry;
+            carry &= bits;
         }
         gcm_sm4_32rounds_bs32(X0, X1, X2, X3, s_um);
         gcm_transpose32_bswap(X3); gcm_transpose32_bswap(X2);
@@ -1123,7 +1133,8 @@ __device__ __forceinline__ uint32_t gcm_rotl32(uint32_t x, int n) {
     return __funnelshift_l(x, x, n);
 }
 
-__device__ __forceinline__ void gcm_sm4_set_key_dev(const uint8_t key[16], uint32_t rk[32]) {
+__device__ __forceinline__ void gcm_sm4_set_key_dev(const uint8_t key[16], uint32_t rk[32],
+                                                    const uint32_t sT[256][32], int lane) {
     uint32_t K0 = (((uint32_t)key[ 0]<<24)|((uint32_t)key[ 1]<<16)|((uint32_t)key[ 2]<<8)|key[ 3]) ^ 0xa3b1bac6u;
     uint32_t K1 = (((uint32_t)key[ 4]<<24)|((uint32_t)key[ 5]<<16)|((uint32_t)key[ 6]<<8)|key[ 7]) ^ 0x56aa3350u;
     uint32_t K2 = (((uint32_t)key[ 8]<<24)|((uint32_t)key[ 9]<<16)|((uint32_t)key[10]<<8)|key[11]) ^ 0x677d9197u;
@@ -1131,10 +1142,12 @@ __device__ __forceinline__ void gcm_sm4_set_key_dev(const uint8_t key[16], uint3
     #pragma unroll
     for (int r = 0; r < 32; ++r) {
         uint32_t t = K1 ^ K2 ^ K3 ^ DC_SM4_CK[r];
-        uint32_t b = (DC_SM4_SBOX[(t >> 24) & 255u] << 24) |
-                     (DC_SM4_SBOX[(t >> 16) & 255u] << 16) |
-                     (DC_SM4_SBOX[(t >>  8) & 255u] <<  8) |
-                     (DC_SM4_SBOX[ t        & 255u]);
+        // T0[x] = L(S[x] << 24), so bits 2..9 give S[x] exactly.
+        // Each lane uses its own bank even when all the keys differ.
+        const uint32_t b = (((sT[t >> 24][lane] >> 2) & 255u) << 24) |
+                           (((sT[(t >> 16) & 255u][lane] >> 2) & 255u) << 16) |
+                           (((sT[(t >> 8) & 255u][lane] >> 2) & 255u) << 8) |
+                            ((sT[t & 255u][lane] >> 2) & 255u);
         uint32_t v = K0 ^ b ^ gcm_rotl32(b, 13) ^ gcm_rotl32(b, 23);
         rk[r] = v;
         K0 = K1; K1 = K2; K2 = K3; K3 = v;
@@ -1255,8 +1268,16 @@ __device__ __forceinline__ void gcm_ghash_bytes_rev_2x(ulonglong2& y_rev, const 
     }
 }
 
-// Batched Multi-Message SM4-GCM Encryption Kernel (v13.2: 0-spill ILP2 0-BC SM4 + 256-bit LDG/STG + 2-way Delayed-Reduction 3-bit Karatsuba!)
-__global__ __launch_bounds__(256, 2)
+// Three 32 KiB blocks can reside on an SM 12.0 multiprocessor. With
+// 128 threads per block the round keys and GHASH intermediates fit in registers.
+constexpr unsigned GCM_ENCRYPT_THREADS = 128;
+
+static unsigned gcm_encrypt_grid(size_t n_msgs, int sms) {
+    const size_t blocks = 1u + (n_msgs - 1u) / GCM_ENCRYPT_THREADS; // callers skip empty batches
+    return (unsigned)std::min<size_t>(blocks, (size_t)std::max(1, sms) * 32u);
+}
+
+__global__ __launch_bounds__(GCM_ENCRYPT_THREADS, 3)
 void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
                              const uint8_t* __restrict__ ivs12,
                              const uint8_t* __restrict__ aads,
@@ -1268,10 +1289,13 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
                              const size_t* __restrict__ msg_lengths,
                              uint8_t* __restrict__ tags_out,
                              size_t tag_len, size_t n_msgs) {
-    __shared__ uint32_t sT[256][32];
+    __shared__ __align__(16) uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_API_T0[i >> 5];
+    for (int i = tid; i < 256 * 8; i += blockDim.x) {
+        const uint32_t v = DC_SM4_API_T0[i >> 3];
+        reinterpret_cast<uint4*>(sT)[i] = make_uint4(v, v, v, v);
+    }
     __syncthreads();
     int lane = tid & 31;
 
@@ -1279,7 +1303,7 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = gid; idx < n_msgs; idx += stride) {
         uint32_t rk[32];
-        gcm_sm4_set_key_dev(keys16 + idx * 16u, rk);
+        gcm_sm4_set_key_dev(keys16 + idx * 16u, rk, sT, lane);
 
         // Compute H = SM4(0^128) and E(J0) in parallel via ILP2 0-BC SM4!
         const uint8_t* iv = ivs12 + idx * 12u;
@@ -1290,7 +1314,7 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
         uint32_t ej0 = c0, ej1 = c1, ej2 = c2, ej3 = 1u;
         gcm_sm4_block2_0bc(h0, h1, h2, h3, ej0, ej1, ej2, ej3, rk, sT, lane);
         ulonglong2 h_rev  = be_words_to_rev(h0, h1, h2, h3);
-        ulonglong2 h2_rev = gf128_mul_2x_rev(h_rev, h_rev, make_ulonglong2(0ULL, 0ULL), make_ulonglong2(0ULL, 0ULL));
+        ulonglong2 h2_rev = gcm_square_rev(h_rev);
 
         ulonglong2 y_rev = make_ulonglong2(0ULL, 0ULL);
         size_t alen = aad_lengths[idx];
@@ -1414,7 +1438,7 @@ void k_sm4_gcm_encrypt_batch(const uint8_t* __restrict__ keys16,
 }
 
 // Batched Multi-Message SM4-GCM Decryption Kernel (RUP-Safe: 2-way Karatsuba tag verify BEFORE ILP2 decrypt!)
-__global__ __launch_bounds__(256, 2)
+__global__ __launch_bounds__(GCM_ENCRYPT_THREADS, 3)
 void k_sm4_gcm_decrypt_batch(const uint8_t* __restrict__ keys16,
                              const uint8_t* __restrict__ ivs12,
                              const uint8_t* __restrict__ aads,
@@ -1428,10 +1452,13 @@ void k_sm4_gcm_decrypt_batch(const uint8_t* __restrict__ keys16,
                              size_t tag_len,
                              uint8_t* __restrict__ valid_out,
                              size_t n_msgs) {
-    __shared__ uint32_t sT[256][32];
+    __shared__ __align__(16) uint32_t sT[256][32];
     int tid = threadIdx.x;
     #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_API_T0[i >> 5];
+    for (int i = tid; i < 256 * 8; i += blockDim.x) {
+        const uint32_t v = DC_SM4_API_T0[i >> 3];
+        reinterpret_cast<uint4*>(sT)[i] = make_uint4(v, v, v, v);
+    }
     __syncthreads();
     int lane = tid & 31;
 
@@ -1439,7 +1466,7 @@ void k_sm4_gcm_decrypt_batch(const uint8_t* __restrict__ keys16,
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = gid; idx < n_msgs; idx += stride) {
         uint32_t rk[32];
-        gcm_sm4_set_key_dev(keys16 + idx * 16u, rk);
+        gcm_sm4_set_key_dev(keys16 + idx * 16u, rk, sT, lane);
 
         const uint8_t* iv = ivs12 + idx * 12u;
         uint32_t c0 = ((uint32_t)iv[0]<<24)|((uint32_t)iv[1]<<16)|((uint32_t)iv[2]<<8)|iv[3];
@@ -1449,7 +1476,7 @@ void k_sm4_gcm_decrypt_batch(const uint8_t* __restrict__ keys16,
         uint32_t ej0 = c0, ej1 = c1, ej2 = c2, ej3 = 1u;
         gcm_sm4_block2_0bc(h0, h1, h2, h3, ej0, ej1, ej2, ej3, rk, sT, lane);
         ulonglong2 h_rev  = be_words_to_rev(h0, h1, h2, h3);
-        ulonglong2 h2_rev = gf128_mul_2x_rev(h_rev, h_rev, make_ulonglong2(0ULL, 0ULL), make_ulonglong2(0ULL, 0ULL));
+        ulonglong2 h2_rev = gcm_square_rev(h_rev);
 
         ulonglong2 y_rev = make_ulonglong2(0ULL, 0ULL);
         size_t alen = aad_lengths[idx];
@@ -1614,6 +1641,30 @@ static inline HostGf128 host_gf128_pow(HostGf128 h, uint64_t exp) noexcept {
     return res;
 }
 
+// A balanced partition of units among warps has at most two nonempty
+// lengths. Compute H^length once per distinct length, scoped to this call.
+// AAD partitions use individual blocks, payload partitions use 1024-block tiles.
+static void host_ghash_combine(HostGf128& y, HostGf128 h, const ulonglong2* parts,
+                               size_t warps, uint64_t units, uint64_t blocks_per_unit) {
+    if (!warps) return;
+    const uint64_t small = units / warps;
+    HostGf128 weights[2]{};
+    SecureZeroGuard wipe_weights(weights, sizeof weights);
+    if (small) weights[0] = host_gf128_pow(h, small * blocks_per_unit);
+    if (units % warps) weights[1] = host_gf128_pow(h, (small + 1) * blocks_per_unit);
+    uint64_t begin = 0;
+    for (size_t w = 0; w < warps; ++w) {
+        const uint64_t end = ((w + 1) * units) / warps;
+        const uint64_t length = end - begin;
+        begin = end;
+        if (!length) continue;
+        const HostGf128 part = host_gf128_from_rev(parts[w]);
+        y = host_gf128_mul(y, weights[length - small]);
+        y.hi ^= part.hi;
+        y.lo ^= part.lo;
+    }
+}
+
 static inline void host_ghash_update_small(HostGf128& y, const uint8_t* data, size_t len, HostGf128 h) noexcept {
     size_t pos = 0;
     while (len - pos >= 16u) {
@@ -1766,15 +1817,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
             err = cudaMemcpyAsync(h_part.data(), d_part, n_warps_aad * sizeof(ulonglong2), cudaMemcpyDeviceToHost, stream);
             if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
             if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-            for (size_t w = 0; w < n_warps_aad; ++w) {
-                uint64_t s0 = ((uint64_t)w * aad_full) / (uint64_t)n_warps_aad;
-                uint64_t s1 = ((uint64_t)(w + 1u) * aad_full) / (uint64_t)n_warps_aad;
-                uint64_t sl = s1 - s0;
-                if (sl == 0ULL) continue;
-                HostGf128 p = host_gf128_from_rev(h_part[w]);
-                y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, sl));
-                y_total.hi ^= p.hi; y_total.lo ^= p.lo;
-            }
+            host_ghash_combine(y_total, h_host, h_part.data(), n_warps_aad, aad_full, 1);
             if (aad_len > aad_full_bytes) {
                 host_ghash_update_small(y_total, aad + aad_full_bytes, aad_len - aad_full_bytes, h_host);
             }
@@ -1856,16 +1899,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
-        // Combine partial warp hashes cleanly on host (< 2 us for <= 288 warps)
-        for (size_t w = 0; w < n_warps; ++w) {
-            uint64_t t0 = ((uint64_t)w * n_tiles_total) / (uint64_t)n_warps;
-            uint64_t t1 = ((uint64_t)(w + 1u) * n_tiles_total) / (uint64_t)n_warps;
-            uint64_t sl = (t1 - t0) * 1024ULL;
-            if (sl == 0ULL) continue;
-            HostGf128 p = host_gf128_from_rev(h_part[w]);
-            y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, sl));
-            y_total.hi ^= p.hi; y_total.lo ^= p.lo;
-        }
+        host_ghash_combine(y_total, h_host, h_part.data(), n_warps, n_tiles_total, 1024);
         if (rem_blocks > 0u) {
             HostGf128 p = host_gf128_from_rev(h_part[n_warps]);
             y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, (uint64_t)rem_blocks));
@@ -2065,9 +2099,8 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->scrub_secret_async(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
     int sms = query_gpu_hw_info().num_sms;
-    size_t grid = std::min<size_t>((n_msgs + 255u) / 256u, (size_t)sms * 32u);
-    if (grid == 0u) grid = 1u;
-    k_sm4_gcm_encrypt_batch<<<(unsigned)grid, 256, 0, stream>>>(
+    const unsigned grid = gcm_encrypt_grid(n_msgs, sms);
+    k_sm4_gcm_encrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, stream>>>(
         d_keys, d_ivs, d_aads, d_aoff, d_alen, d_pts, d_cts, d_moff, d_mlen, d_tags, tag_len, n_msgs);
     err = cudaGetLastError();
     impl->scrub_secret_async();
@@ -2149,9 +2182,8 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->scrub_secret_async(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
     int sms = query_gpu_hw_info().num_sms;
-    size_t grid = std::min<size_t>((n_msgs + 255u) / 256u, (size_t)sms * 32u);
-    if (grid == 0u) grid = 1u;
-    k_sm4_gcm_decrypt_batch<<<(unsigned)grid, 256, 0, stream>>>(
+    const unsigned grid = gcm_encrypt_grid(n_msgs, sms);
+    k_sm4_gcm_decrypt_batch<<<grid, GCM_ENCRYPT_THREADS, 0, stream>>>(
         d_keys, d_ivs, d_aads, d_aoff, d_alen, d_cts, d_pts, d_moff, d_mlen, d_tags, tag_len, d_val, n_msgs);
     err = cudaGetLastError();
     impl->scrub_secret_async();
@@ -2272,15 +2304,7 @@ void gcm_finalize_tag_host(const uint8_t key[16], const uint8_t iv12[12],
 
     const uint64_t n_tiles_total = n_blocks / 1024ULL;
     const ulonglong2* h_part = static_cast<const ulonglong2*>(h_partial_u64x2);
-    for (size_t w = 0; w < n_warps; ++w) {
-        uint64_t t0 = ((uint64_t)w * n_tiles_total) / (uint64_t)n_warps;
-        uint64_t t1 = ((uint64_t)(w + 1u) * n_tiles_total) / (uint64_t)n_warps;
-        uint64_t sl = (t1 - t0) * 1024ULL;
-        if (sl == 0ULL) continue;
-        HostGf128 p = host_gf128_from_rev(h_part[w]);
-        y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, sl));
-        y_total.hi ^= p.hi; y_total.lo ^= p.lo;
-    }
+    host_ghash_combine(y_total, h_host, h_part, n_warps, n_tiles_total, 1024);
 
     uint8_t len_blk[16] = {0};
     uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
@@ -2304,9 +2328,8 @@ void gcm_launch_encrypt_batch_dev(const uint8_t* d_keys16, const uint8_t* d_ivs1
                                   const size_t* d_moff, const size_t* d_mlen,
                                   uint8_t* d_tags, size_t tag_len, size_t n_msgs, int sms) {
     if (n_msgs == 0u) return;
-    size_t grid = std::min<size_t>((n_msgs + 255u) / 256u, (size_t)std::max(1, sms) * 32u);
-    if (grid == 0u) grid = 1u;
-    k_sm4_gcm_encrypt_batch<<<(unsigned)grid, 256>>>(
+    const unsigned grid = gcm_encrypt_grid(n_msgs, sms);
+    k_sm4_gcm_encrypt_batch<<<grid, GCM_ENCRYPT_THREADS>>>(
         d_keys16, d_ivs12, d_aads, d_aoff, d_alen, d_pts, d_cts, d_moff, d_mlen, d_tags, tag_len, n_msgs);
 }
 
