@@ -1,4 +1,5 @@
 #include "guomi_gpu/sm4.h"
+#include "sm4_shared.cuh"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include <algorithm>
@@ -129,7 +130,7 @@ __device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t u
     uint32_t i31 = i3 ^ i1, i20 = i2 ^ i0;
 
     // Output (v7..v4) = u_lo * d_inv; (v3..v0) = u_hi * d_inv (reusing u31, u20, u75, u64!)
-    uint32_t v7, v6, v5, v4, v3, v2, v1, v0;
+    uint32_t v7, v6, v5, v4, v3, v2, v1;
     {
         gf4_mul_lop3(p1, p0, i3, i2, si_hi, u3, u2);
         gf4_mul_lop3(q1, q0, i1, i0, si_lo, u1, u0);
@@ -142,15 +143,17 @@ __device__ __forceinline__ void sm4_sbox_bs32_rk(uint32_t b[8], const uint32_t u
         gf4_mul_lop3(q1, q0, i1, i0, si_lo, u5, u4);
         gf4_mul_lop3(t1, t0, i31, i20, si_all, u75, u64);
         v3 = p1 ^ t0; v2 = lop3<0x96>(p0, t1, t0);
-        v1 = q1 ^ t0; v0 = lop3<0x96>(q0, t1, t0);
+        v1 = q1 ^ t0;
     }
+    // v0 is only needed in v0 ^ v1. The two copies of t0 cancel.
+    uint32_t v01 = lop3<0x96>(q0, q1, t1);
 
-    // Post-affine linear part ONLY (constant 0xd3 folded into L1 as 0x4f -> saves ~v1!)
-    uint32_t v34 = v3 ^ v4, v01 = v0 ^ v1;
-    uint32_t v012345 = lop3<0x96>(v01, v2, v34) ^ v5;
-    b[0] = v34 ^ v7;
-    b[1] = v012345 ^ v7;
+    // b[2] already contains v0 ^ v1 ^ v3 ^ v5. Reuse it in
+    // the six-term XOR for b[1] and b[6].
+    b[0] = lop3<0x96>(v3, v4, v7);
     b[2] = lop3<0x96>(v01, v3, v5);
+    uint32_t v012345 = lop3<0x96>(b[2], v2, v4);
+    b[1] = v012345 ^ v7;
     b[3] = v2;
     b[4] = b[0] ^ v5;
     b[5] = lop3<0x96>(v01, v3, v7);
@@ -388,11 +391,12 @@ __device__ __forceinline__ Sm4T4<Copies>& initialize_t4() {
 
 template<int Copies>
 __device__ __forceinline__ uint32_t lookup_t4(const Sm4T4<Copies>& tables, uint32_t t) {
-    const int col = threadIdx.x & (Copies - 1);
-    return tables.t0[t >> 24][col] ^
-           tables.t1[(t >> 16) & 255u][col] ^
-           tables.t2[(t >> 8) & 255u][col] ^
-           tables.t3[t & 255u][col];
+    constexpr int shift = Copies == 16 ? 6 : 5;  // log2(bytes per row)
+    const unsigned col = threadIdx.x & (Copies - 1);
+    return detail::load_sm4_table(tables.t0, t >> (24 - shift), col) ^
+           detail::load_sm4_table(tables.t1, t >> (16 - shift), col) ^
+           detail::load_sm4_table(tables.t2, t >> (8 - shift), col) ^
+           detail::load_sm4_table(tables.t3, t << shift, col);
 }
 
 template<int Copies>
@@ -540,11 +544,7 @@ void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
     int lane = tid & 31;
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
     uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+    auto T0BC = [&](uint32_t t) { return detail::lookup_sm4_0bc(t, sT, lane); };
 
     for (uint64_t base = gid * 2; base < n_blocks; base += stride * 2) {
         uint64_t base2 = base + 1;
@@ -583,7 +583,6 @@ void k_sm4_ctr_0bc(const uint4* __restrict__ in, uint4* __restrict__ out,
             __stcs(out + base, ct.a);
         }
     }
-    #undef T0BC
 }
 
 __global__ __launch_bounds__(512, 3)
@@ -605,12 +604,20 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
     const U4x2* in2  = reinterpret_cast<const U4x2*>(in);
     U4x2*       out2 = reinterpret_cast<U4x2*>(out);
 
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+    auto T0BC = [&](uint32_t t) { return detail::lookup_sm4_0bc(t, sT, lane); };
 
+    if ((n_blocks & 1) && gid == 0) {
+        uint4 p0 = __ldcs(in + (n_blocks - 1));
+        uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
+        #pragma unroll
+        for (int r = 0; r < 32; r += 4) {
+            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ DC_SM4_RK[r]);
+            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ DC_SM4_RK[r+1]);
+            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ DC_SM4_RK[r+2]);
+            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ DC_SM4_RK[r+3]);
+        }
+        __stcs(out + (n_blocks - 1), make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
+    }
     if (gid < n_pairs) {
         U4x2 cur = ldcs_u4x2(in2 + gid);
         for (int idx = gid; idx < n_pairs; idx += stride) {
@@ -640,19 +647,6 @@ void k_sm4_ecb_0bc(const uint4* __restrict__ in, uint4* __restrict__ out, int n_
             stcs_u4x2(out2 + idx, res);
         }
     }
-    if ((n_blocks & 1) && gid == 0) {
-        uint4 p0 = __ldcs(in + (n_blocks - 1));
-        uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
-        #pragma unroll
-        for (int r = 0; r < 32; r += 4) {
-            a0 ^= T0BC(a1 ^ a2 ^ a3 ^ DC_SM4_RK[r]);
-            a1 ^= T0BC(a2 ^ a3 ^ a0 ^ DC_SM4_RK[r+1]);
-            a2 ^= T0BC(a3 ^ a0 ^ a1 ^ DC_SM4_RK[r+2]);
-            a3 ^= T0BC(a0 ^ a1 ^ a2 ^ DC_SM4_RK[r+3]);
-        }
-        __stcs(out + (n_blocks - 1), make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
-    }
-    #undef T0BC
 }
 
 // 1,000,000-iteration test kernel for GM/T 0002-2016 Appendix A.2

@@ -224,12 +224,8 @@ void GpuWorkspace::Impl::scrub_secret_async() noexcept {
 
 void GpuWorkspace::Impl::invalidate_sm9_caches() noexcept {
     sm9_ibs_valid = false;
-    sm9_ibs_has_gt = false;
-    sm9_ibs_has_p2 = false;
     std::memset(sm9_ibs_key, 0, sizeof(sm9_ibs_key));
     sm9_ibe_valid = false;
-    sm9_ibe_has_gt = false;
-    sm9_ibe_has_p1 = false;
     std::memset(sm9_ibe_key, 0, sizeof(sm9_ibe_key));
 }
 

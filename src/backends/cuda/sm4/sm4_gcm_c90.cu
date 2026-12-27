@@ -27,10 +27,11 @@ __device__ __forceinline__ uint32_t bswap32(uint32_t x) {
 __device__ __forceinline__ uint32_t clmul16_3b(uint32_t a, uint32_t b) {
     const uint32_t a0 = a & 0x9249u, a1 = a & 0x2492u, a2 = a & 0x4924u;
     const uint32_t b0 = b & 0x9249u, b1 = b & 0x2492u, b2 = b & 0x4924u;
-    const uint32_t r0 = lop3<0x96>(a0 * b0, a1 * b2, a2 * b1) & 0x49249249u;
-    const uint32_t r1 = lop3<0x96>(a0 * b1, a1 * b0, a2 * b2) & 0x92492492u;
-    const uint32_t r2 = lop3<0x96>(a0 * b2, a1 * b1, a2 * b0) & 0x24924924u;
-    return lop3<0xFE>(r0, r1, r2);
+    const uint32_t r0 = lop3<0x96>(a0 * b0, a1 * b2, a2 * b1);
+    const uint32_t r1 = lop3<0x96>(a0 * b1, a1 * b0, a2 * b2);
+    const uint32_t r2 = lop3<0x96>(a0 * b2, a1 * b1, a2 * b0);
+    // Same disjoint-mask selection as the batch GHASH epilogue.
+    return lop3<0xE2>(r0, 0x49249249u, lop3<0xE2>(r1, 0x92492492u, r2));
 }
 
 __device__ __forceinline__ uint64_t clmul32(uint32_t a, uint32_t b) {
@@ -131,7 +132,7 @@ __device__ __forceinline__ void sm4_sbox_rk(uint32_t b[8], const uint32_t um[8])
 
     uint32_t si_hi = i3 ^ i2, si_lo = i1 ^ i0, si_all = si_hi ^ si_lo;
     uint32_t i31 = i3 ^ i1, i20 = i2 ^ i0;
-    uint32_t v7, v6, v5, v4, v3, v2, v1, v0;
+    uint32_t v7, v6, v5, v4, v3, v2, v1;
     gf4_mul_lop3(p1, p0, i3, i2, si_hi, u3, u2);
     gf4_mul_lop3(q1, q0, i1, i0, si_lo, u1, u0);
     gf4_mul_lop3(t1, t0, i31, i20, si_all, u31, u20);
@@ -141,13 +142,16 @@ __device__ __forceinline__ void sm4_sbox_rk(uint32_t b[8], const uint32_t um[8])
     gf4_mul_lop3(q1, q0, i1, i0, si_lo, u5, u4);
     gf4_mul_lop3(t1, t0, i31, i20, si_all, u75, u64);
     v3 = p1 ^ t0; v2 = lop3<0x96>(p0, t1, t0);
-    v1 = q1 ^ t0; v0 = lop3<0x96>(q0, t1, t0);
+    v1 = q1 ^ t0;
+    // v0 is only needed in v0 ^ v1. The two copies of t0 cancel.
+    uint32_t v01 = lop3<0x96>(q0, q1, t1);
 
-    uint32_t v34 = v3 ^ v4, v01 = v0 ^ v1;
-    uint32_t v012345 = lop3<0x96>(v01, v2, v34) ^ v5;
-    b[0] = v34 ^ v7;
-    b[1] = v012345 ^ v7;
+    // b[2] already contains v0 ^ v1 ^ v3 ^ v5. Reuse it in
+    // the six-term XOR for b[1] and b[6].
+    b[0] = lop3<0x96>(v3, v4, v7);
     b[2] = lop3<0x96>(v01, v3, v5);
+    uint32_t v012345 = lop3<0x96>(b[2], v2, v4);
+    b[1] = v012345 ^ v7;
     b[3] = v2;
     b[4] = b[0] ^ v5;
     b[5] = lop3<0x96>(v01, v3, v7);

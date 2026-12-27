@@ -1,4 +1,5 @@
 #include "guomi_gpu/sm4.h"
+#include "sm4_shared.cuh"
 #include "core/bench_drivers.h"
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
@@ -9,6 +10,10 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDA_ARCH__)
+#include <wmmintrin.h>
+#define OPENSMX_SM4_HOST_PCLMUL 1
+#endif
 
 namespace guomi {
 namespace sm4 {
@@ -55,22 +60,21 @@ __device__ __constant__ uint32_t DC_SM4_API_T0[256] = {
 __device__ __forceinline__ uint32_t api_bswap32(uint32_t x) { return __byte_perm(x, 0u, 0x0123u); }
 
 template<bool FULL128>
-__global__ __launch_bounds__(256, 3)
+__global__ __launch_bounds__(512, 3)
 void k_sm4_api_ctr_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4ApiRk rk_arg,
                           uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks) {
-    __shared__ uint32_t sT[256][32];
+    __shared__ __align__(16) uint32_t sT[256][32];
     int tid = threadIdx.x;
-    #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_API_T0[i >> 5];
+    #pragma unroll
+    for (int i = tid; i < 256 * 8; i += 512) {
+        const uint32_t v = DC_SM4_API_T0[i >> 3];
+        reinterpret_cast<uint4*>(sT)[i] = make_uint4(v, v, v, v);
+    }
     __syncthreads();
     int lane = tid & 31;
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
     uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+    auto T0BC = [&](uint32_t t) { return detail::lookup_sm4_0bc(t, sT, lane); };
 
     const uint64_t lo_init = ((uint64_t)c2 << 32) | (uint64_t)c3;
     const uint64_t hi_init = ((uint64_t)c0 << 32) | (uint64_t)c1;
@@ -107,24 +111,22 @@ void k_sm4_api_ctr_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
             __stcs(out + base2, make_uint4(api_bswap32(b3) ^ p1.x, api_bswap32(b2) ^ p1.y, api_bswap32(b1) ^ p1.z, api_bswap32(b0) ^ p1.w));
         }
     }
-    #undef T0BC
 }
 
-__global__ __launch_bounds__(256, 3)
+__global__ __launch_bounds__(512, 3)
 void k_sm4_api_ecb_blocks(const uint4* __restrict__ in, uint4* __restrict__ out, Sm4ApiRk rk_arg, uint64_t n_blocks) {
-    __shared__ uint32_t sT[256][32];
+    __shared__ __align__(16) uint32_t sT[256][32];
     int tid = threadIdx.x;
-    #pragma unroll 4
-    for (int i = tid; i < 256 * 32; i += 256) sT[i >> 5][i & 31] = DC_SM4_API_T0[i >> 5];
+    #pragma unroll
+    for (int i = tid; i < 256 * 8; i += 512) {
+        const uint32_t v = DC_SM4_API_T0[i >> 3];
+        reinterpret_cast<uint4*>(sT)[i] = make_uint4(v, v, v, v);
+    }
     __syncthreads();
     int lane = tid & 31;
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
     uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
-    #define T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >> 8)  & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
+    auto T0BC = [&](uint32_t t) { return detail::lookup_sm4_0bc(t, sT, lane); };
 
     for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
         uint64_t base2 = base + stride;
@@ -145,7 +147,6 @@ void k_sm4_api_ecb_blocks(const uint4* __restrict__ in, uint4* __restrict__ out,
             __stcs(out + base2, make_uint4(api_bswap32(b3), api_bswap32(b2), api_bswap32(b1), api_bswap32(b0)));
         }
     }
-    #undef T0BC
 }
 
 static inline void ctr_read_u128_host(const uint8_t ctr[16], uint64_t& hi, uint64_t& lo) {
@@ -246,12 +247,12 @@ Status ctr_crypt(GpuWorkspace& ws, Sm4CtrState& st, const uint8_t* in, uint8_t* 
         uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
         uint32_t c3 = ((uint32_t)next_st.ctr[12]<<24)|((uint32_t)next_st.ctr[13]<<16)|((uint32_t)next_st.ctr[14]<<8)|next_st.ctr[15];
         int sms = query_gpu_hw_info().num_sms;
-        uint64_t grid = std::min<uint64_t>((full_blocks + 511u) / 512u, (uint64_t)sms * 3u * 16u);
+        uint64_t grid = std::min<uint64_t>((full_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
         if (grid == 0) grid = 1;
         if (next_st.mode == CtrMode::CTR128)
-            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 256, 0, stream>>>(d_in, d_out, rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 512, 0, stream>>>(d_in, d_out, rk_arg, c0, c1, c2, c3, full_blocks);
         else
-            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 256, 0, stream>>>(d_in, d_out, rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 512, 0, stream>>>(d_in, d_out, rk_arg, c0, c1, c2, c3, full_blocks);
         err = cudaGetLastError();
         if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
         err = cudaStreamSynchronize(stream);
@@ -303,9 +304,9 @@ Status ecb_crypt_async(GpuWorkspace& ws, const uint8_t key[16], const uint8_t* i
     cudaError_t err = cudaMemcpyAsync(d_in, in, len_bytes, cudaMemcpyHostToDevice, stream);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     int sms = query_gpu_hw_info().num_sms;
-    uint64_t grid = std::min<uint64_t>((n_blocks + 511u) / 512u, (uint64_t)sms * 3u * 16u);
+    uint64_t grid = std::min<uint64_t>((n_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
     if (grid == 0) grid = 1;
-    k_sm4_api_ecb_blocks<<<(unsigned)grid, 256, 0, stream>>>(d_in, d_out, rk_arg, n_blocks);
+    k_sm4_api_ecb_blocks<<<(unsigned)grid, 512, 0, stream>>>(d_in, d_out, rk_arg, n_blocks);
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     err = cudaMemcpyAsync(out, d_out, len_bytes, cudaMemcpyDeviceToHost, stream);
@@ -381,12 +382,12 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
         uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
         uint32_t c3 = ((uint32_t)next_st.ctr[12]<<24)|((uint32_t)next_st.ctr[13]<<16)|((uint32_t)next_st.ctr[14]<<8)|next_st.ctr[15];
         int sms = query_gpu_hw_info().num_sms;
-        uint64_t grid = std::min<uint64_t>((full_blocks + 511u) / 512u, (uint64_t)sms * 3u * 16u);
+        uint64_t grid = std::min<uint64_t>((full_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
         if (grid == 0) grid = 1;
         if (next_st.mode == CtrMode::CTR128)
-            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         else
-            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
         GUOMI_CUDA_TRY(cudaGetLastError());
         GUOMI_CUDA_TRY(cudaDeviceSynchronize());
         if (ctr_add_blocks_host(next_st.ctr, full_blocks, next_st.mode)) next_st.ctr128_wrapped = true;
@@ -421,9 +422,9 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     GUOMI_CUDA_TRY(d_out.alloc((size_t)n_blocks));
     GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in, len_bytes, cudaMemcpyHostToDevice));
     int sms = query_gpu_hw_info().num_sms;
-    uint64_t grid = std::min<uint64_t>((n_blocks + 511u) / 512u, (uint64_t)sms * 3u * 16u);
+    uint64_t grid = std::min<uint64_t>((n_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
     if (grid == 0) grid = 1;
-    k_sm4_api_ecb_blocks<<<(unsigned)grid, 256>>>(d_in.get(), d_out.get(), rk_arg, n_blocks);
+    k_sm4_api_ecb_blocks<<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, n_blocks);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), len_bytes, cudaMemcpyDeviceToHost));
@@ -739,7 +740,7 @@ __device__ __forceinline__ void gcm_sm4_sbox_bs32_rk(uint32_t b[8], const uint32
 
     uint32_t si_hi = i3 ^ i2, si_lo = i1 ^ i0, si_all = si_hi ^ si_lo;
     uint32_t i31 = i3 ^ i1, i20 = i2 ^ i0;
-    uint32_t v7, v6, v5, v4, v3, v2, v1, v0;
+    uint32_t v7, v6, v5, v4, v3, v2, v1;
     gcm_gf4_mul_lop3(p1, p0, i3, i2, si_hi, u3, u2);
     gcm_gf4_mul_lop3(q1, q0, i1, i0, si_lo, u1, u0);
     gcm_gf4_mul_lop3(t1, t0, i31, i20, si_all, u31, u20);
@@ -749,13 +750,16 @@ __device__ __forceinline__ void gcm_sm4_sbox_bs32_rk(uint32_t b[8], const uint32
     gcm_gf4_mul_lop3(q1, q0, i1, i0, si_lo, u5, u4);
     gcm_gf4_mul_lop3(t1, t0, i31, i20, si_all, u75, u64);
     v3 = p1 ^ t0; v2 = gcm_lop3<0x96>(p0, t1, t0);
-    v1 = q1 ^ t0; v0 = gcm_lop3<0x96>(q0, t1, t0);
+    v1 = q1 ^ t0;
+    // v0 is only needed in v0 ^ v1. The two copies of t0 cancel.
+    uint32_t v01 = gcm_lop3<0x96>(q0, q1, t1);
 
-    uint32_t v34 = v3 ^ v4, v01 = v0 ^ v1;
-    uint32_t v012345 = gcm_lop3<0x96>(v01, v2, v34) ^ v5;
-    b[0] = v34 ^ v7;
-    b[1] = v012345 ^ v7;
+    // b[2] already contains v0 ^ v1 ^ v3 ^ v5. Reuse it in
+    // the six-term XOR for b[1] and b[6].
+    b[0] = gcm_lop3<0x96>(v3, v4, v7);
     b[2] = gcm_lop3<0x96>(v01, v3, v5);
+    uint32_t v012345 = gcm_lop3<0x96>(b[2], v2, v4);
+    b[1] = v012345 ^ v7;
     b[3] = v2;
     b[4] = b[0] ^ v5;
     b[5] = gcm_lop3<0x96>(v01, v3, v7);
@@ -1157,21 +1161,15 @@ __device__ __forceinline__ void gcm_sm4_set_key_dev(const uint8_t key[16], uint3
 __device__ __forceinline__ void gcm_sm4_block_0bc(uint32_t& x0, uint32_t& x1, uint32_t& x2, uint32_t& x3,
                                                   const uint32_t rk[32],
                                                   const uint32_t sT[256][32], int lane) {
-    #define B_T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >>  8) & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
     #pragma unroll
     for (int r = 0; r < 32; r += 4) {
-        x0 ^= B_T0BC(x1 ^ x2 ^ x3 ^ rk[r + 0]);
-        x1 ^= B_T0BC(x2 ^ x3 ^ x0 ^ rk[r + 1]);
-        x2 ^= B_T0BC(x3 ^ x0 ^ x1 ^ rk[r + 2]);
-        x3 ^= B_T0BC(x0 ^ x1 ^ x2 ^ rk[r + 3]);
+        x0 ^= detail::lookup_sm4_0bc(x1 ^ x2 ^ x3 ^ rk[r + 0], sT, lane);
+        x1 ^= detail::lookup_sm4_0bc(x2 ^ x3 ^ x0 ^ rk[r + 1], sT, lane);
+        x2 ^= detail::lookup_sm4_0bc(x3 ^ x0 ^ x1 ^ rk[r + 2], sT, lane);
+        x3 ^= detail::lookup_sm4_0bc(x0 ^ x1 ^ x2 ^ rk[r + 3], sT, lane);
     }
     uint32_t y0 = x3, y1 = x2, y2 = x1, y3 = x0;
     x0 = y0; x1 = y1; x2 = y2; x3 = y3;
-    #undef B_T0BC
 }
 
 __device__ __forceinline__ ulonglong2 gcm_load_be16_to_rev(const uint8_t* p, size_t nbytes) {
@@ -1197,24 +1195,18 @@ __device__ __forceinline__ void gcm_sm4_block2_0bc(uint32_t& a0, uint32_t& a1, u
                                                    uint32_t& b0, uint32_t& b1, uint32_t& b2, uint32_t& b3,
                                                    const uint32_t rk[32],
                                                    const uint32_t sT[256][32], int lane) {
-    #define B2_T0BC(t) ( \
-        sT[(t) >> 24][lane] ^ \
-        __byte_perm(sT[((t) >> 16) & 255u][lane], 0u, 0x0321u) ^ \
-        __byte_perm(sT[((t) >>  8) & 255u][lane], 0u, 0x1032u) ^ \
-        __byte_perm(sT[(t) & 255u][lane],         0u, 0x2103u) )
     #pragma unroll
     for (int r = 0; r < 32; r += 4) {
         uint32_t k0 = rk[r + 0], k1 = rk[r + 1], k2 = rk[r + 2], k3 = rk[r + 3];
-        a0 ^= B2_T0BC(a1 ^ a2 ^ a3 ^ k0); b0 ^= B2_T0BC(b1 ^ b2 ^ b3 ^ k0);
-        a1 ^= B2_T0BC(a2 ^ a3 ^ a0 ^ k1); b1 ^= B2_T0BC(b2 ^ b3 ^ b0 ^ k1);
-        a2 ^= B2_T0BC(a3 ^ a0 ^ a1 ^ k2); b2 ^= B2_T0BC(b3 ^ b0 ^ b1 ^ k2);
-        a3 ^= B2_T0BC(a0 ^ a1 ^ a2 ^ k3); b3 ^= B2_T0BC(b0 ^ b1 ^ b2 ^ k3);
+        a0 ^= detail::lookup_sm4_0bc(a1 ^ a2 ^ a3 ^ k0, sT, lane); b0 ^= detail::lookup_sm4_0bc(b1 ^ b2 ^ b3 ^ k0, sT, lane);
+        a1 ^= detail::lookup_sm4_0bc(a2 ^ a3 ^ a0 ^ k1, sT, lane); b1 ^= detail::lookup_sm4_0bc(b2 ^ b3 ^ b0 ^ k1, sT, lane);
+        a2 ^= detail::lookup_sm4_0bc(a3 ^ a0 ^ a1 ^ k2, sT, lane); b2 ^= detail::lookup_sm4_0bc(b3 ^ b0 ^ b1 ^ k2, sT, lane);
+        a3 ^= detail::lookup_sm4_0bc(a0 ^ a1 ^ a2 ^ k3, sT, lane); b3 ^= detail::lookup_sm4_0bc(b0 ^ b1 ^ b2 ^ k3, sT, lane);
     }
     uint32_t ta0 = a3, ta1 = a2, ta2 = a1, ta3 = a0;
     uint32_t tb0 = b3, tb1 = b2, tb2 = b1, tb3 = b0;
     a0 = ta0; a1 = ta1; a2 = ta2; a3 = ta3;
     b0 = tb0; b1 = tb1; b2 = tb2; b3 = tb3;
-    #undef B2_T0BC
 }
 
 __device__ __forceinline__ void gcm_ghash_bytes_rev_2x(ulonglong2& y_rev, const uint8_t* data, size_t len,
@@ -1615,7 +1607,34 @@ static inline void host_gf128_store_be(const HostGf128& v, uint8_t b[16]) noexce
     for (int i = 15; i >= 8; --i) { b[i] = (uint8_t)(lo & 0xFFu); lo >>= 8; }
 }
 
+#ifdef OPENSMX_SM4_HOST_PCLMUL
+// GHASH numbers coefficients from the MSB. Reflect each 64-bit word
+// before carry-less multiplication, putting coefficient zero in bit zero.
+__attribute__((target("pclmul,sse2")))
+static HostGf128 host_gf128_mul_pclmul(HostGf128 x, HostGf128 y) noexcept {
+    const auto a = host_gf128_from_rev(make_ulonglong2(x.hi, x.lo));
+    const auto b = host_gf128_from_rev(make_ulonglong2(y.hi, y.lo));
+    const __m128i u = _mm_set_epi64x(a.lo, a.hi);
+    const __m128i v = _mm_set_epi64x(b.lo, b.hi);
+    const __m128i mid = _mm_xor_si128(_mm_clmulepi64_si128(u, v, 0x01),
+                                      _mm_clmulepi64_si128(u, v, 0x10));
+    __m128i lo = _mm_xor_si128(_mm_clmulepi64_si128(u, v, 0x00), _mm_slli_si128(mid, 8));
+    const __m128i hi = _mm_xor_si128(_mm_clmulepi64_si128(u, v, 0x11), _mm_srli_si128(mid, 8));
+    // Fold the high half modulo x^128 + x^7 + x^2 + x + 1, then its carry.
+    const __m128i poly = _mm_set_epi64x(0, 0x87);
+    const __m128i t = _mm_clmulepi64_si128(hi, poly, 0x01);
+    lo = _mm_xor_si128(lo, _mm_clmulepi64_si128(hi, poly, 0x00));
+    lo = _mm_xor_si128(lo, _mm_slli_si128(t, 8));
+    lo = _mm_xor_si128(lo, _mm_clmulepi64_si128(t, poly, 0x01));
+    return host_gf128_from_rev(make_ulonglong2(_mm_cvtsi128_si64(lo),
+                                                _mm_cvtsi128_si64(_mm_srli_si128(lo, 8))));
+}
+#endif
+
 static inline HostGf128 host_gf128_mul(HostGf128 x, HostGf128 y) noexcept {
+#ifdef OPENSMX_SM4_HOST_PCLMUL
+    if (__builtin_cpu_supports("pclmul")) return host_gf128_mul_pclmul(x, y);
+#endif
     uint64_t zhi = 0, zlo = 0;
     uint64_t vhi = y.hi, vlo = y.lo;
     for (int i = 0; i < 128; ++i) {

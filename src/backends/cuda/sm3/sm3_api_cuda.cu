@@ -608,6 +608,48 @@ Status validate_sm3_key_spans(const uint8_t* keys, const size_t* key_offsets,
     return Status::Ok;
 }
 
+// Each chunk of a large, packed batch has independent input and output.
+// Alternate streams to upload the next chunk while hashing the previous one.
+// Keep the whole output on the device until all input (possibly aliased) is read.
+constexpr size_t SM3_CHUNK_MESSAGES = 16384;
+
+static bool sm3_pipeline_batch(size_t count, size_t bytes) {
+    return count >= 2 * SM3_CHUNK_MESSAGES && bytes >= 16u * 1024u * 1024u;
+}
+
+template<int Mode>
+static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
+                                 uint8_t* out, const Sm3HmacKeyState& key,
+                                 const uint8_t* keys = nullptr, const size_t* koff = nullptr,
+                                 const size_t* klen = nullptr) {
+    CudaBuffer<uint8_t> d_msgs, d_out;
+    GUOMI_CUDA_TRY(d_msgs.alloc(2 * SM3_CHUNK_MESSAGES * len));
+    GUOMI_CUDA_TRY(d_out.alloc(n * 32u));
+    // Key spans and keys were uploaded on the default stream.
+    if constexpr (Mode == 2) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+    cudaStream_t extra = nullptr;
+    GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&extra, cudaStreamNonBlocking));
+    cudaError_t err = cudaSuccess;
+    for (size_t first = 0; first < n; first += SM3_CHUNK_MESSAGES) {
+        const size_t count = std::min(n - first, SM3_CHUNK_MESSAGES);
+        const size_t slot = (first / SM3_CHUNK_MESSAGES) & 1u;
+        cudaStream_t stream = slot ? extra : nullptr;
+        uint8_t* input = d_msgs.get() + slot * SM3_CHUNK_MESSAGES * len;
+        err = cudaMemcpyAsync(input, msgs + first * len, count * len, cudaMemcpyHostToDevice, stream);
+        if (err != cudaSuccess) break;
+        k_sm3_api_uniform_128b<Mode><<<(unsigned)((count + 127) / 128), 128, 0, stream>>>(
+            key, keys, koff ? koff + first : nullptr, klen ? klen + first : nullptr,
+            input, len, d_out.get() + first * 32u, count);
+        err = cudaGetLastError();
+        if (err != cudaSuccess) break;
+    }
+    const cudaError_t done = cudaDeviceSynchronize();
+    const cudaError_t released = cudaStreamDestroy(extra);
+    if (err != cudaSuccess || done != cudaSuccess || released != cudaSuccess) return false;
+    GUOMI_CUDA_TRY(cudaMemcpy(out, d_out.get(), n * 32u, cudaMemcpyDeviceToHost));
+    return true;
+}
+
 } // namespace
 
 Status hash_messages_batch_async(GpuWorkspace& ws, const uint8_t* msgs, const size_t* offsets,
@@ -682,6 +724,8 @@ bool hash_messages_batch_cuda(const uint8_t* msgs, const size_t* offsets,
     size_t max_end = 0, u_len = 0;
     bool u128 = false;
     if (validate_sm3_spans(msgs, offsets, lengths, digests32_out, n_msgs, max_end, &u128, &u_len) != Status::Ok) return false;
+    if (u128 && sm3_pipeline_batch(n_msgs, max_end))
+        return sm3_uniform_pipeline<0>(msgs, u_len, n_msgs, digests32_out, Sm3HmacKeyState{});
     CudaBuffer<uint8_t> d_msgs, d_out;
     CudaBuffer<size_t> d_off, d_len;
     if (max_end > 0) {
@@ -803,6 +847,8 @@ bool hmac_messages_batch_cuda(const uint8_t* key, size_t key_len,
     SecureZeroGuard key_guard(&key_st, sizeof(key_st));
     if (sm3_hmac_init_key(key_st, key, key_len) != Status::Ok) return false;
 
+    if (u128 && sm3_pipeline_batch(n_msgs, max_end))
+        return sm3_uniform_pipeline<1>(msgs, u_len, n_msgs, macs32_out, key_st);
     CudaBuffer<uint8_t> d_msgs, d_out;
     CudaBuffer<size_t> d_off, d_len;
     if (max_end > 0) {
@@ -941,15 +987,18 @@ bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, c
         GUOMI_CUDA_TRY(d_keys.alloc(max_key_end));
         GUOMI_CUDA_TRY(cudaMemcpy(d_keys.get(), keys, max_key_end, cudaMemcpyHostToDevice));
     }
+    GUOMI_CUDA_TRY(d_koff.alloc(n_msgs));
+    GUOMI_CUDA_TRY(d_klen.alloc(n_msgs));
+    GUOMI_CUDA_TRY(cudaMemcpy(d_koff.get(), key_offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
+    GUOMI_CUDA_TRY(cudaMemcpy(d_klen.get(), key_lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
+    if (fast_mk && sm3_pipeline_batch(n_msgs, max_msg_end))
+        return sm3_uniform_pipeline<2>(msgs, u_len, n_msgs, macs32_out, Sm3HmacKeyState{},
+                                       d_keys.get(), d_koff.get(), d_klen.get());
     if (max_msg_end > 0) {
         GUOMI_CUDA_TRY(d_msgs.alloc(max_msg_end));
         GUOMI_CUDA_TRY(cudaMemcpy(d_msgs.get(), msgs, max_msg_end, cudaMemcpyHostToDevice));
     }
-    GUOMI_CUDA_TRY(d_koff.alloc(n_msgs));
-    GUOMI_CUDA_TRY(d_klen.alloc(n_msgs));
     GUOMI_CUDA_TRY(d_out.alloc(n_msgs * 32u));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_koff.get(), key_offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
-    GUOMI_CUDA_TRY(cudaMemcpy(d_klen.get(), key_lengths, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));
     int sms = query_gpu_hw_info().num_sms;
     if (fast_mk) {
         size_t grid = std::min<size_t>((n_msgs + 127u) / 128u, (size_t)sms * 64u);

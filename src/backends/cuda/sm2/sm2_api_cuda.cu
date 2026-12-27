@@ -16,7 +16,7 @@ namespace sm2 {
 //   - Unbiased rejection-sampled CSPRNG (getrandom / /dev/urandom)
 //   - Strict private key validation 1 <= d <= n - 2
 //   - Strict ITU-T X.690 ASN.1 DER encode/decode
-//   - Compile-time 15.94 KiB 8-bit Comb [k]G + Constant-Time Divsteps2 mod n
+//   - Compile-time 31.875 KiB dual 8-bit comb [k]G + Constant-Time Divsteps2 mod n
 //   - Guarded Zero-Inversion Verify + GPU-accelerated ZA + SM3(ZA || M)
 //   - Non-exiting RAII error handling & secret zeroization
 // ============================================================================
@@ -60,13 +60,13 @@ __device__ __noinline__ void sm2_sm3_compress_blk(uint32_t V[8], const uint8_t b
     #pragma unroll
     for (int i = 0; i < 16; ++i)
         W[i] = ((uint32_t)blk[4*i]<<24)|((uint32_t)blk[4*i+1]<<16)|((uint32_t)blk[4*i+2]<<8)|blk[4*i+3];
-    #pragma unroll 1
+    #pragma unroll
     for (int j = 16; j < 68; ++j) {
         uint32_t x = W[j - 16] ^ W[j - 9] ^ sm2_sm3_rotl(W[j - 3], 15);
         W[j] = (x ^ sm2_sm3_rotl(x, 15) ^ sm2_sm3_rotl(x, 23)) ^ sm2_sm3_rotl(W[j - 13], 7) ^ W[j - 6];
     }
     uint32_t A=V[0], B=V[1], C=V[2], D=V[3], E=V[4], F=V[5], G=V[6], H=V[7];
-    #pragma unroll 1
+    #pragma unroll
     for (int j = 0; j < 64; ++j) {
         uint32_t T = (j < 16) ? sm2_sm3_rotl(0x79cc4519u, j) : sm2_sm3_rotl(0x7a879d8au, j & 31);
         uint32_t a12 = sm2_sm3_rotl(A, 12);
@@ -186,19 +186,39 @@ __global__ void k_sm2_pubkey_api(const uint8_t* __restrict__ priv32, uint8_t* __
     }
 }
 
+// Overlap inversion with OS random generation for large batches. Replace
+// only the scrubbed device copy, and preserve hard failures across retries.
+static constexpr size_t SM2_PREPARE_MIN_BATCH = 512;
+
+__device__ __forceinline__ bool sm2_sign_key_valid(const U256& d) {
+    // GB/T 32918.2 signing keys satisfy 1 <= d <= n - 2.
+    return !u256_is_zero(d) && u256_lt_const(d, DC_SM2_NM1);
+}
+
+__global__ void k_sm2_prepare_sign(uint8_t* priv32, uint8_t* need_retry, size_t n) {
+    const size_t stride = (size_t)gridDim.x * blockDim.x;
+    for (size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x; idx < n; idx += stride) {
+        U256 d, d1, inverse, one = {{1u}};
+        u256_from_be_dev(d, priv32 + idx * 32);
+        if (!sm2_sign_key_valid(d)) { need_retry[idx] = 2u; continue; }
+        fn_add(d1, d, one);
+        fn_inv_divsteps2(inverse, d1);
+        u256_to_be_dev(priv32 + idx * 32, inverse);
+    }
+}
+
 __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
                                const uint8_t* __restrict__ dgst32,
                                const uint8_t* __restrict__ k32,
                                uint8_t* __restrict__ sig64,
-                               uint8_t* __restrict__ need_retry, size_t n) {
+                               uint8_t* __restrict__ need_retry, size_t n, bool prepared) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
-        if (need_retry[idx] == 0u) continue;
+        if (need_retry[idx] != 1u) continue;
         U256 dA, e, k, one = {{1u,0,0,0,0,0,0,0}}, zero = {{0,0,0,0,0,0,0,0}};
         u256_from_be_dev(dA, priv32 + idx * 32);
-        // GB/T 32918.2 strict private key range: 1 <= dA <= n - 2 (hard error = 2)
-        if (u256_is_zero(dA) || !u256_lt_const(dA, DC_SM2_NM1)) { need_retry[idx] = 2u; continue; }
+        if (!prepared && !sm2_sign_key_valid(dA)) { need_retry[idx] = 2u; continue; }
         u256_from_be_dev(e, dgst32 + idx * 32);
         u256_from_be_dev(k, k32    + idx * 32);
         if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
@@ -214,17 +234,16 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
         fn_add(rk, r, k);
         if (u256_is_zero(r) || u256_is_zero(rk)) { need_retry[idx] = 1u; continue; }
 
-        // s = (1 + dA)^-1 * (k - r * dA) mod n via constant-time divsteps2 mod n!
-        U256 dA1, inv1d_r2, inv1d_r, n_r2, rdA_m, rdA, k_sub_rdA, s;
-        u256_load(n_r2, DC_SM2_N_R2);
-        fn_add(dA1, dA, one);
-        fn_inv_divsteps2(inv1d_r2, dA1);       // (1 + dA)^-1 * R^2
-        fn_mul(inv1d_r, inv1d_r2, one);        // (1 + dA)^-1 * R
-        U256 dA_m; fn_mul(dA_m, dA, n_r2);     // dA * R
-        fn_mul(rdA_m, r, dA_m);                // r * dA (normal!)
-        rdA = rdA_m;
-        fn_sub(k_sub_rdA, k, rdA);
-        fn_mul(s, inv1d_r, k_sub_rdA);         // (1+dA)^-1 * (k - r*dA) (normal!)
+        // s = (k + r) / (1 + dA) - r (mod n). Reuse the checked sum rk.
+        U256 inv1d_r2 = dA, q_r, q, s;
+        if (!prepared) {
+            U256 dA1;
+            fn_add(dA1, dA, one);
+            fn_inv_divsteps2(inv1d_r2, dA1);  // inverse scaled by R^2
+        }
+        fn_mul(q_r, inv1d_r2, rk);
+        fn_mul(q, q_r, one);             // convert quotient from Montgomery form
+        fn_sub(s, q, r);
         if (u256_is_zero(s)) { need_retry[idx] = 1u; continue; }
         u256_to_be_dev(sig64 + idx * 64,      r);
         u256_to_be_dev(sig64 + idx * 64 + 32, s);
@@ -343,8 +362,6 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     SecureByteVector h_k(n * 32u);
     if (optional_k32) {
         memcpy(h_k.data(), optional_k32, n * 32u);
-    } else {
-        if (!sm2_sample_csprng_scalars(h_k.data(), n)) return false;
     }
     CudaBuffer<uint8_t> d_priv(true), d_k(true), d_sig, d_retry;
     if (d_priv.alloc(n * 32u) != cudaSuccess || d_k.alloc(n * 32u) != cudaSuccess ||
@@ -360,11 +377,17 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     size_t grid = std::min<size_t>((n + 31) / 32, (size_t)sms * 32);
     if (grid == 0) grid = 1;
 
+    const bool prepare = !optional_k32 && n >= SM2_PREPARE_MIN_BATCH;
+    if (prepare) {
+        k_sm2_prepare_sign<<<(unsigned)grid, 32>>>(d_priv.get(), d_retry.get(), n);
+        if (cudaGetLastError() != cudaSuccess) return false;
+    }
+    if (!optional_k32 && !sm2_sample_csprng_scalars(h_k.data(), n)) return false;
     std::vector<uint8_t> h_retry(n, 1u);
     bool all_ok = false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         if (cudaMemcpy(d_k.get(), h_k.data(), n * 32u, cudaMemcpyHostToDevice) != cudaSuccess) return false;
-        k_sm2_sign_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
+        k_sm2_sign_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n, prepare);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
             cudaMemcpy(h_retry.data(), d_retry.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) {
             return false;
@@ -628,20 +651,27 @@ Status sign_messages_batch(GpuWorkspace& ws,
     err = cudaGetLastError();
     if (err != cudaSuccess) return fail_cuda(err);
 
-    // The message digest has no nonce dependency. Sample while it runs.
+    size_t grid_s = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
+    if (grid_s == 0) grid_s = 1;
+    const bool prepare = n >= SM2_PREPARE_MIN_BATCH;
+    if (prepare) {
+        k_sm2_prepare_sign<<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_retry, n);
+        err = cudaGetLastError();
+        if (err != cudaSuccess) return fail_cuda(err);
+    }
+
+    // Neither the digest nor private-key inversion depends on the nonce.
     if (!sm2_sample_csprng_scalars(h_k.data(), n)) {
         impl->scrub_secret_async();
         (void)cudaStreamSynchronize(stream);
         impl->last_st = Status::RngFailed;
         return impl->last_st;
     }
-    size_t grid_s = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
-    if (grid_s == 0) grid_s = 1;
     Status res_st = Status::VerifyFailed;
     for (int attempt = 0; attempt < 8; ++attempt) {
         err = cudaMemcpyAsync(d_k, h_k.data(), n * 32u, cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_cuda(err);
-        k_sm2_sign_api<<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n);
+        k_sm2_sign_api<<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n, prepare);
         err = cudaGetLastError();
         if (err == cudaSuccess) err = cudaMemcpyAsync(h_retry.data(), d_retry, n, cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);

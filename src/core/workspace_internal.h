@@ -38,15 +38,11 @@ struct GpuWorkspace::Impl {
     uint8_t* sm9_ibs_dev      = nullptr;
     size_t   sm9_ibs_cap      = 0;
     bool     sm9_ibs_valid    = false;
-    bool     sm9_ibs_has_gt   = false;
-    bool     sm9_ibs_has_p2   = false;
 
     uint8_t  sm9_ibe_key[65]  = {};
     uint8_t* sm9_ibe_dev      = nullptr;
     size_t   sm9_ibe_cap      = 0;
     bool     sm9_ibe_valid    = false;
-    bool     sm9_ibe_has_gt   = false;
-    bool     sm9_ibe_has_p1   = false;
 
     // Persistent SM4-GCM per-key GHASH power & byte-table cache (~76 KiB; zero SM4 coupling)
     uint8_t  sm4_gcm_key[16]        = {};

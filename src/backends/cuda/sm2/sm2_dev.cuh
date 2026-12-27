@@ -1346,27 +1346,29 @@ static __device__ __noinline__ void fn_inv_divsteps2(U256& out, const U256& a) {
     out = res;
 }
 
-// Fast 8-bit Lim-Lee Comb Fixed-Base Multiplication [k]G in Scaled-Y (W = 2*Y) Jacobian coords!
-// Uses compile-time 15.94 KiB DC_SM2_G_COMB[255] table (0 MB VRAM, 0 ms build, 31 dbls + <=32 adds!).
+// Each of the 8 comb teeth spans one 32-bit word. The second table
+// contains [2^16] times the first, so the two half-words share 15 doublings.
 static __device__ __noinline__ void sm2_comb_mul_g_w(Jac& R, const U256& k) {
     jac_set_inf(R);
     #pragma unroll 1
-    for (int bit = 31; bit >= 0; --bit) {
+    for (int i = 15; i >= 0; --i) {
         if (!R.inf) sm2_dbl_w(R, R);
-        uint32_t m = ((k.v[0] >> bit) & 1u)
-                   | (((k.v[1] >> bit) & 1u) << 1)
-                   | (((k.v[2] >> bit) & 1u) << 2)
-                   | (((k.v[3] >> bit) & 1u) << 3)
-                   | (((k.v[4] >> bit) & 1u) << 4)
-                   | (((k.v[5] >> bit) & 1u) << 5)
-                   | (((k.v[6] >> bit) & 1u) << 6)
-                   | (((k.v[7] >> bit) & 1u) << 7);
-        if (m != 0u) {
-            Affine Qw;
-            const uint32_t* row = DC_SM2_G_COMB[m - 1u];
+        #pragma unroll 1
+        for (int half = 0; half < 2; ++half) {
+            const int bit = i + half * 16;
+            uint32_t m = 0;
             #pragma unroll
-            for (int i = 0; i < 8; ++i) { Qw.x.v[i] = row[i]; Qw.y.v[i] = row[8 + i]; }
-            sm2_add_mixed_w(R, R, Qw);
+            for (int j = 0; j < 8; ++j) m |= ((k.v[j] >> bit) & 1u) << j;
+            if (m != 0u) {
+                Affine Qw;
+                const uint32_t* row = DC_SM2_G_COMB[255 * half + m - 1u];
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    Qw.x.v[j] = row[j];
+                    Qw.y.v[j] = row[8 + j];
+                }
+                sm2_add_mixed_w(R, R, Qw);
+            }
         }
     }
 }

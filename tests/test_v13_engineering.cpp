@@ -19,6 +19,7 @@
 #include "guomi_gpu/opensmx_c.h"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -365,25 +366,34 @@ static bool test_sm3_workspace_and_dispatch() {
         return true;
     }
 
-    // Uniform inputs smaller than a warp skip the offset/length transfers.
-    for (size_t count : {1u, 31u, 33u}) {
-        std::vector<size_t> offs(count), lens(count, 256u);
+    // Include one message in a third chunk to exercise stream-slot reuse,
+    // key-span offsets and an incomplete warp at the end of a large batch.
+    for (size_t count : {1u, 31u, 33u, 32769u}) {
+        const size_t stride = count > 33u ? 512u : 256u;
+        std::vector<uint8_t> packed(count * stride);
+        std::vector<size_t> offs(count), lens(count, stride);
         std::vector<uint8_t> ref(count * 32), out(count * 32);
-        for (size_t i = 0; i < count; ++i) offs[i] = i * 256u;
-        CHECK(sm3::hash_messages_batch_cpu(msgs.data(), offs.data(), lens.data(), ref.data(), count)
+        for (size_t i = 0; i < count; ++i) {
+            offs[i] = i * stride;
+            std::memcpy(packed.data() + offs[i], msgs.data() + (i % N) * L, L < stride ? L : stride);
+            packed[offs[i]] ^= uint8_t(i);
+            packed[offs[i] + 1] ^= uint8_t(i >> 8);
+        }
+        CHECK(sm3::hash_messages_batch_cpu(packed.data(), offs.data(), lens.data(), ref.data(), count)
                   == Status::Ok, "SM3 partial warp reference");
-        CHECK(sm3::hash_messages_batch_cuda(msgs.data(), offs.data(), lens.data(), out.data(), count)
+        CHECK(sm3::hash_messages_batch_cuda(packed.data(), offs.data(), lens.data(), out.data(), count)
                   && ref == out, "SM3 partial warp");
-        CHECK(sm3::hmac_messages_batch_cpu(msgs.data(), 16, msgs.data(), offs.data(), lens.data(),
+        CHECK(sm3::hmac_messages_batch_cpu(msgs.data(), 16, packed.data(), offs.data(), lens.data(),
                                            ref.data(), count) == Status::Ok, "HMAC partial warp reference");
-        CHECK(sm3::hmac_messages_batch_cuda(msgs.data(), 16, msgs.data(), offs.data(), lens.data(),
+        CHECK(sm3::hmac_messages_batch_cuda(msgs.data(), 16, packed.data(), offs.data(), lens.data(),
                                             out.data(), count) && ref == out, "HMAC partial warp");
         std::vector<size_t> key_lens(count, 32u);
         key_lens[0] = 7u;
-        CHECK(sm3::hmac_multi_key_batch_cpu(msgs.data(), offs.data(), key_lens.data(), msgs.data(),
+        if (count > 1u) key_lens[count - 1] = 1u;
+        CHECK(sm3::hmac_multi_key_batch_cpu(packed.data(), offs.data(), key_lens.data(), packed.data(),
                                              offs.data(), lens.data(), ref.data(), count) == Status::Ok,
               "Multi-key HMAC partial warp reference");
-        CHECK(sm3::hmac_multi_key_batch_cuda(msgs.data(), offs.data(), key_lens.data(), msgs.data(),
+        CHECK(sm3::hmac_multi_key_batch_cuda(packed.data(), offs.data(), key_lens.data(), packed.data(),
                                               offs.data(), lens.data(), out.data(), count) && ref == out,
               "Multi-key HMAC partial warp");
     }
@@ -540,6 +550,63 @@ static bool test_gcm_uneven_partitions() {
 #endif
 
 #if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+static bool test_sm2_sign_batch_boundary() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+
+    // Exercise inline and precomputed inverses, including a partial final warp.
+    constexpr size_t max_count = 513;
+    const uint8_t invalid_keys[2][32] = {
+        {},
+        {0xFF,0xFF,0xFF,0xFE,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+         0x72,0x03,0xDF,0x6B,0x21,0xC6,0x05,0x2B,0x53,0xBB,0xF4,0x09,0x39,0xD5,0x41,0x22} // n - 1
+    };
+    GpuWorkspace ws;
+    std::vector<uint8_t> priv(max_count * 32), pub(max_count * 64);
+    for (size_t i = 0; i < max_count; ++i) {
+        priv[i * 32 + 30] = uint8_t((i + 1) >> 8);
+        priv[i * 32 + 31] = uint8_t(i + 1);
+    }
+    // Exercise the upper comb alone and the highest bit alongside a low bit.
+    priv[29] = 1u;
+    priv[31] = 0u;
+    priv[32] = 0x80u;
+    const auto original = priv;
+    CHECK(sm2::pubkey_from_privkey(ws, priv.data(), pub.data(), max_count) == Status::Ok, "SM2 boundary public keys");
+    const auto* id = reinterpret_cast<const uint8_t*>(sm2::DEFAULT_ID);
+    const uint8_t msg[] = {1, 2, 3};
+    std::vector<size_t> off(max_count, 0), ilen(max_count, std::strlen(sm2::DEFAULT_ID)), mlen(max_count, sizeof msg);
+    for (size_t n : {511u, 512u, 513u}) {
+        const std::vector<uint8_t> untouched(n * 64, 0xA5u);
+        auto sigs = untouched;
+        auto sign = [&]() {
+            return sm2::sign_messages_batch(ws, priv.data(), pub.data(), id, off.data(), ilen.data(),
+                                             msg, off.data(), mlen.data(), sigs.data(), n);
+        };
+        for (const auto& bad : invalid_keys) {
+            std::memcpy(priv.data() + (n - 1) * 32, bad, sizeof bad);
+            const auto mixed = priv;
+            CHECK(sign() == Status::InvalidArg, "SM2 must reject a single invalid signing key");
+            CHECK(sigs == untouched && priv == mixed, "SM2 rejected batch changed output or private keys");
+        }
+        priv = original;
+        CHECK(sign() == Status::Ok, "SM2 signing must recover on the same workspace");
+        CHECK(priv == original, "SM2 signing changed host private keys");
+        std::vector<uint8_t> valid(n);
+        CHECK(sm2::verify_messages_batch(ws, pub.data(), id, off.data(), ilen.data(), msg, off.data(),
+                                          mlen.data(), sigs.data(), valid.data(), n) == Status::Ok, "SM2 boundary verify");
+        for (uint8_t v : valid) CHECK(v == 1u, "SM2 boundary signature failed verification");
+        std::vector<uint8_t> digests(n * 32, 0x42u);
+        CHECK(sm2::sign_digests_batch_cuda(priv.data(), digests.data(), sigs.data(), n),
+              "SM2 digest boundary signing");
+        std::fill(valid.begin(), valid.end(), 0u);
+        CHECK(sm2::verify_digests_batch_cuda(pub.data(), digests.data(), sigs.data(), valid.data(), n),
+              "SM2 digest boundary verify");
+        for (uint8_t v : valid) CHECK(v == 1u, "SM2 digest signature failed verification");
+        CHECK(priv == original, "SM2 digest signing changed host private keys");
+    }
+    return true;
+}
+
 static bool test_sm2_der_bitmap_and_async() {
     if (!BackendSelector::is_available(BackendType::Cuda)) return true;
 
@@ -701,13 +768,16 @@ static bool test_sm9_workspace_mpk_cache() {
     auto st1 = ws.stats();
     CHECK(st1.sm9_mpk_cache_misses == 1u && st1.sm9_mpk_cache_hits == 0u, "first ppubsA must miss MPK cache once");
 
-    // First verify lazily populates p2_tbl (keeping cached gt_tbl); second verify + async verify must HIT!
+    // The first verification reuses the master public key cached by signing.
     CHECK(sm9::ibs_verify_batch(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
                                 msgs.data(), moff.data(), mlen.data(),
                                 hA.data(), sA.data(), vA.data(), N) == Status::Ok, "SM9 IBS verify A #1");
     for (size_t i = 0; i < N; ++i) CHECK(vA[i] == 1u, "SM9 IBS verify A #1 valid");
 
     auto st_after_v1 = ws.stats();
+    CHECK(st_after_v1.sm9_mpk_cache_hits == st1.sm9_mpk_cache_hits + 1u &&
+          st_after_v1.sm9_mpk_cache_misses == st1.sm9_mpk_cache_misses,
+          "first verification after signing must hit the MPK cache");
     std::fill(vA.begin(), vA.end(), 0u);
     CHECK(sm9::ibs_verify_batch_async(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
                                       msgs.data(), moff.data(), mlen.data(),
@@ -753,8 +823,26 @@ static bool test_sm9_workspace_mpk_cache() {
     std::vector<uint8_t> deb(N * 129), c65(N * 65), k_enc(N * 32), k_dec(N * 32);
     CHECK(sm9::sm9_ibe_keygen_batch_cuda(ke, ids.data(), ioff.data(), ilen.data(), deb.data(), N), "SM9 IBE keygen");
 
-    // N=16 uses the general scalar path. Duplicate the same inputs to reach the
-    // P1/P2 window-table threshold (32), then compare every encoded private key.
+#ifdef GUOMI_ENABLE_SM3
+    // SM3 of the 16 encoded keys in ID order, recorded with the v14 baseline (064b05e).
+    {
+        const uint8_t expected_ibs[32] = {
+            0x8c,0x87,0x3e,0x9d,0xd1,0xf4,0x9c,0xe6,0x91,0xfd,0x1d,0x5e,0xb0,0xe0,0x4c,0x8d,
+            0xee,0xb7,0x55,0x64,0xac,0x7d,0xd4,0xa8,0x7a,0x39,0xc7,0x3f,0x89,0x4e,0x4c,0xf7
+        };
+        const uint8_t expected_ibe[32] = {
+            0x37,0x36,0x36,0x07,0x8b,0x01,0x3a,0xeb,0x2c,0x1d,0xa7,0x03,0xf2,0x0f,0x75,0xbd,
+            0x16,0xb8,0x08,0x72,0xb9,0xb0,0x24,0x9d,0xc1,0x93,0xbe,0x23,0x6a,0xc3,0x94,0xbb
+        };
+        uint8_t digest[32];
+        sm3::sm3_cpu(dsaA.data(), dsaA.size(), digest);
+        CHECK(std::memcmp(digest, expected_ibs, sizeof digest) == 0, "SM9 IBS keygen baseline digest");
+        sm3::sm3_cpu(deb.data(), deb.size(), digest);
+        CHECK(std::memcmp(digest, expected_ibe, sizeof digest) == 0, "SM9 IBE keygen baseline digest");
+    }
+#endif
+
+    // Both halves of a 32-item batch must reproduce the original 16 keys in order.
     {
         std::vector<size_t> off(ioff), len(ilen);
         off.insert(off.end(), ioff.begin(), ioff.end());
@@ -766,9 +854,9 @@ static bool test_sm9_workspace_mpk_cache() {
               "SM9 IBE P2 window keygen");
         for (size_t i = 0; i < 2; ++i) {
             CHECK(std::memcmp(ibs.data() + i * dsaA.size(), dsaA.data(), dsaA.size()) == 0,
-                  "SM9 P1 windows must agree with general keygen");
+                  "SM9 IBS keygen must preserve the repeated batch");
             CHECK(std::memcmp(ibe.data() + i * deb.size(), deb.data(), deb.size()) == 0,
-                  "SM9 P2 windows must agree with general keygen");
+                  "SM9 IBE keygen must preserve the repeated batch");
         }
     }
 
@@ -973,6 +1061,7 @@ int main() {
 #endif
 #endif
 #if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+    all_ok &= test_sm2_sign_batch_boundary();
     all_ok &= test_sm2_der_bitmap_and_async();
 #endif
 #if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)

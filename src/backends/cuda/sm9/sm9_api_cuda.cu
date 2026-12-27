@@ -176,14 +176,13 @@ __device__ __forceinline__ void g2_jac_frob1(G2Jac& P) {
 }
 
 // ============================================================================
-// Transient Zero-Persistent-VRAM L2-Resident Fixed-Base Tables for Tier-3 APIs
+// Tier-3 fixed-base tables. GT depends on the master key. P1 and P2 are public
+// module data shared by all calls and workspaces on the device.
 //   - GT g_base: 13 x 16 = 208 Fp12 (78 KiB) -> 0 sqrs, 3 frob1, ~48 muls
 //   - G2 P2:     13 x 16 = 208 G2Affine (26 KiB) -> 0 dbls, 3 frob1, ~48 mixed adds
 //   - G1 P1:     64 x 8 + 1 = 513 G1Affine (32 KiB) -> 0 dbls, ~56 mixed adds
 // ============================================================================
 static constexpr int API_GT_TBL_LEN = 13 * 16; // 208
-static constexpr int API_P2_TBL_LEN = 13 * 16; // 208
-static constexpr int API_P1_TBL_LEN = 64 * 8 + 1; // 513
 
 __device__ __noinline__ void fp12_pow_gls_w5_tbl(Fp12& out, const Fp12* __restrict__ tbl, const U256& e) {
     uint32_t digits[13];
@@ -334,46 +333,6 @@ __global__ void k_api_sm9_prep_ibe(const uint8_t* __restrict__ ppube65,
     fill_gt_w5_tbl_block(d_gt_tbl, s_g, s_ok);
 }
 
-// Build 13 x 16 G2Affine table for P2 (launched <<<1, 13>>>)
-__global__ void k_api_sm9_build_p2_tbl(G2Affine* __restrict__ d_tbl) {
-    const int w = threadIdx.x;
-    if (w >= 13) return;
-    const G2Affine bw = DC_SM9_P2_BASE[w];
-    G2Jac J[16];
-    g2_from_affine(J[0], bw);
-    #pragma unroll 1
-    for (int k = 1; k <= 7; ++k) {
-        g2_dbl_in(J[2 * k - 1], J[k - 1]);
-        g2_add_mixed_in(J[2 * k], J[2 * k - 1], bw);
-    }
-    g2_dbl_in(J[15], J[7]);
-    G2Affine out16[16];
-    g2_to_affine_local_batch<16>(out16, J);
-    G2Affine* dst = d_tbl + w * 16;
-    for (int k = 0; k < 16; ++k) dst[k] = out16[k];
-}
-
-// Build 64 x 8 + 1 G1Affine table for P1 (launched <<<1, 64>>>)
-__global__ void k_api_sm9_build_p1_tbl(G1Affine* __restrict__ d_tbl) {
-    const int w = threadIdx.x;
-    if (w >= 64) return;
-    if (w == 0) d_tbl[512] = DC_SM9_P1_BASE[64]; // [2^256]P1 for the final carry
-    const G1Affine bw = DC_SM9_P1_BASE[w];
-    G1Jac J[8];
-    g1_from_affine(J[0], bw);
-    g1_dbl_in(J[1], J[0]);
-    g1_add_mixed_in(J[2], J[1], bw);
-    g1_dbl_in(J[3], J[1]);
-    g1_add_mixed_in(J[4], J[3], bw);
-    g1_dbl_in(J[5], J[2]);
-    g1_add_mixed_in(J[6], J[5], bw);
-    g1_dbl_in(J[7], J[3]);
-    G1Affine out8[8];
-    g1_to_affine_local_batch<8>(out8, J);
-    G1Affine* dst = d_tbl + w * 8;
-    for (int k = 0; k < 8; ++k) dst[k] = out8[k];
-}
-
 // ============================================================================
 // Standard GB/T 38635.2 Public API Kernels (Grid-Stride, Hardened)
 // ============================================================================
@@ -416,7 +375,6 @@ __global__ void k_api_sm9_ibe_mpk(const uint8_t* __restrict__ ke32, uint8_t* __r
 }
 
 __global__ void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
-                                     const G1Affine* __restrict__ p1_tbl,
                                      const uint8_t* __restrict__ ids,
                                      const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                      uint8_t* __restrict__ dsa65_out, int* __restrict__ err_flag, size_t n) {
@@ -432,12 +390,7 @@ __global__ void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
         fn_mul(t2, t1_inv, ks);     // ks * t1^{-1} * R
         fn_mul(t2, t2, one);        // ks * t1^{-1} (normal domain)
         G1Jac jds;
-        if (p1_tbl) {
-            g1_mul_p1_w4_tbl(jds, p1_tbl, t2);
-        } else {
-            G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
-            g1_scalar_mul_glv_jac(jds, P1, t2);
-        }
+        g1_mul_p1_w4_tbl(jds, SM9_P1_TABLE, t2);
         if (jds.inf) { atomicExch(err_flag, 1); continue; }
         G1Affine ds; g1_to_affine_ct(ds, jds);
         g1_to_bytes65(dsa65_out + i * 65, ds);
@@ -445,7 +398,6 @@ __global__ void k_api_sm9_ibs_keygen(const uint8_t* __restrict__ ks32,
 }
 
 __global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hid,
-                                    const G2Affine* __restrict__ p2_tbl,
                                     const uint8_t* __restrict__ ids,
                                     const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                     uint8_t* __restrict__ de129_out, int* __restrict__ err_flag, size_t n) {
@@ -461,14 +413,7 @@ __global__ void k_api_sm9_g2_keygen(const uint8_t* __restrict__ ke32, uint8_t hi
         fn_mul(t2, t1_inv, ke);
         fn_mul(t2, t2, one);
         G2Jac jde;
-        if (p2_tbl) {
-            g2_mul_p2_gls_w5_tbl(jde, p2_tbl, t2);
-        } else {
-            G2Affine P2;
-            u256_load_const(P2.x.c0, DC_P2_X0); u256_load_const(P2.x.c1, DC_P2_X1);
-            u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
-            g2_scalar_mul_gls_jac(jde, P2, t2);
-        }
+        g2_mul_p2_gls_w5_tbl(jde, SM9_P2_TABLE, t2);
         if (jde.inf) { atomicExch(err_flag, 1); continue; }
         G2Affine de; g2_to_affine_ct(de, jde);
         g2_to_bytes129(de129_out + i * 129, de);
@@ -510,7 +455,6 @@ __global__ void k_api_sm9_ibs_sign(const Fp12* __restrict__ g_base,
 __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
                                      const Fp12* __restrict__ g_base,
                                      const Fp12* __restrict__ gt_tbl,
-                                     const G2Affine* __restrict__ p2_tbl,
                                      const uint8_t* __restrict__ ids,
                                      const size_t* __restrict__ id_offs, const size_t* __restrict__ id_lens,
                                      const uint8_t* __restrict__ msgs,
@@ -533,14 +477,7 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
         const uint8_t* id_ptr = (id_lens[i] > 0) ? (ids + id_offs[i]) : nullptr;
         U256 h1; sm9_h1_generic(h1, id_ptr, (int)id_lens[i], HID_SIGN);
         G2Jac jP;
-        if (p2_tbl) {
-            g2_mul_p2_gls_w5_tbl(jP, p2_tbl, h1);
-        } else {
-            G2Affine P2;
-            u256_load_const(P2.x.c0, DC_P2_X0); u256_load_const(P2.x.c1, DC_P2_X1);
-            u256_load_const(P2.y.c0, DC_P2_Y0); u256_load_const(P2.y.c1, DC_P2_Y1);
-            g2_scalar_mul_gls_jac(jP, P2, h1);
-        }
+        g2_mul_p2_gls_w5_tbl(jP, SM9_P2_TABLE, h1);
         g2_add_mixed_in(jP, jP, Ppubs);
         if (jP.inf) { valid_out[i] = 0u; continue; }
         G2Affine P; g2_to_affine(P, jP);
@@ -561,7 +498,6 @@ __global__ void k_api_sm9_ibs_verify(const G2Affine* __restrict__ ppubs_aff,
 __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
                                         const Fp12* __restrict__ g_base,
                                         const Fp12* __restrict__ gt_tbl,
-                                        const G1Affine* __restrict__ p1_tbl,
                                         const uint8_t* __restrict__ ids,
                                         const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                         const uint8_t* __restrict__ r32_list,
@@ -577,12 +513,7 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
         const uint8_t* id_ptr = (lens[i] > 0) ? (ids + offs[i]) : nullptr;
         U256 h1; sm9_h1_generic(h1, id_ptr, (int)lens[i], HID_ENC);
         G1Jac jQ;
-        if (p1_tbl) {
-            g1_mul_p1_w4_tbl(jQ, p1_tbl, h1);
-        } else {
-            G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
-            g1_scalar_mul_glv_jac(jQ, P1, h1);
-        }
+        g1_mul_p1_w4_tbl(jQ, SM9_P1_TABLE, h1);
         g1_add_mixed_in(jQ, jQ, Ppube);
         if (jQ.inf) { retry_out[i] = 2u; continue; }
         G1Affine QB; g1_to_affine(QB, jQ);
@@ -641,7 +572,6 @@ __global__ void k_api_sm9_ibe_kem_decap(const uint8_t* __restrict__ deb129_list,
 }
 
 __global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
-                                      const G1Affine* __restrict__ p1_tbl,
                                       const uint8_t* __restrict__ peer_ids,
                                       const size_t* __restrict__ offs, const size_t* __restrict__ lens,
                                       const uint8_t* __restrict__ r32_list,
@@ -657,12 +587,7 @@ __global__ void k_api_sm9_ka_msg_exch(const uint8_t* __restrict__ ppube65,
         const uint8_t* id_ptr = (lens[i] > 0) ? (peer_ids + offs[i]) : nullptr;
         U256 h1; sm9_h1_generic(h1, id_ptr, (int)lens[i], HID_EXCH);
         G1Jac jQ;
-        if (p1_tbl) {
-            g1_mul_p1_w4_tbl(jQ, p1_tbl, h1);
-        } else {
-            G1Affine P1; u256_load_const(P1.x, DC_P1_X); u256_load_const(P1.y, DC_P1_Y);
-            g1_scalar_mul_glv_jac(jQ, P1, h1);
-        }
+        g1_mul_p1_w4_tbl(jQ, SM9_P1_TABLE, h1);
         g1_add_mixed_in(jQ, jQ, Ppube);
         if (jQ.inf) { ok_out[i] = 0u; continue; }
         G1Affine Q; g1_to_affine(Q, jQ);
@@ -866,7 +791,6 @@ bool sm9_ibs_keygen_batch_cuda(const uint8_t ks32[32],
     CudaBuffer<uint8_t> d_k(true), d_ids, d_out(true);
     CudaBuffer<size_t> d_off, d_len;
     CudaBuffer<int> d_err;
-    CudaBuffer<G1Affine> d_p1_tbl;
     if ((d_k.alloc(32) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) || (d_out.alloc(n * 65) != cudaSuccess) || (d_err.alloc(1) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemsetAsync(d_err.get(), 0, sizeof(int)));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k.get(), ks32, 32, cudaMemcpyHostToDevice));
@@ -876,13 +800,8 @@ bool sm9_ibs_keygen_batch_cuda(const uint8_t ks32[32],
     }
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    if (n >= 32) {
-        if ((d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
-        GUOMI_CUDA_TRY(cudaGetLastError());
-    }
     k_api_sm9_ibs_keygen<<<sm9_grid_dim(n, 32), 32>>>(
-        d_k.get(), d_p1_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
+        d_k.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_err = 0;
@@ -907,7 +826,6 @@ static bool sm9_g2_keygen_common(const uint8_t ke32[32], uint8_t hid,
     CudaBuffer<uint8_t> d_k(true), d_ids, d_out(true);
     CudaBuffer<size_t> d_off, d_len;
     CudaBuffer<int> d_err;
-    CudaBuffer<G2Affine> d_p2_tbl;
     if ((d_k.alloc(32) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) || (d_out.alloc(n * 129) != cudaSuccess) || (d_err.alloc(1) != cudaSuccess)) return false;
     GUOMI_CUDA_TRY(cudaMemsetAsync(d_err.get(), 0, sizeof(int)));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_k.get(), ke32, 32, cudaMemcpyHostToDevice));
@@ -917,13 +835,8 @@ static bool sm9_g2_keygen_common(const uint8_t ke32[32], uint8_t hid,
     }
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
-    if (n >= 32) {
-        if ((d_p2_tbl.alloc(API_P2_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p2_tbl<<<1, 13>>>(d_p2_tbl.get());
-        GUOMI_CUDA_TRY(cudaGetLastError());
-    }
     k_api_sm9_g2_keygen<<<sm9_grid_dim(n, 32), 32>>>(
-        d_k.get(), hid, d_p2_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
+        d_k.get(), hid, d_ids.get(), d_off.get(), d_len.get(), d_out.get(), d_err.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     int h_err = 0;
@@ -1038,14 +951,12 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
     if ((id_bytes > 0 && !ids) || (msg_bytes > 0 && !msgs)) return false;
 
     CudaBuffer<uint8_t> d_mpk;
-    CudaBuffer<G2Affine> d_ppubs_aff, d_p2_tbl;
+    CudaBuffer<G2Affine> d_ppubs_aff;
     CudaBuffer<Fp12> d_g, d_gt_tbl;
     CudaBuffer<int> d_ok;
     if ((d_mpk.alloc(129) != cudaSuccess) || (d_ppubs_aff.alloc(1) != cudaSuccess) || (d_g.alloc(1) != cudaSuccess) || (d_ok.alloc(1) != cudaSuccess)) return false;
     bool use_gt_tbl = (n >= 16);
-    bool use_p2_tbl = (n >= 32);
     if (use_gt_tbl && (d_gt_tbl.alloc(API_GT_TBL_LEN) != cudaSuccess)) return false;
-    if (use_p2_tbl && (d_p2_tbl.alloc(API_P2_TBL_LEN) != cudaSuccess)) return false;
 
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppubs129, 129, cudaMemcpyHostToDevice));
     k_api_sm9_prep_ibs<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
@@ -1053,10 +964,6 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (!h_ok) return false;
-    if (use_p2_tbl) {
-        k_api_sm9_build_p2_tbl<<<1, 13>>>(d_p2_tbl.get());
-        GUOMI_CUDA_TRY(cudaGetLastError());
-    }
 
     CudaBuffer<uint8_t> d_ids, d_msgs, d_h, d_s, d_v;
     CudaBuffer<size_t> d_ioff, d_ilen, d_moff, d_mlen;
@@ -1078,7 +985,7 @@ bool sm9_ibs_verify_batch_cuda(const uint8_t ppubs129[129],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_s.get(),    s65_list,    n * 65,             cudaMemcpyHostToDevice));
 
     k_api_sm9_ibs_verify<<<sm9_grid_dim(n, 32), 32>>>(
-        d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(), d_p2_tbl.get(),
+        d_ppubs_aff.get(), d_g.get(), d_gt_tbl.get(),
         d_ids.get(), d_ioff.get(), d_ilen.get(),
         d_msgs.get(), d_moff.get(), d_mlen.get(),
         d_h.get(), d_s.get(), d_v.get(), n);
@@ -1103,14 +1010,12 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     if (id_bytes > 0 && !ids) return false;
 
     CudaBuffer<uint8_t> d_mpk;
-    CudaBuffer<G1Affine> d_ppube_aff, d_p1_tbl;
+    CudaBuffer<G1Affine> d_ppube_aff;
     CudaBuffer<Fp12> d_g, d_gt_tbl;
     CudaBuffer<int> d_ok;
     if ((d_mpk.alloc(65) != cudaSuccess) || (d_ppube_aff.alloc(1) != cudaSuccess) || (d_g.alloc(1) != cudaSuccess) || (d_ok.alloc(1) != cudaSuccess)) return false;
     bool use_gt_tbl = (n >= 16);
-    bool use_p1_tbl = (n >= 32);
     if (use_gt_tbl && (d_gt_tbl.alloc(API_GT_TBL_LEN) != cudaSuccess)) return false;
-    if (use_p1_tbl && (d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
 
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_mpk.get(), ppube65, 65, cudaMemcpyHostToDevice));
     k_api_sm9_prep_ibe<<<1, use_gt_tbl ? 13 : 1>>>(d_mpk.get(), d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(), d_ok.get());
@@ -1118,10 +1023,6 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     int h_ok = 0;
     GUOMI_CUDA_TRY(cudaMemcpy(&h_ok, d_ok.get(), sizeof(int), cudaMemcpyDeviceToHost));
     if (!h_ok) return false;
-    if (use_p1_tbl) {
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
-        GUOMI_CUDA_TRY(cudaGetLastError());
-    }
 
     SecureByteVector h_r(n * 32);
     if (optional_r32) {
@@ -1150,7 +1051,7 @@ bool sm9_ibe_kem_encap_batch_cuda(const uint8_t ppube65[65],
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (cudaMemcpyAsync(d_r.get(), h_r.data(), n * 32, cudaMemcpyHostToDevice) != cudaSuccess) break;
         k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, 32), 32>>>(
-            d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(), d_p1_tbl.get(),
+            d_ppube_aff.get(), d_g.get(), d_gt_tbl.get(),
             d_ids.get(), d_off.get(), d_len.get(), d_r.get(), (int)klen,
             d_c.get(), d_k.get(), d_ret.get(), n);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) break;
@@ -1226,7 +1127,6 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
 
     CudaBuffer<uint8_t> d_mpk, d_ids, d_r(true), d_out, d_ok;
     CudaBuffer<size_t> d_off, d_len;
-    CudaBuffer<G1Affine> d_p1_tbl;
     if ((d_mpk.alloc(65) != cudaSuccess) || (d_off.alloc(n) != cudaSuccess) || (d_len.alloc(n) != cudaSuccess) ||
         (d_r.alloc(n * 32) != cudaSuccess) || (d_out.alloc(n * 65) != cudaSuccess) || (d_ok.alloc(n) != cudaSuccess)) return false;
     if (id_bytes) {
@@ -1237,14 +1137,9 @@ bool sm9_ka_msg_exchange_batch_cuda(const uint8_t ppube65[65],
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_off.get(), peer_id_offsets, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_len.get(), peer_id_lengths, n * sizeof(size_t), cudaMemcpyHostToDevice));
     GUOMI_CUDA_TRY(cudaMemcpyAsync(d_r.get(),   r32_list,        n * 32,             cudaMemcpyHostToDevice));
-    if (n >= 32) {
-        if ((d_p1_tbl.alloc(API_P1_TBL_LEN) != cudaSuccess)) return false;
-        k_api_sm9_build_p1_tbl<<<1, 64>>>(d_p1_tbl.get());
-        GUOMI_CUDA_TRY(cudaGetLastError());
-    }
 
     k_api_sm9_ka_msg_exch<<<sm9_grid_dim(n, 32), 32>>>(
-        d_mpk.get(), d_p1_tbl.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n);
+        d_mpk.get(), d_ids.get(), d_off.get(), d_len.get(), d_r.get(), d_out.get(), d_ok.get(), n);
     GUOMI_CUDA_TRY(cudaGetLastError());
     GUOMI_CUDA_TRY(cudaDeviceSynchronize());
     std::vector<uint8_t> h_ok(n);
@@ -1333,7 +1228,6 @@ struct Sm9IbsCacheView {
     G2Affine* d_ppubs_aff;
     Fp12*     d_g;
     Fp12*     d_gt_tbl;
-    G2Affine* d_p2_tbl;
     int*      d_ok;
 };
 
@@ -1342,7 +1236,6 @@ static size_t sm9_ibs_slab_bytes() noexcept {
          + GpuWorkspace::Impl::align256(sizeof(G2Affine))
          + GpuWorkspace::Impl::align256(sizeof(Fp12))
          + GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12))
-         + GpuWorkspace::Impl::align256((size_t)API_P2_TBL_LEN * sizeof(G2Affine))
          + GpuWorkspace::Impl::align256(sizeof(int));
 }
 
@@ -1353,48 +1246,36 @@ static Sm9IbsCacheView sm9_ibs_slab_view(uint8_t* base) noexcept {
     v.d_ppubs_aff = reinterpret_cast<G2Affine*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(G2Affine));
     v.d_g         = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(Fp12));
     v.d_gt_tbl    = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12));
-    v.d_p2_tbl    = reinterpret_cast<G2Affine*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_P2_TBL_LEN * sizeof(G2Affine));
     v.d_ok        = reinterpret_cast<int*>(base + off);
     return v;
 }
 
 static Status sm9_prepare_ibs_cache(GpuWorkspace::Impl* impl, const uint8_t ppubs129[129],
-                                    bool need_p2, Sm9IbsCacheView& view_out) {
+                                    Sm9IbsCacheView& view_out) {
     Status sst = impl->ensure_sm9_ibs_slab(sm9_ibs_slab_bytes());
     if (sst != Status::Ok) return sst;
     view_out = sm9_ibs_slab_view(impl->sm9_ibs_dev);
 
     bool key_match = impl->sm9_ibs_valid && (std::memcmp(impl->sm9_ibs_key, ppubs129, 129) == 0);
-    if (key_match && impl->sm9_ibs_has_gt && (!need_p2 || impl->sm9_ibs_has_p2)) {
+    if (key_match) {
         impl->stats.sm9_mpk_cache_hits++;
         return Status::Ok;
     }
 
     impl->stats.sm9_mpk_cache_misses++;
     cudaStream_t stream = impl->stream;
-    if (!key_match || !impl->sm9_ibs_has_gt) {
-        impl->sm9_ibs_valid = false;
-        impl->sm9_ibs_has_gt = false;
-        impl->sm9_ibs_has_p2 = false;
-        cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppubs129, 129, cudaMemcpyHostToDevice, stream);
-        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        k_api_sm9_prep_ibs<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppubs_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
-        err = cudaGetLastError();
-        int h_ok = 0;
-        if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
-        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
-        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
-        std::memcpy(impl->sm9_ibs_key, ppubs129, 129);
-        impl->sm9_ibs_valid = true;
-        impl->sm9_ibs_has_gt = true;
-    }
-    if (need_p2 && !impl->sm9_ibs_has_p2) {
-        k_api_sm9_build_p2_tbl<<<1, 13, 0, stream>>>(view_out.d_p2_tbl);
-        cudaError_t err = cudaGetLastError();
-        if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        impl->sm9_ibs_has_p2 = true;
-    }
+    impl->sm9_ibs_valid = false;
+    cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppubs129, 129, cudaMemcpyHostToDevice, stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+    k_api_sm9_prep_ibs<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppubs_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
+    err = cudaGetLastError();
+    int h_ok = 0;
+    if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+    if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
+    std::memcpy(impl->sm9_ibs_key, ppubs129, 129);
+    impl->sm9_ibs_valid = true;
     return Status::Ok;
 }
 
@@ -1403,7 +1284,6 @@ struct Sm9IbeCacheView {
     G1Affine* d_ppube_aff;
     Fp12*     d_g;
     Fp12*     d_gt_tbl;
-    G1Affine* d_p1_tbl;
     int*      d_ok;
 };
 
@@ -1412,7 +1292,6 @@ static size_t sm9_ibe_slab_bytes() noexcept {
          + GpuWorkspace::Impl::align256(sizeof(G1Affine))
          + GpuWorkspace::Impl::align256(sizeof(Fp12))
          + GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12))
-         + GpuWorkspace::Impl::align256((size_t)API_P1_TBL_LEN * sizeof(G1Affine))
          + GpuWorkspace::Impl::align256(sizeof(int));
 }
 
@@ -1423,48 +1302,36 @@ static Sm9IbeCacheView sm9_ibe_slab_view(uint8_t* base) noexcept {
     v.d_ppube_aff = reinterpret_cast<G1Affine*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(G1Affine));
     v.d_g         = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256(sizeof(Fp12));
     v.d_gt_tbl    = reinterpret_cast<Fp12*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_GT_TBL_LEN * sizeof(Fp12));
-    v.d_p1_tbl    = reinterpret_cast<G1Affine*>(base + off); off += GpuWorkspace::Impl::align256((size_t)API_P1_TBL_LEN * sizeof(G1Affine));
     v.d_ok        = reinterpret_cast<int*>(base + off);
     return v;
 }
 
 static Status sm9_prepare_ibe_cache(GpuWorkspace::Impl* impl, const uint8_t ppube65[65],
-                                    bool need_p1, Sm9IbeCacheView& view_out) {
+                                    Sm9IbeCacheView& view_out) {
     Status sst = impl->ensure_sm9_ibe_slab(sm9_ibe_slab_bytes());
     if (sst != Status::Ok) return sst;
     view_out = sm9_ibe_slab_view(impl->sm9_ibe_dev);
 
     bool key_match = impl->sm9_ibe_valid && (std::memcmp(impl->sm9_ibe_key, ppube65, 65) == 0);
-    if (key_match && impl->sm9_ibe_has_gt && (!need_p1 || impl->sm9_ibe_has_p1)) {
+    if (key_match) {
         impl->stats.sm9_mpk_cache_hits++;
         return Status::Ok;
     }
 
     impl->stats.sm9_mpk_cache_misses++;
     cudaStream_t stream = impl->stream;
-    if (!key_match || !impl->sm9_ibe_has_gt) {
-        impl->sm9_ibe_valid = false;
-        impl->sm9_ibe_has_gt = false;
-        impl->sm9_ibe_has_p1 = false;
-        cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppube65, 65, cudaMemcpyHostToDevice, stream);
-        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        k_api_sm9_prep_ibe<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppube_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
-        err = cudaGetLastError();
-        int h_ok = 0;
-        if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
-        if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
-        if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
-        std::memcpy(impl->sm9_ibe_key, ppube65, 65);
-        impl->sm9_ibe_valid = true;
-        impl->sm9_ibe_has_gt = true;
-    }
-    if (need_p1 && !impl->sm9_ibe_has_p1) {
-        k_api_sm9_build_p1_tbl<<<1, 64, 0, stream>>>(view_out.d_p1_tbl);
-        cudaError_t err = cudaGetLastError();
-        if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
-        impl->sm9_ibe_has_p1 = true;
-    }
+    impl->sm9_ibe_valid = false;
+    cudaError_t err = cudaMemcpyAsync(view_out.d_mpk, ppube65, 65, cudaMemcpyHostToDevice, stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+    k_api_sm9_prep_ibe<<<1, 13, 0, stream>>>(view_out.d_mpk, view_out.d_ppube_aff, view_out.d_g, view_out.d_gt_tbl, view_out.d_ok);
+    err = cudaGetLastError();
+    int h_ok = 0;
+    if (err == cudaSuccess) err = cudaMemcpyAsync(&h_ok, view_out.d_ok, sizeof(int), cudaMemcpyDeviceToHost, stream);
+    if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
+    if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
+    if (!h_ok) { impl->last_st = Status::InvalidArg; return Status::InvalidArg; }
+    std::memcpy(impl->sm9_ibe_key, ppube65, 65);
+    impl->sm9_ibe_valid = true;
     return Status::Ok;
 }
 
@@ -1527,7 +1394,7 @@ Status ibs_sign_batch(GpuWorkspace& ws, const uint8_t ppubs129[129], const uint8
 
     auto* impl = ws.impl();
     Sm9IbsCacheView cache{};
-    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, false, cache);
+    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, cache);
     if (cst != Status::Ok) return cst;
 
     SecureByteVector h_r(n * 32u);
@@ -1633,7 +1500,7 @@ Status ibs_verify_batch_async(GpuWorkspace& ws, const uint8_t ppubs129[129],
 
     auto* impl = ws.impl();
     Sm9IbsCacheView cache{};
-    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, true, cache);
+    Status cst = sm9_prepare_ibs_cache(impl, ppubs129, cache);
     if (cst != Status::Ok) return cst;
 
     const size_t off_bytes = n * sizeof(size_t);
@@ -1670,7 +1537,7 @@ Status ibs_verify_batch_async(GpuWorkspace& ws, const uint8_t ppubs129[129],
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
     k_api_sm9_ibs_verify<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
-        cache.d_ppubs_aff, cache.d_g, cache.d_gt_tbl, cache.d_p2_tbl,
+        cache.d_ppubs_aff, cache.d_g, cache.d_gt_tbl,
         d_ids, d_ioff, d_ilen, d_msgs, d_moff, d_mlen, d_h, d_s, d_v, n);
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
@@ -1709,7 +1576,7 @@ Status ibe_kem_encap_batch(GpuWorkspace& ws, const uint8_t ppube65[65],
 
     auto* impl = ws.impl();
     Sm9IbeCacheView cache{};
-    Status cst = sm9_prepare_ibe_cache(impl, ppube65, true, cache);
+    Status cst = sm9_prepare_ibe_cache(impl, ppube65, cache);
     if (cst != Status::Ok) return cst;
 
     SecureByteVector h_r(n * 32u);
@@ -1764,7 +1631,7 @@ Status ibe_kem_encap_batch(GpuWorkspace& ws, const uint8_t ppube65[65],
         err = cudaMemcpyAsync(d_r, h_r.data(), n * 32u, cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_cuda(err);
         k_api_sm9_ibe_kem_encap<<<sm9_grid_dim(n, 32), 32, 0, stream>>>(
-            cache.d_ppube_aff, cache.d_g, cache.d_gt_tbl, cache.d_p1_tbl,
+            cache.d_ppube_aff, cache.d_g, cache.d_gt_tbl,
             d_ids, d_off, d_len, d_r, (int)klen, d_c, d_k, d_ret, n);
         err = cudaGetLastError();
         if (err == cudaSuccess) err = cudaMemcpyAsync(h_ret.data(), d_ret, n, cudaMemcpyDeviceToHost, stream);
