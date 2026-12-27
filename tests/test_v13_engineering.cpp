@@ -765,6 +765,22 @@ static bool test_sm2_verify_batch_boundaries() {
               "SM2 CPU reference digest for packed spans");
     }
 
+    // Force both descriptors back to independent offset and length arrays.
+    // Empty entries must ignore their offsets, including the final entry.
+    {
+        auto sparse_ids = io, sparse_msgs = mo, id_sizes = il, msg_sizes = ml;
+        sparse_ids[2] = io[0];
+        sparse_msgs[1] = mo[0];
+        sparse_ids.back() = sparse_msgs.back() = SIZE_MAX;
+        id_sizes.back() = msg_sizes.back() = 0;
+        std::vector<uint8_t> flags(count);
+        CHECK(sm2::verify_messages_batch(ws, pub.data(), ids.data(), sparse_ids.data(), id_sizes.data(),
+                                         msgs.data(), sparse_msgs.data(), msg_sizes.data(), sig.data(),
+                                         flags.data(), count) == Status::Ok, "SM2 irregular spans");
+        for (size_t i = 0; i < count; ++i)
+            CHECK(flags[i] == (i != 1 && i != 2 && i + 1 != count), "SM2 span fallback bitmap");
+    }
+
     // Invalid r, invalid s, off-curve key and a changed message span different
     // warp and tile boundaries. Keep a valid final item in the partial tile.
     std::vector<uint8_t> expected(count, 1u), valid(count);
@@ -1055,6 +1071,19 @@ static bool test_sm9_workspace_mpk_cache() {
         std::fill_n(h.begin(), 32 * count, 0);
         std::fill_n(sig.begin(), 65 * count, 0);
         CHECK(sign(count) && ds == ds_ref && h == h_ref && sig == sig_ref, "IBS group boundary");
+        // Check both sides of a 30-pair block boundary. Rejected slots
+        // must leave the rest of the verification bitmap intact.
+        auto damaged = sig;
+        damaged[29 * 65] = 0;
+        damaged[30 * 65] = 0;
+        for (size_t batch : {size_t(29), size_t(30), size_t(31), count, count + 1}) {
+            std::vector<uint8_t> flags(batch, 0xff);
+            CHECK(sm9::sm9_ibs_verify_batch_cuda(ppubsA, ids.data(), off.data(), len.data(),
+                                                 ids.data(), off.data(), len.data(), h.data(),
+                                                 damaged.data(), flags.data(), batch), "IBS mixed batch");
+            for (size_t i = 0; i < batch; ++i)
+                CHECK(flags[i] == (i != 29 && i != 30), "IBS incorrect rejection bitmap");
+        }
         std::fill(r.end() - 64, r.end() - 32, 0);
         CHECK(!sign(count) && h == h_ref && sig == sig_ref, "IBS invalid tail scalar changed output");
     }
@@ -1198,6 +1227,37 @@ static bool test_sm9_workspace_mpk_cache() {
                                   c_ref.data(), k_ref.data(), N, scalars.data()) == Status::Ok,
           "IBE fixed-scalar reference");
     CHECK(encapsulate() && c65 == c_ref && k_enc == k_ref, "IBE staged encapsulation differs");
+    // Compare standalone decapsulation with workspace keys before and
+    // after the cooperative pairing cutoff, including a partial last block.
+    {
+        constexpr size_t cap = 2049;
+        std::vector<size_t> off(cap), len(cap);
+        std::vector<uint8_t> priv(cap * 129), ct(cap * 65), ref(cap * 32);
+        for (size_t i = 0; i < cap; ++i) {
+            const size_t j = i % N;
+            off[i] = ioff[j];
+            len[i] = ilen[j];
+            std::memcpy(priv.data() + i * 129, deb.data() + j * 129, 129);
+            std::memcpy(ct.data() + i * 65, c_ref.data() + j * 65, 65);
+            std::memcpy(ref.data() + i * 32, k_ref.data() + j * 32, 32);
+        }
+        for (size_t batch : {size_t(31), cap - 2, cap - 1, cap}) {
+            const std::vector<uint8_t> untouched(batch * 32, 0xa5);
+            auto keys = untouched;
+            auto decap = [&]() {
+                return sm9::sm9_ibe_kem_decap_batch_cuda(priv.data(), ids.data(), off.data(), len.data(),
+                                                         ct.data(), 32, keys.data(), batch);
+            };
+            CHECK(decap() && std::equal(keys.begin(), keys.end(), ref.begin()), "IBE decapsulation boundary");
+            keys = untouched;
+            ct[(batch - 1) * 65] = 0;
+            CHECK(!decap() && keys == untouched, "IBE invalid final point exposed output");
+            ct[(batch - 1) * 65] = 4;
+            priv[29 * 129] = 0;
+            CHECK(!decap() && keys == untouched, "IBE invalid private key exposed output");
+            priv[29 * 129] = 4;
+        }
+    }
     const std::vector<uint8_t> no_ct(N * 65, 0x55), no_key(N * 32, 0x55);
     c65 = no_ct;
     k_enc = no_key;

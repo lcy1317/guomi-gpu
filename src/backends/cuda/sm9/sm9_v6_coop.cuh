@@ -10,6 +10,11 @@
 
 namespace guomi {
 namespace sm9 {
+// Keep the original linkage in the throughput pipeline. Changing it
+// also changes ptxas scheduling in the large-batch GT kernels.
+#ifdef OPENSMX_SM9_PRIVATE_COOP
+namespace {
+#endif
 
 __device__ __forceinline__ U256 shfl_u256_m(unsigned /*mask*/, const U256& x, int src) {
     U256 r;
@@ -1724,5 +1729,8 @@ void k_gt_torus_prep_w0_coop3(Fp2* __restrict__ d_M0, Fp2* __restrict__ d_F,
     }
 }
 
+#ifdef OPENSMX_SM9_PRIVATE_COOP
+} // namespace
+#endif
 } // namespace sm9
 } // namespace guomi

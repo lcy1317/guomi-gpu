@@ -1414,19 +1414,28 @@ static __device__ __forceinline__ uint32_t get_bits(const U256& k, int bit_pos, 
 }
 
 // Single-thread w=5 Unknown PMul (shared by production verify API and benchmark reference checks)
-static __device__ void sm2_unknown_mul_jac(Jac& acc, const Affine& P, const U256& k) {
+// Production verification combines two points in the W = 2*Y representation.
+// Other callers keep the ordinary Jacobian representation.
+template<bool ScaledY = false>
+static __device__ void sm2_unknown_mul_jac(Jac& acc, const Affine& input, const U256& k) {
+    Affine P = input;
+    if constexpr (ScaledY) fp_dbl(P.y, P.y);
     Affine T[16];
     U256 Z[15], pref[15], one; fp_set_one(one);
     T[0] = P;
     Jac cur; jac_from_aff(cur, P);
-    sm2_dbl(cur, cur);
+    if constexpr (ScaledY) sm2_dbl_w(cur, cur);
+    else sm2_dbl(cur, cur);
     #pragma unroll 1
     for (int i = 0; i < 15; ++i) {
         T[i + 1].x = cur.X; T[i + 1].y = cur.Y;
         U256 zv = u256_is_zero(cur.Z) ? one : cur.Z;
         Z[i] = zv;
         if (i == 0) pref[0] = zv; else fp_mul(pref[i], pref[i - 1], zv);
-        if (i < 14) sm2_add_mixed(cur, cur, P);
+        if (i < 14) {
+            if constexpr (ScaledY) sm2_add_mixed_w(cur, cur, P);
+            else sm2_add_mixed(cur, cur, P);
+        }
     }
     U256 inv; fp_inv(inv, pref[14]);
     #pragma unroll 1
@@ -1450,14 +1459,16 @@ static __device__ void sm2_unknown_mul_jac(Jac& acc, const Affine& P, const U256
     else jac_set_inf(acc);
     #pragma unroll 1
     for (int i = 50; i >= 0; --i) {
-        sm2_dbl_5x(acc);
+        if constexpr (ScaledY) sm2_dbl_w_5x(acc);
+        else sm2_dbl_5x(acc);
         int d = digits[i];
         if (d != 0) {
             bool neg = (d < 0);
             int idx = neg ? -d : d;
             Affine pt = T[idx - 1];
             if (neg) fp_neg(pt.y, pt.y);
-            sm2_add_mixed(acc, acc, pt);
+            if constexpr (ScaledY) sm2_add_mixed_w(acc, acc, pt);
+            else sm2_add_mixed(acc, acc, pt);
         }
     }
 }

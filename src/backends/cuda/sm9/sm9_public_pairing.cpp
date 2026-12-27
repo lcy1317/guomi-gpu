@@ -63,10 +63,30 @@ inline F sub_raw(const F& x, const F& y, uint64_t& borrow) {
     return r;
 }
 
+// Modular correction depends on the public input. Use a single test and
+// four baseline x86-64 conditional moves to avoid unpredictable branches.
+inline F select_if(F x, const F& y, uint64_t condition) {
+#if defined(__GNUC__) || defined(__clang__)
+    asm("test %[c], %[c]\n\t"
+        "cmovnz{ %[y0], %[x0]| %[x0], %[y0]}\n\t"
+        "cmovnz{ %[y1], %[x1]| %[x1], %[y1]}\n\t"
+        "cmovnz{ %[y2], %[x2]| %[x2], %[y2]}\n\t"
+        "cmovnz{ %[y3], %[x3]| %[x3], %[y3]}"
+        : [x0] "+&r"(x.limb[0]), [x1] "+&r"(x.limb[1]),
+          [x2] "+&r"(x.limb[2]), [x3] "+&r"(x.limb[3])
+        : [c] "r"(condition), [y0] "rm"(y.limb[0]), [y1] "rm"(y.limb[1]),
+          [y2] "rm"(y.limb[2]), [y3] "rm"(y.limb[3])
+        : "cc");
+    return x;
+#else
+    return condition ? y : x;
+#endif
+}
+
 inline F reduce(const F& x, uint64_t high) {
     uint64_t borrow;
     const F reduced = sub_raw(x, modulus, borrow);
-    return high || !borrow ? reduced : x;
+    return select_if(x, reduced, high | (borrow ^ 1));
 }
 
 inline F operator+(const F& x, const F& y) {
@@ -78,7 +98,7 @@ inline F operator+(const F& x, const F& y) {
 inline F operator-(const F& x, const F& y) {
     uint64_t borrow, carry;
     const F diff = sub_raw(x, y, borrow);
-    return borrow ? add_raw(diff, modulus, carry) : diff;
+    return select_if(diff, add_raw(diff, modulus, carry), borrow);
 }
 
 inline F half(F x) {
@@ -281,7 +301,71 @@ Fp12 pairing(const F& x, const F& y, const Point& q) {
     std::memcpy(&out, &result, sizeof(out));
     return out;
 }
+// Mirror g2_from_bytes129_checked and g2_is_in_subgroup for public signing
+// master keys only. As in the device Jacobian routines, z=0 denotes infinity.
+struct Jacobian { F2 x, y, z; };
+bool zero(const F2& x) {
+    static_assert(sizeof(F2) == 8 * sizeof(uint64_t));
+    constexpr F2 empty{};
+    return std::memcmp(&x, &empty, sizeof(x)) == 0;
+}
+Jacobian affine(const Point& p) { return {p.x, p.y, {one, {}}}; }
+Jacobian twice(const Jacobian& p) {
+    if (zero(p.z) || zero(p.y)) return {};
+    const F2 a = square(p.x), b = square(p.y), c = square(b);
+    const F2 tmp = square(p.x + b) - a - c, d = tmp + tmp, e = a + a + a;
+    const F2 x = square(e) - d - d, yz = p.y * p.z;
+    const F2 c2 = c + c, c4 = c2 + c2;
+    return {x, e * (d - x) - c4 - c4, yz + yz};
+}
+Jacobian mixed(const Jacobian& p, const Point& q) {
+    if (zero(p.z)) return affine(q);
+    const F2 zz = square(p.z), h = q.x * zz - p.x, dy = q.y * (p.z * zz) - p.y;
+    if (zero(h)) return zero(dy) ? twice(p) : Jacobian{};
+    const F2 r = dy + dy, hh = square(h), i = hh + hh + hh + hh;
+    const F2 j = h * i, v = p.x * i, x = square(r) - j - v - v, yj = p.y * j;
+    return {x, r * (v - x) - yj - yj, square(p.z + h) - zz - hh};
+}
+bool in_subgroup(const Point& q) {
+    const Point q2{q.x * iv1sq, F2{} - q.y};
+    const Point q3{conj(q2.x) * iv1, conj(q2.y) * iw3};
+    Jacobian s = mixed(affine(q), q2);
+    if (!zero(s.z)) {
+        const F2 z = inverse(s.z), zz = square(z);
+        const Point a{s.x * zz, s.y * (zz * z)};
+        s = affine(a);
+        constexpr uint64_t two_t = 0xC000000000B1F314ULL;
+        for (int bit = 62; bit >= 0; --bit) {
+            s = twice(s);
+            if ((two_t >> bit) & 1) s = mixed(s, a);
+        }
+    }
+    return zero(mixed(mixed(s, q), q3).z);
+}
+bool decode_field(F& out, const uint8_t* bytes) {
+    constexpr F r2 = {{0x27dea312b417e2d2ULL, 0x88f8105fae1a5d3fULL,
+                       0xe479b522d6706e7bULL, 0x2ea795a656f62fbdULL}};
+    F x{};
+    for (int i = 0; i < 32; ++i)
+        x.limb[3 - i / 8] = (x.limb[3 - i / 8] << 8) | bytes[i];
+    uint64_t borrow;
+    sub_raw(x, modulus, borrow);
+    if (!borrow) return false;
+    out = x * r2;
+    return true;
+}
 } // namespace
+
+bool decode_signing_master(G2Affine& master, const uint8_t* bytes) noexcept {
+    Point q;
+    if (bytes[0] != 4 || !decode_field(q.x.b, bytes + 1) || !decode_field(q.x.a, bytes + 33) ||
+        !decode_field(q.y.b, bytes + 65) || !decode_field(q.y.a, bytes + 97)) return false;
+    const F2 twist_b{{}, one + one + one + one + one};
+    if (!zero(square(q.y) - (square(q.x) * q.x + twist_b)) || !in_subgroup(q)) return false;
+    static_assert(sizeof(q) == sizeof(master));
+    std::memcpy(&master, &q, sizeof(q));
+    return true;
+}
 
 Fp12 public_pairing(const G2Affine& master) noexcept {
     Point q;
@@ -295,6 +379,24 @@ Fp12 public_pairing(const G1Affine& master) noexcept {
     std::memcpy(&x, &master.x, sizeof(x));
     std::memcpy(&y, &master.y, sizeof(y));
     return pairing(x, y, {{p2x0, p2x1}, {p2y0, p2y1}});
+}
+
+// Compute the same 13 x 16 public powers as fill_gt_w5_tbl_block.
+// Derive the next window from the last power of each row.
+void public_window_table(const Fp12& pairing, Fp12* table) noexcept {
+    F12 x;
+    std::memcpy(&x, &pairing, sizeof(x));
+    for (int w = 0; w < 13; ++w) {
+        F12 row[16];
+        row[0] = x;
+        for (int k = 1; k <= 7; ++k) {
+            row[2 * k - 1] = cyclotomic_square(row[k - 1]);
+            row[2 * k] = row[2 * k - 1] * x;
+        }
+        row[15] = cyclotomic_square(row[7]);
+        std::memcpy(table + 16 * w, row, sizeof(row));
+        if (w < 12) x = cyclotomic_square(row[15]);
+    }
 }
 
 } // namespace guomi::sm9::detail

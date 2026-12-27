@@ -20,21 +20,30 @@ namespace sm2 {
 //   - Guarded Zero-Inversion Verify + GPU-accelerated ZA + SM3(ZA || M)
 //   - Non-exiting RAII error handling & secret zeroization
 // ============================================================================
+// Every scalar here is in a CUDA allocation or a 256-byte aligned
+// workspace slice, with a 32-byte record stride.
+__device__ __forceinline__ uint32_t sm2_swap_word(uint32_t x) {
+    return __byte_perm(x, 0u, 0x0123u);
+}
+
 __device__ __forceinline__ void u256_from_be_dev(U256& out, const uint8_t b[32]) {
+    const auto* src = reinterpret_cast<const uint4*>(b);
     #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        int o = (7 - i) * 4;
-        out.v[i] = ((uint32_t)b[o]<<24) | ((uint32_t)b[o+1]<<16) | ((uint32_t)b[o+2]<<8) | b[o+3];
+    for (int i = 0; i < 2; ++i) {
+        const uint4 w = src[i];
+        out.v[7 - 4*i] = sm2_swap_word(w.x);
+        out.v[6 - 4*i] = sm2_swap_word(w.y);
+        out.v[5 - 4*i] = sm2_swap_word(w.z);
+        out.v[4 - 4*i] = sm2_swap_word(w.w);
     }
 }
 
 __device__ __forceinline__ void u256_to_be_dev(uint8_t b[32], const U256& a) {
+    auto* dst = reinterpret_cast<uint4*>(b);
     #pragma unroll
-    for (int i = 0; i < 8; ++i) {
-        int o = (7 - i) * 4;
-        uint32_t w = a.v[i];
-        b[o+0] = (uint8_t)(w >> 24); b[o+1] = (uint8_t)(w >> 16);
-        b[o+2] = (uint8_t)(w >> 8);  b[o+3] = (uint8_t)w;
+    for (int i = 0; i < 2; ++i) {
+        dst[i] = make_uint4(sm2_swap_word(a.v[7 - 4*i]), sm2_swap_word(a.v[6 - 4*i]),
+                            sm2_swap_word(a.v[5 - 4*i]), sm2_swap_word(a.v[4 - 4*i]));
     }
 }
 
@@ -149,22 +158,40 @@ static __device__ __constant__ uint8_t DC_SM2_ZA_PARAMS[128] = {
     0xD0,0xA9,0x87,0x7C,0xC6,0x2A,0x47,0x40,0x02,0xDF,0x32,0xE5,0x21,0x39,0xF0,0xA0
 };
 
+// Tightly packed batches need one array of offsets, or just a stride
+// when every item has the same length. General spans retain both arrays.
+struct Sm2DeviceSpans {
+    const size_t* offsets;
+    const size_t* lengths;
+    size_t bytes;
+    size_t stride;
+
+    __device__ __forceinline__ size_t offset(size_t i) const {
+        return stride ? i * stride : offsets[i];
+    }
+    __device__ __forceinline__ size_t length(size_t i, size_t n) const {
+        if (stride) return stride;
+        if (lengths) return lengths[i];
+        return (i + 1u < n ? offsets[i + 1u] : bytes) - offsets[i];
+    }
+};
+
 __global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
                                      const uint8_t* __restrict__ ids,
-                                     const size_t* __restrict__ id_offs, const size_t* __restrict__ id_lens,
+                                     Sm2DeviceSpans id_span,
                                      const uint8_t* __restrict__ msgs,
-                                     const size_t* __restrict__ msg_offs, const size_t* __restrict__ msg_lens,
+                                     Sm2DeviceSpans msg_span,
                                      uint8_t* __restrict__ dgst32_out, size_t n) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
-        size_t ilen = id_lens[idx];
+        size_t ilen = id_span.length(idx, n);
         uint16_t entla = (uint16_t)(ilen * 8u);
         Sm2Sm3Dev st;
         st.init();
         st.update_byte((uint8_t)(entla >> 8));
         st.update_byte((uint8_t)(entla & 0xFFu));
-        if (ilen > 0) st.update(ids + id_offs[idx], ilen);
+        if (ilen > 0) st.update(ids + id_span.offset(idx), ilen);
         st.update(DC_SM2_ZA_PARAMS, 128);
         st.update(pub64 + idx * 64, 64);
         uint8_t za[32];
@@ -172,8 +199,8 @@ __global__ void k_sm2_msg_digest_gpu(const uint8_t* __restrict__ pub64,
 
         st.init();
         st.update(za, 32);
-        size_t mlen = msg_lens[idx];
-        if (mlen > 0) st.update(msgs + msg_offs[idx], mlen);
+        size_t mlen = msg_span.length(idx, n);
+        if (mlen > 0) st.update(msgs + msg_span.offset(idx), mlen);
         st.finish(dgst32_out + idx * 32);
     }
 }
@@ -216,17 +243,19 @@ __global__ void k_sm2_prepare_sign(uint8_t* priv32, uint8_t* need_retry, size_t 
         U256 d, d1, inverse, one = {{1u}};
         u256_from_be_dev(d, priv32 + idx * 32);
         if (!sm2_sign_key_valid(d)) { need_retry[idx] = 2u; continue; }
+        need_retry[idx] = 1u;
         fn_add(d1, d, one);
         fn_inv_divsteps2(inverse, d1);
         u256_to_be_dev(priv32 + idx * 32, inverse);
     }
 }
 
+template<bool prepared>
 __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
                                const uint8_t* __restrict__ dgst32,
                                const uint8_t* __restrict__ k32,
                                uint8_t* __restrict__ sig64,
-                               uint8_t* __restrict__ need_retry, size_t n, bool prepared) {
+                               uint8_t* __restrict__ need_retry, size_t n) {
     size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
@@ -331,8 +360,7 @@ __global__ void k_sm2_verify_api(const uint8_t* __restrict__ pub64,
         // Compute [s]G (fast 8-bit comb, W=2Y) + [t]PA (w=5 unknown mul -> W=2Y) with ZERO fp_inv!
         Jac sG, tPA;
         sm2_comb_mul_g_w(sG, s);
-        sm2_unknown_mul_jac(tPA, PA, t);
-        if (!tPA.inf) fp_dbl(tPA.Y, tPA.Y);
+        sm2_unknown_mul_jac<true>(tPA, PA, t);
         valid_out[idx] = sm2_verify_sum(tPA, sG, r, e);
     }
 }
@@ -359,8 +387,7 @@ void k_sm2_verify_paired(const uint8_t* __restrict__ pub64,
             Affine PA;
             ready = sm2_verify_inputs(pub64, dgst32, sig64, idx, PA, e, r, s, t);
             if (ready) {
-                sm2_unknown_mul_jac(tPA, PA, t);
-                if (!tPA.inf) fp_dbl(tPA.Y, tPA.Y);
+                sm2_unknown_mul_jac<true>(tPA, PA, t);
             } else {
                 valid_out[idx] = 0u;
             }
@@ -477,7 +504,8 @@ static bool sm2_sign_device_digests(const uint8_t* privkeys32, const uint8_t* d_
     bool all_ok = false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         if (cudaMemcpy(d_k.get(), h_k.data(), n * 32u, cudaMemcpyHostToDevice) != cudaSuccess) return false;
-        k_sm2_sign_api<<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n, prepare);
+        if (prepare) k_sm2_sign_api<true><<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
+        else k_sm2_sign_api<false><<<(unsigned)grid, 32>>>(d_priv.get(), d_dgst, d_k.get(), d_sig.get(), d_retry.get(), n);
         if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
             cudaMemcpy(h_retry.data(), d_retry.get(), n, cudaMemcpyDeviceToHost) != cudaSuccess) {
             return false;
@@ -571,11 +599,34 @@ bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
 //   - Typed Status codes + DER-to-bitmap verify_der_messages_batch()
 // ============================================================================
 
+struct Sm2SpanLayout {
+    bool packed = true;
+    size_t stride = 0;
+
+    cudaError_t upload(GpuWorkspace::Impl* impl, Sm2DeviceSpans& dst, size_t bytes, size_t n,
+                       const size_t* offsets, const size_t* lengths) const {
+        dst = {nullptr, nullptr, bytes, stride};
+        if (stride) return cudaSuccess;
+        auto* d_off = impl->bump_dev<size_t>(n);
+        dst.offsets = d_off;
+        cudaError_t err = cudaMemcpyAsync(d_off, offsets, n * sizeof(size_t), cudaMemcpyHostToDevice, impl->stream);
+        if (err != cudaSuccess || packed) return err;
+        auto* d_len = impl->bump_dev<size_t>(n);
+        dst.lengths = d_len;
+        return cudaMemcpyAsync(d_len, lengths, n * sizeof(size_t), cudaMemcpyHostToDevice, impl->stream);
+    }
+};
+
 static Status sm2_span_end_status(const size_t* offs, const size_t* lens, size_t n,
-                                  const uint8_t* buf, size_t max_single_len, size_t& out_bytes) {
+                                  const uint8_t* buf, size_t max_single_len, size_t& out_bytes,
+                                  Sm2SpanLayout* layout = nullptr) {
     out_bytes = 0;
+    bool packed = layout != nullptr;
+    size_t stride = (packed && n) ? lens[0] : 0u;
     for (size_t i = 0; i < n; ++i) {
         if (max_single_len > 0 && lens[i] > max_single_len) return Status::InvalidArg;
+        if (packed && (!lens[i] || offs[i] != out_bytes)) packed = false;
+        if (lens[i] != stride) stride = 0;
         if (lens[i] > 0) {
             if (!buf) return Status::InvalidArg;
             if (offs[i] > SIZE_MAX - lens[i]) return Status::Overflow;
@@ -583,6 +634,7 @@ static Status sm2_span_end_status(const size_t* offs, const size_t* lens, size_t
             if (e > out_bytes) out_bytes = e;
         }
     }
+    if (layout) *layout = {packed, packed ? stride : 0u};
     return Status::Ok;
 }
 
@@ -663,10 +715,11 @@ Status sign_messages_batch(GpuWorkspace& ws,
     if (!sm2_message_arena_fits(n, 0, 0)) return Status::Overflow;
     if (!ws.is_valid()) return Status::NotAvailable;
 
+    Sm2SpanLayout id_layout, msg_layout;
     size_t id_bytes = 0, msg_bytes = 0;
-    Status sst = sm2_span_end_status(id_offsets, id_lengths, n, ids, 8191u, id_bytes);
+    Status sst = sm2_span_end_status(id_offsets, id_lengths, n, ids, 8191u, id_bytes, &id_layout);
     if (sst != Status::Ok) return sst;
-    sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes);
+    sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes, &msg_layout);
     if (sst != Status::Ok) return sst;
     if (!sm2_message_arena_fits(n, id_bytes, msg_bytes)) return Status::Overflow;
 
@@ -703,10 +756,7 @@ Status sign_messages_batch(GpuWorkspace& ws,
     uint8_t* d_retry = impl->bump_dev<uint8_t>(n);
     uint8_t* d_ids   = (id_bytes > 0)  ? impl->bump_dev<uint8_t>(id_bytes)  : nullptr;
     uint8_t* d_msgs  = (msg_bytes > 0) ? impl->bump_dev<uint8_t>(msg_bytes) : nullptr;
-    size_t*  d_ioff  = impl->bump_dev<size_t>(n);
-    size_t*  d_ilen  = impl->bump_dev<size_t>(n);
-    size_t*  d_moff  = impl->bump_dev<size_t>(n);
-    size_t*  d_mlen  = impl->bump_dev<size_t>(n);
+    Sm2DeviceSpans id_span{}, msg_span{};
     uint8_t* d_priv  = impl->bump_secret<uint8_t>(n * 32u);
     uint8_t* d_k     = impl->bump_secret<uint8_t>(n * 32u);
 
@@ -722,19 +772,17 @@ Status sign_messages_batch(GpuWorkspace& ws,
     cudaError_t err = cudaMemcpyAsync(d_pub, pubkeys64, n * 64u, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && id_bytes > 0)  err = cudaMemcpyAsync(d_ids,  ids,  id_bytes,  cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && msg_bytes > 0) err = cudaMemcpyAsync(d_msgs, msgs, msg_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ioff, id_offsets,  off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ilen, id_lengths,  off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_moff, msg_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_mlen, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = id_layout.upload(impl, id_span, id_bytes, n, id_offsets, id_lengths);
+    if (err == cudaSuccess) err = msg_layout.upload(impl, msg_span, msg_bytes, n, msg_offsets, msg_lengths);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_priv, privkeys32,  n * 32u,   cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemsetAsync(d_retry, 1, n, stream);
+    if (err == cudaSuccess && n < SM2_PREPARE_MIN_BATCH) err = cudaMemsetAsync(d_retry, 1, n, stream);
     if (err != cudaSuccess) return fail_cuda(err);
 
     int sms = query_gpu_hw_info().num_sms;
     size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)sms * 32u);
     if (grid_m == 0) grid_m = 1;
     k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
-        d_pub, d_ids, d_ioff, d_ilen, d_msgs, d_moff, d_mlen, d_dgst, n);
+        d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
     err = cudaGetLastError();
     if (err != cudaSuccess) return fail_cuda(err);
 
@@ -758,23 +806,25 @@ Status sign_messages_batch(GpuWorkspace& ws,
     for (int attempt = 0; attempt < 8; ++attempt) {
         err = cudaMemcpyAsync(d_k, h_k.data(), n * 32u, cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_cuda(err);
-        k_sm2_sign_api<<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n, prepare);
+        if (prepare) k_sm2_sign_api<true><<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n);
+        else k_sm2_sign_api<false><<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n);
         err = cudaGetLastError();
         if (err == cudaSuccess) err = cudaMemcpyAsync(h_retry.data(), d_retry, n, cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) return fail_cuda(err);
 
-        bool any_retry = false, hard_err = false, rng_err = false;
+        uint8_t pending = 0;
+        for (size_t i = 0; i < n; ++i) pending |= h_retry[i];
+        if (pending == 0u) { res_st = Status::Ok; break; }
+        bool hard_err = false, rng_err = false;
         for (size_t i = 0; i < n; ++i) {
             if (h_retry[i] == 2u) { hard_err = true; break; }
             if (h_retry[i] != 0u) {
-                any_retry = true;
                 if (!sm2_sample_csprng_scalars(h_k.data() + i * 32u, 1)) { rng_err = true; break; }
             }
         }
         if (hard_err) { res_st = Status::InvalidArg; break; }
         if (rng_err)  { res_st = Status::RngFailed;  break; }
-        if (!any_retry) { res_st = Status::Ok; break; }
     }
     if (res_st == Status::Ok) {
         err = cudaMemcpyAsync(sigs64_out, d_sig, n * 64u, cudaMemcpyDeviceToHost, stream);
@@ -798,10 +848,11 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     if (!sm2_message_arena_fits(n, 0, 0)) return Status::Overflow;
     if (!ws.is_valid()) return Status::NotAvailable;
 
+    Sm2SpanLayout id_layout, msg_layout;
     size_t id_bytes = 0, msg_bytes = 0;
-    Status sst = sm2_span_end_status(id_offsets, id_lengths, n, ids, 8191u, id_bytes);
+    Status sst = sm2_span_end_status(id_offsets, id_lengths, n, ids, 8191u, id_bytes, &id_layout);
     if (sst != Status::Ok) return sst;
-    sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes);
+    sst = sm2_span_end_status(msg_offsets, msg_lengths, n, msgs, (1ULL << 61) - 64u, msg_bytes, &msg_layout);
     if (sst != Status::Ok) return sst;
     if (!sm2_message_arena_fits(n, id_bytes, msg_bytes)) return Status::Overflow;
 
@@ -823,27 +874,22 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
     uint8_t* d_ok   = impl->bump_dev<uint8_t>(n);
     uint8_t* d_ids  = (id_bytes > 0)  ? impl->bump_dev<uint8_t>(id_bytes)  : nullptr;
     uint8_t* d_msgs = (msg_bytes > 0) ? impl->bump_dev<uint8_t>(msg_bytes) : nullptr;
-    size_t*  d_ioff = impl->bump_dev<size_t>(n);
-    size_t*  d_ilen = impl->bump_dev<size_t>(n);
-    size_t*  d_moff = impl->bump_dev<size_t>(n);
-    size_t*  d_mlen = impl->bump_dev<size_t>(n);
+    Sm2DeviceSpans id_span{}, msg_span{};
 
     cudaStream_t stream = impl->stream;
     cudaError_t err = cudaMemcpyAsync(d_pub, pubkeys64, n * 64u, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_sig, sigs64, n * 64u, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && id_bytes > 0)  err = cudaMemcpyAsync(d_ids,  ids,  id_bytes,  cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && msg_bytes > 0) err = cudaMemcpyAsync(d_msgs, msgs, msg_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ioff, id_offsets,  off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_ilen, id_lengths,  off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_moff, msg_offsets, off_bytes, cudaMemcpyHostToDevice, stream);
-    if (err == cudaSuccess) err = cudaMemcpyAsync(d_mlen, msg_lengths, off_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess) err = id_layout.upload(impl, id_span, id_bytes, n, id_offsets, id_lengths);
+    if (err == cudaSuccess) err = msg_layout.upload(impl, msg_span, msg_bytes, n, msg_offsets, msg_lengths);
     if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
     const auto hw = query_gpu_hw_info();
     size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)hw.num_sms * 32u);
     if (grid_m == 0) grid_m = 1;
     k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
-        d_pub, d_ids, d_ioff, d_ilen, d_msgs, d_moff, d_mlen, d_dgst, n);
+        d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
     err = cudaGetLastError();
     if (err != cudaSuccess) { impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
