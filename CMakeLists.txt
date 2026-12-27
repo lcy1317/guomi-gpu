@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSMX VERSION 14.2.0 LANGUAGES CXX)
+project(OpenSMX VERSION 14.3.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -251,7 +251,10 @@ if(GUOMI_ENABLE_SM9)
         src/backends/cpu/sm9_cpu_stubs.cpp
     )
     if(GUOMI_ENABLE_CUDA)
-        list(APPEND _SM9_SOURCES src/backends/cuda/sm9/sm9_api_cuda.cu)
+        list(APPEND _SM9_SOURCES
+            src/backends/cuda/sm9/sm9_api_cuda.cu
+            src/backends/cuda/sm9/sm9_public_pairing.cpp
+        )
     endif()
     add_library(opensmx_sm9 STATIC ${_SM9_SOURCES})
     add_library(OpenSMX::sm9 ALIAS opensmx_sm9)

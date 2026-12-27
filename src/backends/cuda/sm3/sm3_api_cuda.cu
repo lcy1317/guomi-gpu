@@ -495,6 +495,13 @@ void k_sm3_api_uniform_128b(Sm3HmacKeyState key_st,
             } else if (b < n_blks) {
                 if (full_warp) {
                     const int half_idx = b & 1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1200
+                    // Request each lane's next cache line during the odd block.
+                    if (MODE == 1 && half_idx && b + 1 < n_blks) {
+                        const uint8_t* next = msgs + idx * msg_len + (size_t)(b + 1) * 64u;
+                        asm volatile("prefetch.global.L2 [%0];" :: "l"(next));
+                    }
+#endif
                     if (half_idx == 0) {
                         #pragma unroll
                         for (int g = 0; g < 32; g += 8) {

@@ -965,6 +965,9 @@ static bool test_sm9_standalone_agreement() {
 #endif
     const std::vector<uint8_t> untouched(n * klen, 0x55);
     a = untouched;
+    point_b[65 * (n - 1)] = 0;
+    CHECK(!derive(true) && a == untouched, "Invalid final peer point must reject the batch");
+    point_b[65 * (n - 1)] = 4;
     da[129 * (n - 1)] = 0;
     CHECK(!derive(true) && a == untouched, "Invalid final private key must reject the batch");
     da[129 * (n - 1)] = 4;
@@ -1003,6 +1006,58 @@ static bool test_sm9_workspace_mpk_cache() {
     std::vector<uint8_t> dsaA(N * 65), dsaB(N * 65);
     CHECK(sm9::sm9_ibs_keygen_batch_cuda(ksA, ids.data(), ioff.data(), ilen.data(), dsaA.data(), N), "SM9 keygen A");
     CHECK(sm9::sm9_ibs_keygen_batch_cuda(ksB, ids.data(), ioff.data(), ilen.data(), dsaB.data(), N), "SM9 keygen B");
+
+    // Use identical test-only scalars to compare standalone preparation
+    // with the workspace's device pairing, including a master key switch.
+    {
+        GpuWorkspace reference;
+        std::vector<uint8_t> r(N * 32);
+        for (size_t i = 0; i < N; ++i) r[32 * i + 31] = uint8_t(i + 1);
+        for (size_t count : {size_t(1), N}) {
+            const auto* pub = count == 1 ? ppubsA : ppubsB;
+            const auto* priv = count == 1 ? dsaA.data() : dsaB.data();
+            std::vector<uint8_t> h(count * 32), s(count * 65), ref_h(h.size()), ref_s(s.size());
+            auto sign = [&](const uint8_t* mpk) {
+                return sm9::sm9_ibs_sign_batch_cuda(mpk, priv, msgs.data(), moff.data(), mlen.data(),
+                                                     h.data(), s.data(), count, r.data());
+            };
+            CHECK(sm9::ibs_sign_batch(reference, pub, priv, msgs.data(), moff.data(), mlen.data(),
+                                      ref_h.data(), ref_s.data(), count, r.data()) == Status::Ok,
+                  "IBS device pairing reference");
+            CHECK(sign(pub) && h == ref_h && s == ref_s, "IBS standalone signature differs");
+            uint8_t bad_master[129] = {0x04};
+            CHECK(!sign(bad_master) && h == ref_h && s == ref_s, "IBS invalid master changed output");
+        }
+    }
+
+    // Compare the four-lane and one-lane paths across the batch threshold.
+    // The first 1,024 records must match, including sparse and high-bit test scalars.
+    {
+        constexpr size_t count = 1024;
+        std::vector<size_t> off(count + 1), len(count + 1);
+        std::vector<uint8_t> r(32 * (count + 1), 0);
+        for (size_t i = 0; i <= count; ++i) {
+            off[i] = ioff[i % N];
+            len[i] = ilen[i % N];
+            r[32 * i] = i % 2 ? 0x80 : 0;
+            r[32 * i + 30] = uint8_t(i >> 8);
+            r[32 * i + 31] = uint8_t(i | 1u);
+        }
+        std::vector<uint8_t> ds(65 * (count + 1)), h(32 * (count + 1)), sig(ds.size());
+        auto sign = [&](size_t batch) {
+            return sm9::sm9_ibs_keygen_batch_cuda(ksA, ids.data(), off.data(), len.data(), ds.data(), batch) &&
+                   sm9::sm9_ibs_sign_batch_cuda(ppubsA, ds.data(), ids.data(), off.data(), len.data(),
+                                                h.data(), sig.data(), batch, r.data());
+        };
+        CHECK(sign(count + 1), "IBS one-lane reference");
+        const auto ds_ref = ds, h_ref = h, sig_ref = sig;
+        std::fill_n(ds.begin(), 65 * count, 0);
+        std::fill_n(h.begin(), 32 * count, 0);
+        std::fill_n(sig.begin(), 65 * count, 0);
+        CHECK(sign(count) && ds == ds_ref && h == h_ref && sig == sig_ref, "IBS group boundary");
+        std::fill(r.end() - 64, r.end() - 32, 0);
+        CHECK(!sign(count) && h == h_ref && sig == sig_ref, "IBS invalid tail scalar changed output");
+    }
 
     GpuWorkspace ws;
     std::vector<uint8_t> hA(N * 32), sA(N * 65), vA(N, 0u);

@@ -657,39 +657,32 @@ struct Fp2Pair { Fp2 c0, c1; };
 __device__ __noinline__ Fp2 fp6_mul_coop3_val(
     Fp2 a_r, Fp2 b_r, int base, int r, unsigned mask)
 {
-    int p1 = (r == 0) ? (base + 1) : (base + 0);
-    int p2 = (r == 1) ? (base + 1) : (base + 2);
-    int l_nxt = base + ((r == 2) ? 0 : (r + 1));
-    int l_prv = base + ((r == 0) ? 2 : (r - 1));
-
+    // First compute the cyclic cross terms (01, 12, 20). This lets each
+    // lane reuse its own operands and directly subtract its own diagonal.
+    const int next = base + (r == 2 ? 0 : r + 1);
+    const int cross = base + (r == 2 ? 2 : 1 - r);
+    const int diag = base + (r == 0 ? 0 : 3 - r);
     Fp2Dbl544 v_r;
     fp2_mul_u544(v_r, a_r, b_r);
 
     Fp2 sa, sb;
-    { Fp2 t1 = shfl_fp2_m(mask, a_r, p1); Fp2 t2 = shfl_fp2_m(mask, a_r, p2); fp2_add(sa, t1, t2); }
-    { Fp2 t1 = shfl_fp2_m(mask, b_r, p1); Fp2 t2 = shfl_fp2_m(mask, b_r, p2); fp2_add(sb, t1, t2); }
+    fp2_add(sa, a_r, shfl_fp2_m(mask, a_r, next));
+    fp2_add(sb, b_r, shfl_fp2_m(mask, b_r, next));
     Fp2Dbl544 cr;
     fp2_mul_u544(cr, sa, sb);
-
     U544 vo0;
     {
-        U544 vn0 = shfl_u544_m(mask, v_r.c0, l_nxt);
-        U544 vp0 = shfl_u544_m(mask, v_r.c0, l_prv);
-        U544 s1 = (r == 1) ? vp0 : vn0;
-        U544 s2 = (r == 0) ? vp0 : v_r.c0;
-        vo0     = (r == 0) ? v_r.c0 : ((r == 1) ? vn0 : vp0);
-        u544_sub(cr.c0, cr.c0, s1);
-        u544_sub(cr.c0, cr.c0, s2);
+        u544_sub(cr.c0, cr.c0, v_r.c0);
+        u544_sub(cr.c0, cr.c0, shfl_u544_m(mask, v_r.c0, next));
+        cr.c0 = shfl_u544_m(mask, cr.c0, cross);
+        vo0 = shfl_u544_m(mask, v_r.c0, diag);
     }
     U544 f0, f1;
     {
-        U544 vn1 = shfl_u544_m(mask, v_r.c1, l_nxt);
-        U544 vp1 = shfl_u544_m(mask, v_r.c1, l_prv);
-        U544 s1  = (r == 1) ? vp1 : vn1;
-        U544 s2  = (r == 0) ? vp1 : v_r.c1;
-        U544 vo1 = (r == 0) ? v_r.c1 : ((r == 1) ? vn1 : vp1);
-        u544_sub(cr.c1, cr.c1, s1);
-        u544_sub(cr.c1, cr.c1, s2);
+        u544_sub(cr.c1, cr.c1, v_r.c1);
+        u544_sub(cr.c1, cr.c1, shfl_u544_m(mask, v_r.c1, next));
+        cr.c1 = shfl_u544_m(mask, cr.c1, cross);
+        U544 vo1 = shfl_u544_m(mask, v_r.c1, diag);
         U544 x1 = (r == 0) ? cr.c0 : cr.c1;
         U544 y1 = (r == 1) ? vo0   : vo1;
         u544_add(f1, x1, y1);

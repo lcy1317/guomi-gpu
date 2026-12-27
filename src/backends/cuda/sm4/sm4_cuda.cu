@@ -231,62 +231,78 @@ void k_sm4_ecb_bitsliced(const uint4* __restrict__ in, uint4* __restrict__ out, 
 // ============================================================================
 // With 16 copies, a bank serves at most two lanes for any table lookup.
 // Use 8 copies on devices that cannot opt in to a 64 KiB shared allocation.
-template<int Copies>
+// Rotation commutes with XOR and the byte rotations of T0. Keep the
+// shared tables and round state rotated so byte 1 already starts at bit 7.
+__device__ __forceinline__ uint32_t t4_rotate(uint32_t x) { return __funnelshift_r(x, x, 1); }
+__device__ __forceinline__ uint32_t t4_restore(uint32_t x) { return __funnelshift_l(x, x, 1); }
+
+template<int Copies, bool Wide = false>
 struct alignas(16) Sm4T4 {
     static_assert(Copies == 8 || Copies == 16);
+    static_assert(!Wide || Copies == 16);
+    static constexpr int wide_copies = Wide ? 32 : Copies;
     static constexpr int threads = 256 * Copies / 4;
     uint32_t t0[256][Copies];
-    uint32_t t1[256][Copies];
-    uint32_t t2[256][Copies];
+    uint32_t t1[256][wide_copies];
+    uint32_t t2[256][wide_copies];
     uint32_t t3[256][Copies];
 };
 
-template<int Copies>
-__device__ __forceinline__ Sm4T4<Copies>& initialize_t4() {
+template<int Copies, bool Wide = false>
+__device__ __forceinline__ Sm4T4<Copies, Wide>& initialize_t4() {
     extern __shared__ uint4 storage[];
-    auto& tables = *reinterpret_cast<Sm4T4<Copies>*>(storage);
-    // Each thread writes four consecutive copies of a single row per table.
+    auto& tables = *reinterpret_cast<Sm4T4<Copies, Wide>*>(storage);
+    // One uint4 per thread and table, with a second pass for the wider tables.
     const int tid = threadIdx.x;
     const int row = tid / (Copies / 4);
-    const uint32_t v0 = DC_SM4_T0[row];
-    const uint32_t v1 = DC_SM4_T1[row];
-    const uint32_t v2 = DC_SM4_T2[row];
-    const uint32_t v3 = DC_SM4_T3[row];
+    const uint32_t v0 = t4_rotate(DC_SM4_T0[row]);
+    const uint32_t v3 = t4_rotate(DC_SM4_T3[row]);
     reinterpret_cast<uint4*>(tables.t0)[tid] = make_uint4(v0, v0, v0, v0);
-    reinterpret_cast<uint4*>(tables.t1)[tid] = make_uint4(v1, v1, v1, v1);
-    reinterpret_cast<uint4*>(tables.t2)[tid] = make_uint4(v2, v2, v2, v2);
+    #pragma unroll
+    for (int part = 0; part < (Wide ? 2 : 1); ++part) {
+        const int idx = tid + part * Sm4T4<Copies, Wide>::threads;
+        const int wide_row = idx / (Sm4T4<Copies, Wide>::wide_copies / 4);
+        const uint32_t v1 = t4_rotate(DC_SM4_T1[wide_row]);
+        const uint32_t v2 = t4_rotate(DC_SM4_T2[wide_row]);
+        reinterpret_cast<uint4*>(tables.t1)[idx] = make_uint4(v1, v1, v1, v1);
+        reinterpret_cast<uint4*>(tables.t2)[idx] = make_uint4(v2, v2, v2, v2);
+    }
     reinterpret_cast<uint4*>(tables.t3)[tid] = make_uint4(v3, v3, v3, v3);
     __syncthreads();
     return tables;
 }
 
-template<int Copies>
-__device__ __forceinline__ uint32_t lookup_t4(const Sm4T4<Copies>& tables, uint32_t t) {
+template<int Copies, bool Wide = false>
+__device__ __forceinline__ uint32_t lookup_t4(const Sm4T4<Copies, Wide>& tables, uint32_t t) {
     constexpr int shift = Copies == 16 ? 6 : 5;  // log2(bytes per row)
     const unsigned col = threadIdx.x & (Copies - 1);
-    return detail::load_sm4_table(tables.t0, t >> (24 - shift), col) ^
-           detail::load_sm4_table(tables.t1, t >> (16 - shift), col) ^
-           detail::load_sm4_table(tables.t2, t >> (8 - shift), col) ^
-           detail::load_sm4_table(tables.t3, t << shift, col);
+    constexpr int wide_shift = Wide ? 7 : shift;
+    const unsigned wide_col = threadIdx.x & (Sm4T4<Copies, Wide>::wide_copies - 1);
+    return detail::load_sm4_table(tables.t0, t >> (23 - shift), col) ^
+           detail::load_sm4_table(tables.t1, t >> (15 - wide_shift), wide_col) ^
+           detail::load_sm4_table(tables.t2, t >> (7 - wide_shift), wide_col) ^
+           detail::load_sm4_table(tables.t3, __funnelshift_l(t, t, shift + 1), col);
 }
 
-template<int Copies>
-__global__ __launch_bounds__(Sm4T4<Copies>::threads, 1)
+template<int Copies, bool Wide = false>
+__global__ __launch_bounds__(Sm4T4<Copies, Wide>::threads, 1)
 void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
                        uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3, uint64_t n_blocks)
 {
-    const auto& tables = initialize_t4<Copies>();
+    const auto& tables = initialize_t4<Copies, Wide>();
     const int tid = threadIdx.x;
     uint64_t gid = (uint64_t)blockIdx.x * blockDim.x + tid;
     uint64_t stride = (uint64_t)gridDim.x * blockDim.x;
 
     for (uint64_t base = gid; base < n_blocks; base += stride * 2) {
         uint64_t base2 = base + stride;
-        uint32_t a0 = c0, a1 = c1, a2 = c2, a3 = c3 + (uint32_t)base;
-        uint32_t b0 = c0, b1 = c1, b2 = c2, b3 = c3 + (uint32_t)base2;
+        const uint4 p0 = __ldcs(in + base);
+        const uint4 p1 = (base2 < n_blocks) ? __ldcs(in + base2) : make_uint4(0, 0, 0, 0);
+        uint32_t a0 = t4_rotate(c0), a1 = t4_rotate(c1), a2 = t4_rotate(c2), a3 = t4_rotate(c3 + (uint32_t)base);
+        uint32_t b0 = t4_rotate(c0), b1 = t4_rotate(c1), b2 = t4_rotate(c2), b3 = t4_rotate(c3 + (uint32_t)base2);
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            uint32_t rk0 = t4_rotate(DC_SM4_RK[r]), rk1 = t4_rotate(DC_SM4_RK[r+1]), rk2 = t4_rotate(DC_SM4_RK[r+2]), rk3 = t4_rotate(DC_SM4_RK[r+3]);
             a0 ^= lookup_t4(tables, a1 ^ a2 ^ a3 ^ rk0);
             b0 ^= lookup_t4(tables, b1 ^ b2 ^ b3 ^ rk0);
             a1 ^= lookup_t4(tables, a2 ^ a3 ^ a0 ^ rk1);
@@ -296,32 +312,34 @@ void k_sm4_ctr_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out,
             a3 ^= lookup_t4(tables, a0 ^ a1 ^ a2 ^ rk3);
             b3 ^= lookup_t4(tables, b0 ^ b1 ^ b2 ^ rk3);
         }
-        uint4 p0 = __ldcs(in + base);
-        __stcs(out + base, make_uint4(bswap32(a3) ^ p0.x, bswap32(a2) ^ p0.y, bswap32(a1) ^ p0.z, bswap32(a0) ^ p0.w));
+        __stcs(out + base, make_uint4(bswap32(t4_restore(a3)) ^ p0.x, bswap32(t4_restore(a2)) ^ p0.y, bswap32(t4_restore(a1)) ^ p0.z, bswap32(t4_restore(a0)) ^ p0.w));
         if (base2 < n_blocks) {
-            uint4 p1 = __ldcs(in + base2);
-            __stcs(out + base2, make_uint4(bswap32(b3) ^ p1.x, bswap32(b2) ^ p1.y, bswap32(b1) ^ p1.z, bswap32(b0) ^ p1.w));
+            __stcs(out + base2, make_uint4(bswap32(t4_restore(b3)) ^ p1.x, bswap32(t4_restore(b2)) ^ p1.y, bswap32(t4_restore(b1)) ^ p1.z, bswap32(t4_restore(b0)) ^ p1.w));
         }
     }
 }
 
-template<int Copies>
-__global__ __launch_bounds__(Sm4T4<Copies>::threads, 1)
-void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, int n_blocks) {
-    const auto& tables = initialize_t4<Copies>();
+template<int Copies, bool Wide = false>
+__global__ __launch_bounds__(Sm4T4<Copies, Wide>::threads, 1)
+void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, unsigned n_blocks) {
+    const auto& tables = initialize_t4<Copies, Wide>();
     const int tid = threadIdx.x;
-    int gid = blockIdx.x * blockDim.x + tid;
-    int stride = gridDim.x * blockDim.x;
+    const unsigned gid = blockIdx.x * blockDim.x + tid;
+    const unsigned stride = gridDim.x * blockDim.x;
 
-    // Each half of a pair is contiguous across the warp.
-    for (int base = gid; base < n_blocks; base += stride * 2) {
-        uint4 p0 = __ldcs(in + base);
-        uint4 p1 = (base + stride < n_blocks) ? __ldcs(in + base + stride) : make_uint4(0,0,0,0);
-        uint32_t a0 = bswap32(p0.x), a1 = bswap32(p0.y), a2 = bswap32(p0.z), a3 = bswap32(p0.w);
-        uint32_t b0 = bswap32(p1.x), b1 = bswap32(p1.y), b2 = bswap32(p1.z), b3 = bswap32(p1.w);
+    if (gid >= n_blocks) return;
+    uint4 p0 = __ldcs(in + gid);
+    uint4 p1 = (gid + stride < n_blocks) ? __ldcs(in + gid + stride) : make_uint4(0, 0, 0, 0);
+    for (unsigned base = gid; base < n_blocks; base += stride * 2) {
+        uint32_t a0 = t4_rotate(bswap32(p0.x)), a1 = t4_rotate(bswap32(p0.y)), a2 = t4_rotate(bswap32(p0.z)), a3 = t4_rotate(bswap32(p0.w));
+        uint32_t b0 = t4_rotate(bswap32(p1.x)), b1 = t4_rotate(bswap32(p1.y)), b2 = t4_rotate(bswap32(p1.z)), b3 = t4_rotate(bswap32(p1.w));
+        // Prefetch the next pair while the current one runs.
+        const unsigned next = base + stride * 2;
+        if (next < n_blocks) p0 = __ldcs(in + next);
+        if (next + stride < n_blocks) p1 = __ldcs(in + next + stride);
         #pragma unroll
         for (int r = 0; r < 32; r += 4) {
-            uint32_t rk0 = DC_SM4_RK[r], rk1 = DC_SM4_RK[r+1], rk2 = DC_SM4_RK[r+2], rk3 = DC_SM4_RK[r+3];
+            uint32_t rk0 = t4_rotate(DC_SM4_RK[r]), rk1 = t4_rotate(DC_SM4_RK[r+1]), rk2 = t4_rotate(DC_SM4_RK[r+2]), rk3 = t4_rotate(DC_SM4_RK[r+3]);
             a0 ^= lookup_t4(tables, a1 ^ a2 ^ a3 ^ rk0);
             b0 ^= lookup_t4(tables, b1 ^ b2 ^ b3 ^ rk0);
             a1 ^= lookup_t4(tables, a2 ^ a3 ^ a0 ^ rk1);
@@ -331,9 +349,9 @@ void k_sm4_ecb_t4_ilp2(const uint4* __restrict__ in, uint4* __restrict__ out, in
             a3 ^= lookup_t4(tables, a0 ^ a1 ^ a2 ^ rk3);
             b3 ^= lookup_t4(tables, b0 ^ b1 ^ b2 ^ rk3);
         }
-        __stcs(out + base, make_uint4(bswap32(a3), bswap32(a2), bswap32(a1), bswap32(a0)));
+        __stcs(out + base, make_uint4(bswap32(t4_restore(a3)), bswap32(t4_restore(a2)), bswap32(t4_restore(a1)), bswap32(t4_restore(a0))));
         if (base + stride < n_blocks) {
-            __stcs(out + base + stride, make_uint4(bswap32(b3), bswap32(b2), bswap32(b1), bswap32(b0)));
+            __stcs(out + base + stride, make_uint4(bswap32(t4_restore(b3)), bswap32(t4_restore(b2)), bswap32(t4_restore(b1)), bswap32(t4_restore(b0))));
         }
     }
 }
@@ -350,6 +368,15 @@ static Sm4T4Launch configure_t4() {
     int limit = 0;
     GUOMI_CUDA_CHECK(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin,
                                              active_cuda_device()));
+    // With 96 KiB available two tables can use a private column per lane.
+    constexpr int wide_bytes = sizeof(Sm4T4<16, true>);
+    if (limit >= wide_bytes) {
+        auto ctr = k_sm4_ctr_t4_ilp2<16, true>;
+        auto ecb = k_sm4_ecb_t4_ilp2<16, true>;
+        GUOMI_CUDA_CHECK(cudaFuncSetAttribute(ctr, cudaFuncAttributeMaxDynamicSharedMemorySize, wide_bytes));
+        GUOMI_CUDA_CHECK(cudaFuncSetAttribute(ecb, cudaFuncAttributeMaxDynamicSharedMemorySize, wide_bytes));
+        return {ctr, ecb, Sm4T4<16, true>::threads, wide_bytes};
+    }
     if (limit >= bytes) {
         GUOMI_CUDA_CHECK(cudaFuncSetAttribute(k_sm4_ctr_t4_ilp2<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
         GUOMI_CUDA_CHECK(cudaFuncSetAttribute(k_sm4_ecb_t4_ilp2<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
