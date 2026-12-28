@@ -11,8 +11,10 @@ enum class BackendType : int {
     Auto   = 0,
     Cuda   = 1,
     OpenCL = 2,  // [Planned]
-    Kuda   = 3,  // [Planned]
-    Cpu    = 4   // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
+    Kuda   = 3,  // Separate compatibility build
+    Cpu    = 4,  // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
+    Cann   = 5,  // Huawei Ascend CANN
+    Maca   = 6   // MetaX MACA
 };
 
 enum class AlgorithmType : int {
@@ -62,6 +64,10 @@ class BackendSelector {
 public:
     static BackendType parse_env_or_default(BackendType requested = BackendType::Auto);
     static BackendType select_best(BackendType requested = BackendType::Auto, size_t batch_size = 0);
+    // The build's accelerator ID, independent of device availability. CPU-only
+    // builds keep the legacy CUDA ID and report it as unavailable.
+    static BackendType primary_gpu_backend() noexcept;
+    static bool is_gpu_backend(BackendType type) noexcept;
     static bool is_available(BackendType type);
     static DeviceInfo query_device(BackendType type);
     static const char* backend_name(BackendType type);

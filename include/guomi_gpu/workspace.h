@@ -20,10 +20,10 @@ struct WorkspaceStats {
 //
 // Design properties:
 //   - Compiles cleanly in pure C++17 translation units without <cuda_runtime.h>.
-//   - Owns a dedicated non-blocking CUDA stream by default (or wraps a caller-supplied
-//     cudaStream_t without taking ownership).
+//   - Owns a dedicated stream by default or borrows a caller-supplied native stream
+//     (cudaStream_t for CUDA/MACA or aclrtStream for CANN).
 //   - Pools grow-only device and pinned-host staging buffers across calls to avoid
-//     repeated cudaMalloc/cudaFree overhead and global cudaDeviceSynchronize() stalls.
+//     repeated allocations and device-wide synchronization.
 //   - Caches SM9 master-public-key precomputed device tables (P_pub_s / P_pub_e) across
 //     repeated IBS verification or IBE encapsulation batches under the same master key.
 //   - Thread safety: independent threads may execute concurrently on distinct GpuWorkspace
@@ -33,7 +33,7 @@ class GpuWorkspace {
 public:
     struct Impl;
 
-    explicit GpuWorkspace(void* external_cuda_stream = nullptr);
+    explicit GpuWorkspace(void* external_stream = nullptr);
     ~GpuWorkspace();
 
     GpuWorkspace(const GpuWorkspace&) = delete;
@@ -44,11 +44,11 @@ public:
     bool is_valid() const noexcept;
     Status last_status() const noexcept;
 
-    // Underlying cudaStream_t cast as void* (nullptr in CPU-only builds or invalid workspace).
+    // Native stream cast as void* (nullptr in CPU-only builds or invalid workspace).
     void* native_stream() const noexcept;
     bool owns_stream() const noexcept;
 
-    // Synchronize ONLY this workspace's stream (never calls global cudaDeviceSynchronize()).
+    // Synchronize only this workspace's stream.
     Status synchronize();
 
     // Non-blocking completion poll: Status::Ok when idle/complete, Status::Busy if work is pending.
@@ -62,7 +62,7 @@ public:
 
     WorkspaceStats stats() const noexcept;
 
-    // Internal accessor used by OpenSMX CUDA backend translation units.
+    // Internal accessor used by OpenSMX accelerator backend translation units.
     Impl* impl() noexcept { return impl_; }
     const Impl* impl() const noexcept { return impl_; }
 

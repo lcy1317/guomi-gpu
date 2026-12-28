@@ -26,7 +26,7 @@ void sm4_med_p95(std::vector<double> v, double& med, double& p95) {
 Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
                                         OpCalibration* out) {
     if (mode != OpKind::Sm4Ctr && mode != OpKind::Sm4Ecb && mode != OpKind::Sm4Gcm) return Status::InvalidArg;
-    const auto device = BackendSelector::query_device(BackendType::Cuda);
+    const auto device = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
     if (!device.available) return Status::NotAvailable;
     if (!profile_.ops.empty() && profile_.gpu_name != device.name) return Status::InvalidArg;
     if (reps < 3) reps = 3;
@@ -60,7 +60,7 @@ Status DynamicDispatcher::calibrate_sm4(GpuWorkspace& ws, OpKind mode, int reps,
     cal.msg_bytes_ref = 16;
     cal.crossover_batch = 0;
     cal.cpu_backend = "builtin_cpu_1t";
-    cal.gpu_path = "workspace_cuda";
+    cal.gpu_path = workspace_path();
     cal.cpu_threads = 1;
 
     bool verified_once = false;
@@ -156,7 +156,7 @@ Status DynamicDispatcher::sm4_ctr_crypt(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm4Ctr, n_blocks, len_bytes, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (BackendSelector::is_gpu_backend(dec.backend)) {
         if (ws) return sm4::ctr_crypt(*ws, st, in, out, len_bytes, allow_ctr32_wrap);
         GpuWorkspace tmp;
         return sm4::ctr_crypt(tmp, st, in, out, len_bytes, allow_ctr32_wrap);
@@ -180,7 +180,7 @@ Status DynamicDispatcher::sm4_ecb_crypt(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm4Ecb, n_blocks, len_bytes, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (BackendSelector::is_gpu_backend(dec.backend)) {
         if (ws) return sm4::ecb_crypt(*ws, key, in, out, len_bytes, decrypt);
         GpuWorkspace tmp;
         return sm4::ecb_crypt(tmp, key, in, out, len_bytes, decrypt);
@@ -201,7 +201,7 @@ Status DynamicDispatcher::sm4_gcm_encrypt(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm4Gcm, n_blocks, len_bytes + aad_len, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (BackendSelector::is_gpu_backend(dec.backend)) {
         if (ws) return sm4::gcm_encrypt(*ws, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len);
         GpuWorkspace tmp;
         return sm4::gcm_encrypt(tmp, key, iv, iv_len, aad, aad_len, pt, ct_out, len_bytes, tag_out, tag_len);
@@ -222,7 +222,7 @@ Status DynamicDispatcher::sm4_gcm_decrypt(GpuWorkspace* ws,
     DispatchDecision dec = select(OpKind::Sm4Gcm, n_blocks, len_bytes + aad_len, eff);
     if (decision_out) *decision_out = dec;
 
-    if (dec.backend == BackendType::Cuda) {
+    if (BackendSelector::is_gpu_backend(dec.backend)) {
         if (ws) return sm4::gcm_decrypt(*ws, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len);
         GpuWorkspace tmp;
         return sm4::gcm_decrypt(tmp, key, iv, iv_len, aad, aad_len, ct, pt_out, len_bytes, tag, tag_len);

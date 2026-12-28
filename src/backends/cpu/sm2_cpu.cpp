@@ -1,3 +1,4 @@
+#include "core/backend_features.h"
 #include "guomi_gpu/sm2.h"
 #include "guomi_gpu/sm3.h"
 #include <cstring>
@@ -177,7 +178,7 @@ bool sig_der_to_raw_cpu(const uint8_t* der, size_t der_len, uint8_t sig64_out[64
     return true;
 }
 
-#ifndef GUOMI_ENABLE_CUDA
+#ifndef GUOMI_HAS_ACCELERATOR
 bool pubkey_from_privkey_cuda(const uint8_t*, uint8_t*, size_t n) { return n == 0; }
 bool sign_digests_batch_cuda(const uint8_t*, const uint8_t*, uint8_t*, size_t n, const uint8_t*) { return n == 0; }
 bool verify_digests_batch_cuda(const uint8_t*, const uint8_t*, const uint8_t*, uint8_t*, size_t n) { return n == 0; }

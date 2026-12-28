@@ -1,3 +1,4 @@
+#include "core/backend_features.h"
 #include "guomi_gpu/sm3.h"
 #include <cstdint>
 #include <cstring>
@@ -216,7 +217,7 @@ Status hmac_multi_key_batch_cpu(const uint8_t* keys, const size_t* key_offsets, 
     return Status::Ok;
 }
 
-#ifndef GUOMI_ENABLE_CUDA
+#ifndef GUOMI_HAS_ACCELERATOR
 bool hash_messages_batch_cuda(const uint8_t*, const size_t*, const size_t*, uint8_t*, size_t n_msgs) {
     return n_msgs == 0;
 }

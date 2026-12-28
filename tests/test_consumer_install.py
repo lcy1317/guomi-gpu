@@ -8,9 +8,9 @@ Verifies:
      + nm symbol audit proving ZERO SM2/SM4/SM9/benchmark symbols
      + negative check rejecting missing COMPONENTS sm9.
   2. Full install + full installed-header linkage probe across ALL 4 algorithm headers
-     (sm2.h, sm3.h, sm4.h, sm9.h -> 49/49 non-inline runtime functions link cleanly).
+     (sm2.h, sm3.h, sm4.h, sm9.h -> all non-inline runtime functions link cleanly).
   3. Exact C99 ABI symbol export audit on libopensmx_c.so matching EVERY opensmx_*
-     declaration in installed opensmx_c.h (54/54 exact set match, 0 leaked C++ symbols).
+     declaration in installed opensmx_c.h (exact set match, 0 leaked C++ symbols).
   4. Pure C99 consumer (-std=c99 -Wall -Wextra -Werror) via find_package(COMPONENTS c_api)
      and via pkg-config opensmx-c.
   5. Full C++17 consumer via find_package(OpenSMX) AND direct pkg-config --cflags --libs opensmx
@@ -45,34 +45,50 @@ def run(cmd, cwd=None, env=None, expect_fail=False, quiet=False):
     return res
 
 
-def detect_cuda_compiler_from_cache(build_dir):
-    if not build_dir:
-        return ""
-    cache = os.path.join(build_dir, "CMakeCache.txt")
-    if not os.path.isfile(cache):
-        return ""
-    with open(cache, "r") as f:
-        for line in f:
-            if re.match(r"^CMAKE_CUDA_COMPILER:(FILEPATH|STRING|UNINITIALIZED)=", line):
-                val = line.split("=", 1)[1].strip()
-                if val and os.path.isfile(val):
-                    return val
-    return ""
+def read_cmake_cache(build_dir):
+    path = os.path.join(build_dir, "CMakeCache.txt")
+    settings = {}
+    if build_dir and os.path.isfile(path):
+        with open(path, "r") as f:
+            for line in f:
+                entry = re.match(r"^(\w+):(?:BOOL|PATH|FILEPATH|STRING|UNINITIALIZED)=(.*)$", line)
+                if entry:
+                    settings[entry.group(1)] = entry.group(2)
+    if not os.path.isfile(settings.get("CMAKE_CUDA_COMPILER", "")):
+        settings.pop("CMAKE_CUDA_COMPILER", None)
+    return settings
 
 
-def detect_cuda_arch_from_cache(build_dir):
-    if not build_dir:
-        return ""
-    cache = os.path.join(build_dir, "CMakeCache.txt")
-    if not os.path.isfile(cache):
-        return ""
-    with open(cache, "r") as f:
-        for line in f:
-            if re.match(r"^CMAKE_CUDA_ARCHITECTURES:(STRING|UNINITIALIZED)=", line):
-                val = line.split("=", 1)[1].strip()
-                if val:
-                    return val
-    return ""
+def cached_backend(cache):
+    for name in ("CANN", "MACA", "CUDA"):
+        value = cache.get("GUOMI_ENABLE_" + name, "").upper()
+        if value in ("ON", "YES", "TRUE", "Y", "1"):
+            return name
+    return "CPU" if "GUOMI_ENABLE_CUDA" in cache else None
+
+
+def sm3_build_options(cache, args):
+    # Rebuild the same v15 accelerator package, including an explicit SDK
+    # outside the system search path. KUDA is a separate v12 compatibility ABI.
+    vendor_settings = {
+        "CANN": ("GUOMI_ASCEND_HOME", "GUOMI_CANN_ARCH", "GUOMI_BISHENG_EXECUTABLE"),
+        "MACA": ("GUOMI_MACA_PATH", "GUOMI_MACA_ARCH", "GUOMI_MXCC"),
+    }
+    backend = cached_backend(cache)
+    if backend in vendor_settings:
+        options = ["-DGUOMI_ENABLE_CUDA=OFF", "-DGUOMI_ENABLE_{}=ON".format(backend)]
+        for key in vendor_settings[backend]:
+            if cache.get(key):
+                options.append("-D{}={}".format(key, cache[key]))
+        return backend, options
+    if args.no_cuda or (backend == "CPU" and not (args.cuda_arch or args.cuda_compiler)):
+        return "CPU", ["-DGUOMI_ENABLE_CUDA=OFF"]
+    arch = args.cuda_arch or cache.get("CMAKE_CUDA_ARCHITECTURES") or "native"
+    options = ["-DGUOMI_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=" + arch]
+    compiler = args.cuda_compiler or cache.get("CMAKE_CUDA_COMPILER")
+    if compiler:
+        options.append("-DCMAKE_CUDA_COMPILER=" + compiler)
+    return "CUDA", options
 
 
 def check_sm3_only_symbols(lib_path, exe_path):
@@ -141,7 +157,7 @@ def check_c_api_exports(so_path, header_path):
     ))
 
 
-def check_installed_headers_linkable(prefix, components, work_parent):
+def check_installed_headers_linkable(prefix, components, work_parent, backend):
     """Take address of EVERY non-inline function declared in installed sm*.h and verify clean linking."""
     probe_dir = os.path.join(work_parent, "hdr_link_probe_" + "_".join(components))
     os.makedirs(probe_dir)
@@ -152,6 +168,14 @@ def check_installed_headers_linkable(prefix, components, work_parent):
         "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
         "find_package(OpenSMX 15.0 CONFIG REQUIRED COMPONENTS " + " ".join(components) + ")",
     ]
+    if backend:
+        for name in ("CANN", "MACA", "CUDA"):
+            expected = "TRUE" if name == backend else "FALSE"
+            cmake_lines.extend([
+                'if(NOT "${OPENSMX_%s_ENABLED}" STREQUAL "%s")' % (name, expected),
+                '    message(FATAL_ERROR "Incorrect installed OPENSMX_%s_ENABLED flag")' % name,
+                'endif()',
+            ])
     total_fns = 0
     for algo in components:
         hdr_path = os.path.join(prefix, "include", "guomi_gpu", algo + ".h")
@@ -181,7 +205,7 @@ def check_installed_headers_linkable(prefix, components, work_parent):
     ))
 
 
-def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
+def test_sm3_only(source_dir, backend, backend_options):
     print("\n=== [1/2] Out-of-Tree SM3-Only Build, Install, Header Linkage & Symbol Audit ===")
     work = tempfile.mkdtemp(prefix="opensmx_v13_sm3_")
     try:
@@ -191,7 +215,6 @@ def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
             "cmake", "-S", source_dir, "-B", bld,
             "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_INSTALL_PREFIX=" + pfx,
-            "-DGUOMI_ENABLE_CUDA=" + ("ON" if enable_cuda else "OFF"),
             "-DGUOMI_ENABLE_SM3=ON",
             "-DGUOMI_ENABLE_SM2=OFF",
             "-DGUOMI_ENABLE_SM4=OFF",
@@ -202,11 +225,7 @@ def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
             "-DGUOMI_BUILD_EXAMPLES=OFF",
             "-DGUOMI_BUILD_TOOLS=OFF",
         ]
-        if enable_cuda:
-            if cuda_arch:
-                cfg.append("-DCMAKE_CUDA_ARCHITECTURES=" + cuda_arch)
-            if cuda_compiler:
-                cfg.append("-DCMAKE_CUDA_COMPILER=" + cuda_compiler)
+        cfg.extend(backend_options)
         run(cfg)
         run(["cmake", "--build", bld, "-j"])
         run(["cmake", "--install", bld])
@@ -222,7 +241,7 @@ def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
                 raise RuntimeError("Unexpected component installed in SM3-only build: " + absent)
 
         # Verify 100% of installed sm3.h declarations link cleanly
-        check_installed_headers_linkable(pfx, ["sm3"], work)
+        check_installed_headers_linkable(pfx, ["sm3"], work, backend)
 
         # Build & run out-of-tree SM3 consumer
         cbld = os.path.join(work, "consumer_sm3_build")
@@ -251,7 +270,7 @@ def test_sm3_only(source_dir, cuda_arch, enable_cuda, cuda_compiler):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def test_full_install(source_dir, build_dir):
+def test_full_install(source_dir, build_dir, backend):
     print("\n=== [2/2] Out-of-Tree Full Install, Header Linkage, C99 ABI, C++17 & pkg-config ===")
     work = tempfile.mkdtemp(prefix="opensmx_v13_full_")
     try:
@@ -267,7 +286,7 @@ def test_full_install(source_dir, build_dir):
             check_c_api_exports(so_path, hdr_c)
 
         # Verify 100% of installed sm2.h/sm3.h/sm4.h/sm9.h declarations link cleanly
-        check_installed_headers_linkable(pfx, ["sm2", "sm3", "sm4", "sm9"], work)
+        check_installed_headers_linkable(pfx, ["sm2", "sm3", "sm4", "sm9"], work, backend)
 
         # Pure C99 consumer via find_package(OpenSMX 15.0 REQUIRED COMPONENTS c_api)
         c_bld = os.path.join(work, "c_abi_build")
@@ -295,7 +314,9 @@ def test_full_install(source_dir, build_dir):
 
             if os.path.isfile(os.path.join(pc_dir, "opensmx-c.pc")):
                 cflags = run(["pkg-config", "--cflags", "opensmx-c"], env=env, quiet=True).stdout.split()
-                libs = run(["pkg-config", "--libs", "opensmx-c"], env=env, quiet=True).stdout.split()
+                # The static C wrapper also needs its private C++ dependencies.
+                mode = [] if os.path.isfile(so_path) else ["--static"]
+                libs = run(["pkg-config"] + mode + ["--libs", "opensmx-c"], env=env, quiet=True).stdout.split()
                 pc_exe = os.path.join(work, "pc_c99_app")
                 cc = os.environ.get("CC", "cc")
                 run([cc, "-std=c99", "-Wall", "-Wextra", "-Werror",
@@ -319,25 +340,29 @@ def test_full_install(source_dir, build_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source-dir", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-    ap.add_argument("--build-dir", default="")
+    ap.add_argument("--build-dir", default="",
+                    help="Install this build and inherit its v15 backend and SDK for the SM3-only check")
     ap.add_argument("--cuda-arch", default="",
                     help="CUDA architecture(s) for SM3-only sub-build (auto-detected from --build-dir/CMakeCache.txt if omitted)")
     ap.add_argument("--cuda-compiler", default="",
                     help="Explicit nvcc path for SM3-only sub-build (auto-detected from --build-dir/CMakeCache.txt if omitted)")
-    ap.add_argument("--no-cuda", action="store_true")
+    ap.add_argument("--no-cuda", action="store_true",
+                    help="Disable CUDA for the SM3-only build while preserving a cached CANN or MACA backend")
     ap.add_argument("--skip-sm3-only", action="store_true")
     args = ap.parse_args()
 
-    cuda_compiler = args.cuda_compiler or detect_cuda_compiler_from_cache(args.build_dir)
-    cuda_arch = args.cuda_arch or detect_cuda_arch_from_cache(args.build_dir) or "native"
-    if cuda_compiler and not args.no_cuda:
+    cache = read_cmake_cache(args.build_dir)
+    backend, options = sm3_build_options(cache, args)
+    full_backend = cached_backend(cache)
+    cuda_compiler = args.cuda_compiler or cache.get("CMAKE_CUDA_COMPILER")
+    if cuda_compiler and (backend == "CUDA" or full_backend == "CUDA"):
         bindir = os.path.dirname(os.path.abspath(cuda_compiler))
         os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
         os.environ["CUDAToolkit_ROOT"] = os.path.dirname(bindir)
     if not args.skip_sm3_only:
-        test_sm3_only(args.source_dir, cuda_arch, not args.no_cuda, cuda_compiler)
+        test_sm3_only(args.source_dir, backend, options)
     if args.build_dir:
-        test_full_install(args.source_dir, os.path.abspath(args.build_dir))
+        test_full_install(args.source_dir, os.path.abspath(args.build_dir), full_backend)
 
     print("\nALL OUT-OF-TREE INSTALL, HEADER-LINKAGE & CONSUMER VERIFICATIONS PASSED!")
     return 0

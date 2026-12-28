@@ -1,11 +1,12 @@
 #include "guomi_gpu/backend.h"
+#include "core/backend_features.h"
 #include "core/bench_drivers.h"
 
 namespace guomi {
 
 // Automatically registers verification and benchmark driver hooks when opensmx_bench_drivers is linked.
 void register_builtin_bench_hooks() {
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_ACCELERATOR
 #ifdef GUOMI_ENABLE_SM2
     AlgorithmRegistry::register_hooks(AlgorithmType::Sm2, &sm2::verify_sm2_cuda, &sm2::run_sm2_benchmark);
 #endif

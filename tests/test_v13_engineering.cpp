@@ -1,3 +1,7 @@
+#include "core/backend_features.h"
+#ifdef GUOMI_ENABLE_CANN
+#include "core/workspace_internal.h"
+#endif
 #include "guomi_gpu/backend.h"
 #include "guomi_gpu/dispatcher.h"
 #include "guomi_gpu/status.h"
@@ -11,9 +15,6 @@
 #endif
 #ifdef GUOMI_ENABLE_SM2
 #include "guomi_gpu/sm2.h"
-#ifdef GUOMI_ENABLE_CUDA
-#include <cuda_runtime_api.h>
-#endif
 #endif
 #ifdef GUOMI_ENABLE_SM9
 #include "guomi_gpu/sm9.h"
@@ -48,6 +49,52 @@
 
 using namespace guomi;
 
+#ifdef GUOMI_ENABLE_CANN
+static bool test_cann_secret_scrub() {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
+    GpuWorkspace ws;
+    CHECK(ws.is_valid(), "CANN secret workspace");
+    auto& impl = *ws.impl();
+    for (size_t bytes : {4096u, 256u << 10, (8u << 20) + 256u, 16u << 20}) {
+        CHECK(impl.ensure_secret_arena(bytes) == Status::Ok, "allocate secret arena");
+        impl.begin_secret_frame();
+        auto* ptr = impl.bump_secret<uint8_t>(bytes);
+        CHECK(ptr && aclrtMemset(ptr, bytes, 0xa5, bytes) == ACL_SUCCESS, "fill secret arena");
+        impl.scrub_secret_async();
+        CHECK(ws.synchronize() == Status::Ok, "complete secret wipe");
+        std::vector<uint8_t> out(bytes, 0xa5);
+        CHECK(aclrtMemcpy(out.data(), bytes, ptr, bytes, ACL_MEMCPY_DEVICE_TO_HOST) == ACL_SUCCESS,
+              "read back wiped secret arena");
+        CHECK(std::all_of(out.begin(), out.end(), [](uint8_t x) { return x == 0; }),
+              "secret wipe must cover every byte, including the last partial page");
+    }
+    return true;
+}
+#endif
+
+
+#if (defined(GUOMI_ENABLE_CANN) || defined(GUOMI_ENABLE_MACA)) && (defined(GUOMI_ENABLE_SM3) || defined(GUOMI_ENABLE_SM9))
+static bool test_vendor_workspace_sizes() {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
+    GpuWorkspace ws;
+    const size_t one = 1;
+    uint8_t input = 0, result[32]{};
+    for (size_t offset : {SIZE_MAX - 1, SIZE_MAX - 256}) {
+        // The input span itself fits. Padding or the next slice cannot fit.
+#ifdef GUOMI_ENABLE_SM3
+        CHECK(sm3::hash_messages_batch(ws, &input, &offset, &one, result, 1) == Status::Overflow,
+              "SM3 workspace must reject an overflowing layout");
+#endif
+#ifdef GUOMI_ENABLE_SM9
+        CHECK(sm9::h1_batch(ws, &input, &offset, &one, 1, result, 1) == Status::Overflow,
+              "SM9 H1 workspace must reject an overflowing layout");
+#endif
+        CHECK(ws.stats().alloc_count == 0, "Overflow must be rejected before allocation");
+    }
+    return true;
+}
+#endif
+
 static bool test_version_and_status() {
     CHECK(OPENSMX_VERSION_MAJOR == 15, "major version must be 15");
     CHECK(OPENSMX_ABI_VERSION == 1, "ABI version must be 1");
@@ -60,7 +107,7 @@ static bool test_version_and_status() {
     GpuWorkspace w2(std::move(w1));
     GpuWorkspace w3;
     w3 = std::move(w2);
-    if (BackendSelector::is_available(BackendType::Cuda)) {
+    if (BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         CHECK(w3.is_valid(), "workspace must be valid when CUDA available");
         CHECK(w3.synchronize() == Status::Ok, "empty workspace sync must succeed");
         CHECK(w3.query_ready() == Status::Ok, "empty workspace query_ready must be Ok");
@@ -135,7 +182,7 @@ static bool test_dispatcher_csv_json_budget() {
             }
         }
         CHECK(checked_256, "missing N=256 point in fixture");
-        const auto dev = BackendSelector::query_device(BackendType::Cuda);
+        const auto dev = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
         if (dev.available && dev.name != disp.profile().gpu_name) {
             CHECK(d70.estimated_p95_us == 0.0 && !d70.meets_budget,
                   "foreign GPU profile must not supply a local tail estimate");
@@ -154,7 +201,7 @@ static bool test_dispatcher_csv_json_budget() {
     // (b2) Legacy CUDA curve MUST NOT claim budget met for built-in workspace CUDA path!
     {
         DispatchConstraints c_leg_ws{};
-        c_leg_ws.force_backend = BackendType::Cuda;
+        c_leg_ws.force_backend = BackendSelector::primary_gpu_backend();
         c_leg_ws.max_p95_us = 5000.0;
         c_leg_ws.expected_cpu_backend = "builtin_cpu_1t";
         auto d_lw = disp.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_leg_ws);
@@ -187,7 +234,7 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(!du.meets_budget, "uncalibrated dispatcher cannot claim p95 budget is satisfied");
     }
 
-    const auto local_dev = BackendSelector::query_device(BackendType::Cuda);
+    const auto local_dev = BackendSelector::query_device(BackendSelector::primary_gpu_backend());
     if (local_dev.available && local_dev.name == disp.profile().gpu_name) {
         DispatchConstraints ext{};
         ext.expected_cpu_backend = "external_evp8";
@@ -195,12 +242,12 @@ static bool test_dispatcher_csv_json_budget() {
         CHECK(d_small.backend == BackendType::Cpu, "batch 64 must select CPU");
 
         auto d_large = disp.select(OpKind::Sm3Hash, 2048, 2048 * 1024, ext);
-        CHECK(d_large.backend == BackendType::Cuda && d_large.meets_budget, "batch 2048 must select CUDA");
+        CHECK(d_large.backend == BackendSelector::primary_gpu_backend() && d_large.meets_budget, "batch 2048 must select CUDA");
 
         DispatchConstraints tight = ext;
         tight.max_p95_us = 1000.0;
         auto d_fit = disp.select(OpKind::Sm3Hash, 8192, 8192 * 1024, tight);
-        CHECK(d_fit.backend == BackendType::Cuda && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
+        CHECK(d_fit.backend == BackendSelector::primary_gpu_backend() && d_fit.meets_budget, "batch 8192 must fit 1ms p95 budget");
 
         auto d_over = disp.select(OpKind::Sm3Hash, 16384, 16384 * 1024, tight);
         CHECK(!d_over.meets_budget, "batch 16384 must flag meets_budget=false under 1ms p95 budget");
@@ -260,7 +307,7 @@ static bool test_dispatcher_csv_json_budget() {
         DynamicDispatcher ng;
         CHECK(ng.load_profile(p) == Status::Ok, "missing gpu_name JSON may load for inspection");
         DispatchConstraints c_ng{};
-        c_ng.force_backend = BackendType::Cuda;
+        c_ng.force_backend = BackendSelector::primary_gpu_backend();
         c_ng.max_p95_us = 300.0;
         c_ng.expected_cpu_backend = "builtin_cpu_1t";
         auto d_ng = ng.select(OpKind::Sm3Hash, 1024, 1024 * 1024, c_ng);
@@ -359,7 +406,7 @@ static bool test_sm3_workspace_and_dispatch() {
           "SM3 CPU batch must succeed");
 
     DynamicDispatcher disp;
-    if (!BackendSelector::is_available(BackendType::Cuda)) {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         DispatchDecision dec{};
         CHECK(disp.sm3_hash_batch(nullptr, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec) == Status::Ok,
               "SM3 dispatcher CPU-only must succeed");
@@ -476,7 +523,7 @@ static bool test_sm3_workspace_and_dispatch() {
 
     CHECK(disp.sm3_hash_batch(&ws, msgs.data(), off.data(), len.data(), d_disp.data(), N, {}, &dec_large) == Status::Ok,
           "dispatcher SM3 N=1024");
-    CHECK(dec_large.backend == BackendType::Cuda, "N=1024 SM3 must route to CUDA");
+    CHECK(dec_large.backend == BackendSelector::primary_gpu_backend(), "N=1024 SM3 must route to the accelerator");
     CHECK(std::memcmp(d_cpu.data(), d_disp.data(), N * 32) == 0, "N=1024 SM3 digest mismatch");
 
     std::printf("[v13 Test] SM3 Workspace reuse, async & dispatch : PASS (allocs=%zu, reuse_hits=%zu)\n",
@@ -497,7 +544,7 @@ static bool test_sm4_workspace_and_dispatch() {
     sm4::sm4_ctr_init(st_cpu, key, iv, sm4::CtrMode::CTR128);
     CHECK(sm4::sm4_ctr_crypt_cpu(st_cpu, pt.data(), ct_cpu.data(), N_BYTES) == Status::Ok, "SM4-CTR CPU");
 
-    if (!BackendSelector::is_available(BackendType::Cuda)) {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) {
         DynamicDispatcher disp;
         sm4::Sm4CtrState st_d{};
         sm4::sm4_ctr_init(st_d, key, iv, sm4::CtrMode::CTR128);
@@ -552,7 +599,7 @@ static bool test_sm4_workspace_and_dispatch() {
     CHECK(std::memcmp(ct_cpu.data(), rt.data(), 256) == 0, "disp SM4 small mismatch");
 
     CHECK(disp.sm4_ctr_crypt(&ws, s2, pt.data(), rt.data(), N_BYTES, false, {}, &dec_l) == Status::Ok, "disp SM4 large");
-    CHECK(dec_l.backend == BackendType::Cuda, "128KiB SM4-CTR must route to CUDA");
+    CHECK(dec_l.backend == BackendSelector::primary_gpu_backend(), "128KiB SM4-CTR must route to the accelerator");
     CHECK(std::memcmp(ct_cpu.data(), rt.data(), N_BYTES) == 0, "disp SM4 large mismatch");
 
     std::printf("[v13 Test] SM4 Workspace, async ECB & dispatch   : PASS\n");
@@ -560,9 +607,9 @@ static bool test_sm4_workspace_and_dispatch() {
 }
 #endif
 
-#if defined(GUOMI_ENABLE_SM4) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM4) && defined(GUOMI_HAS_ACCELERATOR)
 static bool test_sm4_chunk_boundaries() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
     // Two full transfers plus a short final transfer, with and without
     // complete GHASH tiles and a partial host-side block.
     constexpr size_t boundary = 32u << 20;
@@ -642,7 +689,7 @@ static bool test_sm4_chunk_boundaries() {
 }
 
 static bool test_sm4_dense_packets() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
     // Above 8 MiB, with a partial final group, mixed AAD and truncated tags.
     constexpr size_t n = 8197, size = 1024, tag = 13;
     std::vector<uint8_t> keys(n * 16), ivs(n * 12), aad(n * 33), pt(n * size);
@@ -681,7 +728,7 @@ static bool test_sm4_dense_packets() {
 }
 
 static bool test_gcm_uneven_partitions() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
     // On the 36-SM GPU this spans 288 warps with one or two whole
     // tiles each. Both the AAD and the body end on a partial block.
     const size_t bytes = 289u * 16384u + 37u;
@@ -770,9 +817,9 @@ static bool test_sm2_der_integer_boundaries() {
 }
 #endif
 
-#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_HAS_ACCELERATOR)
 static bool test_sm2_sign_batch_boundary() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     // Exercise both inversion and host sampling thresholds, with partial tails.
     constexpr size_t max_count = 2049;
@@ -849,12 +896,11 @@ static bool test_sm2_sign_batch_boundary() {
 }
 
 static bool test_sm2_verify_batch_boundaries() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
-    int device = 0, sms = 0;
-    CHECK(cudaGetDevice(&device) == cudaSuccess &&
-          cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device) == cudaSuccess && sms > 0,
-          "SM2 verification device geometry");
-    const size_t tile = 128;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
+    const auto backend = BackendSelector::primary_gpu_backend();
+    const int sms = BackendSelector::query_device(backend).sm_count;
+    CHECK(sms > 0, "SM2 verification device geometry");
+    const size_t tile = backend == BackendType::Cann ? 512 : 128;
     const size_t wave = tile * static_cast<size_t>(sms);
     const size_t count = wave + 1;
     GpuWorkspace ws;
@@ -933,8 +979,11 @@ static bool test_sm2_verify_batch_boundaries() {
     return true;
 }
 
+#endif
+
+#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_HAS_ACCELERATOR)
 static bool test_sm2_der_bitmap_and_async() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     const size_t N = 16;
     std::vector<uint8_t> priv(N * 32, 0u), pub(N * 64, 0u), sigs(N * 64, 0u);
@@ -1055,9 +1104,9 @@ static bool test_sm2_der_bitmap_and_async() {
 }
 #endif
 
-#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_HAS_ACCELERATOR)
 static bool test_sm9_standalone_agreement() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
     // Include a partially occupied block and a second KDF output block.
     constexpr size_t n = 33, klen = 37;
     const uint8_t ke[32] = {0x73, 0x29};
@@ -1155,8 +1204,74 @@ static bool test_sm9_standalone_agreement() {
     return true;
 }
 
+// Standalone calls use production randomness. Replace the master points in
+// place so a stale pairing keyed by the caller's address cannot pass.
+static bool test_sm9_standalone_mpk_rotation() {
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
+    constexpr size_t n = 16;
+    struct Public { uint8_t sign[129], enc[65]; } active{};
+    struct Keys { Public pub; uint8_t ds[n * 65], de[n * 129]; } keys[2]{};
+    uint8_t ids[n * 4]{}, msgs[n * 4]{};
+    size_t off[n], len[n];
+    for (size_t i = 0; i < n; ++i) {
+        off[i] = 4 * i;
+        len[i] = 4;
+        ids[off[i]] = uint8_t(i + 1);
+        msgs[off[i] + 3] = uint8_t(0x80 + i);
+    }
+    for (int k = 0; k < 2; ++k) {
+        uint8_t ks[32] = {0x21, 0x34}, ke[32] = {0x36, 0x49};
+        ks[31] = ke[31] = uint8_t(k + 1);
+        CHECK(sm9::sm9_ibs_master_pubkey_cuda(ks, keys[k].pub.sign) &&
+              sm9::sm9_ibs_keygen_batch_cuda(ks, ids, off, len, keys[k].ds, n), "IBS rotation keys");
+        CHECK(sm9::sm9_ibe_master_pubkey_cuda(ke, keys[k].pub.enc) &&
+              sm9::sm9_ibe_keygen_batch_cuda(ke, ids, off, len, keys[k].de, n), "IBE rotation keys");
+    }
+
+    CHECK(std::memcmp(keys[0].pub.sign, keys[1].pub.sign, sizeof active.sign) != 0 &&
+          std::memcmp(keys[0].pub.enc, keys[1].pub.enc, sizeof active.enc) != 0,
+          "SM9 rotation requires two distinct master keys per scheme");
+    std::vector<uint8_t> h(n * 32), sig(n * 65), valid(n), ct(n * 65), enc(n * 32), dec(n * 32);
+    auto verify = [&] {
+        return sm9::sm9_ibs_verify_batch_cuda(active.sign, ids, off, len, msgs, off, len,
+                                               h.data(), sig.data(), valid.data(), n);
+    };
+    auto encapsulate = [&] {
+        return sm9::sm9_ibe_kem_encap_batch_cuda(active.enc, ids, off, len, 32, ct.data(), enc.data(), n);
+    };
+    for (int k : {0, 1, 0}) {
+        active = keys[k].pub;
+        auto sign = [&] {
+            return sm9::sm9_ibs_sign_batch_cuda(active.sign, keys[k].ds, msgs, off, len, h.data(), sig.data(), n);
+        };
+        CHECK(sign() && verify() && std::count(valid.begin(), valid.end(), 1u) == n,
+              "IBS signature failed after rotation");
+        CHECK(encapsulate() &&
+              sm9::sm9_ibe_kem_decap_batch_cuda(keys[k].de, ids, off, len, ct.data(), 32, dec.data(), n) &&
+              dec == enc, "IBE key mismatch after rotation");
+        active = keys[1 - k].pub;
+        CHECK(verify() && std::count(valid.begin(), valid.end(), 0u) == n, "IBS wrong master accepted");
+
+        if (k == 1) {
+            // Keep the uncompressed prefix and X, but invalidate Y. The next
+            // iteration must recover with A in the very same buffers.
+            active = keys[k].pub;
+            std::memset(active.sign + 65, 0, 64);
+            std::memset(active.enc + 33, 0, 32);
+            const auto prev_h = h, prev_sig = sig, prev_ct = ct, prev_enc = enc;
+            std::fill(valid.begin(), valid.end(), 0xa5);
+            CHECK(!sign() && h == prev_h && sig == prev_sig, "IBS bad master accepted or wrote signature");
+            CHECK(!verify() && std::count(valid.begin(), valid.end(), 0xa5) == n,
+                  "IBS bad master accepted or wrote bitmap");
+            CHECK(!encapsulate() && ct == prev_ct && enc == prev_enc, "IBE bad master accepted or wrote key");
+        }
+    }
+    std::printf("[v13 Test] SM9 standalone master key rotation: PASS\n");
+    return true;
+}
+
 static bool test_sm9_workspace_mpk_cache() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     const uint8_t ksA[32] = {
         0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
@@ -1272,16 +1387,20 @@ static bool test_sm9_workspace_mpk_cache() {
               "Reject only the invalid IBS signature");
     }
 
-    // The first verification reuses the master public key cached by signing.
+    // MACA and CANN build the P2 table on the first verification of each
+    // master key, which counts as one miss. CUDA has no per-key P2 table.
+    const auto backend = BackendSelector::primary_gpu_backend();
+    const size_t p2_miss = (backend == BackendType::Maca || backend == BackendType::Cann) ? 1u : 0u;
+    const size_t verify_hit = 1u - p2_miss;
     CHECK(sm9::ibs_verify_batch(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
                                 msgs.data(), moff.data(), mlen.data(),
                                 hA.data(), sA.data(), vA.data(), N) == Status::Ok, "SM9 IBS verify A #1");
     for (size_t i = 0; i < N; ++i) CHECK(vA[i] == 1u, "SM9 IBS verify A #1 valid");
 
     auto st_after_v1 = ws.stats();
-    CHECK(st_after_v1.sm9_mpk_cache_hits == st1.sm9_mpk_cache_hits + 1u &&
-          st_after_v1.sm9_mpk_cache_misses == st1.sm9_mpk_cache_misses,
-          "first verification after signing must hit the MPK cache");
+    CHECK(st_after_v1.sm9_mpk_cache_hits == st1.sm9_mpk_cache_hits + verify_hit &&
+          st_after_v1.sm9_mpk_cache_misses == st1.sm9_mpk_cache_misses + p2_miss,
+          "unexpected MPK cache counters on first verification after signing");
     std::fill(vA.begin(), vA.end(), 0u);
     CHECK(sm9::ibs_verify_batch_async(ws, ppubsA, ids.data(), ioff.data(), ilen.data(),
                                       msgs.data(), moff.data(), mlen.data(),
@@ -1305,6 +1424,9 @@ static bool test_sm9_workspace_mpk_cache() {
                                 msgs.data(), moff.data(), mlen.data(),
                                 hB.data(), sB.data(), vB.data(), N) == Status::Ok, "SM9 IBS verify B");
     auto st_b_warm = ws.stats();
+    CHECK(st_b_warm.sm9_mpk_cache_misses == st2.sm9_mpk_cache_misses + 1u + p2_miss &&
+          st_b_warm.sm9_mpk_cache_hits == st2.sm9_mpk_cache_hits + verify_hit,
+          "unexpected MPK cache counters after switching to B");
     CHECK(sm9::ibs_verify_batch(ws, ppubsB, ids.data(), ioff.data(), ilen.data(),
                                 msgs.data(), moff.data(), mlen.data(),
                                 hA.data(), sA.data(), vWrong.data(), N) == Status::Ok, "SM9 cross-key verify");
@@ -1313,7 +1435,7 @@ static bool test_sm9_workspace_mpk_cache() {
         CHECK(vWrong[i] == 0u, "SM9 A sig under B must fail");
     }
     auto st3 = ws.stats();
-    CHECK(st3.sm9_mpk_cache_misses > st2.sm9_mpk_cache_misses &&
+    CHECK(st3.sm9_mpk_cache_misses == st_b_warm.sm9_mpk_cache_misses &&
           st3.sm9_mpk_cache_hits == st_b_warm.sm9_mpk_cache_hits + 1u,
           "key switch must refresh cache then hit on subsequent verify");
 
@@ -1449,9 +1571,9 @@ static bool test_sm9_workspace_mpk_cache() {
 }
 #endif
 
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_ACCELERATOR
 static bool test_multistream_concurrency() {
-    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    if (!BackendSelector::is_available(BackendSelector::primary_gpu_backend())) return true;
 
     std::atomic<bool> ok{true};
     std::vector<std::thread> workers;
@@ -1619,13 +1741,19 @@ static bool test_c_abi_sanity() {
 int main() {
     bool all_ok = true;
     all_ok &= test_version_and_status();
+#ifdef GUOMI_ENABLE_CANN
+    all_ok &= test_cann_secret_scrub();
+#endif
+#if (defined(GUOMI_ENABLE_CANN) || defined(GUOMI_ENABLE_MACA)) && (defined(GUOMI_ENABLE_SM3) || defined(GUOMI_ENABLE_SM9))
+    all_ok &= test_vendor_workspace_sizes();
+#endif
     all_ok &= test_dispatcher_csv_json_budget();
 #ifdef GUOMI_ENABLE_SM3
     all_ok &= test_sm3_workspace_and_dispatch();
 #endif
 #ifdef GUOMI_ENABLE_SM4
     all_ok &= test_sm4_workspace_and_dispatch();
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_ACCELERATOR
     all_ok &= test_sm4_chunk_boundaries();
     all_ok &= test_sm4_dense_packets();
     all_ok &= test_gcm_uneven_partitions();
@@ -1634,16 +1762,17 @@ int main() {
 #ifdef GUOMI_ENABLE_SM2
     all_ok &= test_sm2_der_integer_boundaries();
 #endif
-#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM2) && defined(GUOMI_HAS_ACCELERATOR)
     all_ok &= test_sm2_sign_batch_boundary();
     all_ok &= test_sm2_verify_batch_boundaries();
     all_ok &= test_sm2_der_bitmap_and_async();
 #endif
-#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_ENABLE_CUDA)
+#if defined(GUOMI_ENABLE_SM9) && defined(GUOMI_HAS_ACCELERATOR)
     all_ok &= test_sm9_standalone_agreement();
+    all_ok &= test_sm9_standalone_mpk_rotation();
     all_ok &= test_sm9_workspace_mpk_cache();
 #endif
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_ACCELERATOR
     all_ok &= test_multistream_concurrency();
 #endif
 #ifdef GUOMI_BUILD_C_API

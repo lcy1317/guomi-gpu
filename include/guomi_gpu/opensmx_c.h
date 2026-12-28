@@ -53,7 +53,9 @@ typedef enum opensmx_backend_t {
     OPENSMX_BACKEND_CUDA   = 1,
     OPENSMX_BACKEND_OPENCL = 2,
     OPENSMX_BACKEND_KUDA   = 3,
-    OPENSMX_BACKEND_CPU    = 4
+    OPENSMX_BACKEND_CPU    = 4,
+    OPENSMX_BACKEND_CANN   = 5,
+    OPENSMX_BACKEND_MACA   = 6
 } opensmx_backend_t;
 
 typedef enum opensmx_op_kind_t {
@@ -131,14 +133,18 @@ typedef struct opensmx_dispatcher_t opensmx_dispatcher_t;
 OPENSMX_API int32_t     opensmx_abi_version(void);
 OPENSMX_API const char* opensmx_version_string(void);
 OPENSMX_API const char* opensmx_status_string(opensmx_status_t status);
-/* Component names: "core", "cuda", "sm2", "sm3", "sm4", "sm9". Returns 1 if compiled in, 0 otherwise. */
+/* Returns 1 for a compiled component named "core", "c_api", "cuda", "maca",
+ * "cann", "sm2", "sm3", "sm4", or "sm9". */
 OPENSMX_API int32_t     opensmx_has_component(const char* component_name);
+/* This legacy entry point queries the accelerator selected at build time.
+ * On a CPU-only build or when no device is present, available is zero. */
 OPENSMX_API opensmx_status_t opensmx_query_cuda_device(opensmx_device_info_t* out_info);
 
 /* -------------------------------------------------------------------------- */
 /* Reusable GPU Workspace & Asynchronous Stream Execution                     */
 /* -------------------------------------------------------------------------- */
 OPENSMX_API opensmx_status_t opensmx_workspace_create(opensmx_workspace_t** out_ws);
+/* Accepts the active runtime's native stream. Ownership stays with the caller. */
 OPENSMX_API opensmx_status_t opensmx_workspace_create_with_stream(void* cuda_stream,
                                                                   opensmx_workspace_t** out_ws);
 OPENSMX_API void             opensmx_workspace_destroy(opensmx_workspace_t* ws);

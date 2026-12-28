@@ -18,7 +18,7 @@ int main(void) {
     CHECK_C(opensmx_abi_version() == 1, "ABI version must be 1");
     CHECK_C(opensmx_has_component("core") == 1, "core component missing");
     CHECK_C(opensmx_has_component("c_api") == 1, "c_api component missing");
-    CHECK_C(opensmx_query_cuda_device(&dev) == OPENSMX_OK, "query cuda device");
+    CHECK_C(opensmx_query_cuda_device(&dev) == OPENSMX_OK, "query accelerator");
 
     CHECK_C(opensmx_workspace_create(&ws) == OPENSMX_OK && ws != NULL, "workspace create");
     CHECK_C(opensmx_dispatcher_create(&disp) == OPENSMX_OK && disp != NULL, "dispatcher create");
@@ -101,7 +101,7 @@ int main(void) {
         }
     }
 
-    /* 3. SM2 sign + DER-to-bitmap verify (when CUDA available) */
+    /* 3. SM2 sign + DER-to-bitmap verify (when an accelerator is available) */
     if (opensmx_has_component("sm2") && dev.available) {
         uint8_t priv[32], pub[64], sig[64], der[80];
         uint8_t id[16] = "1234567812345678";
@@ -120,7 +120,7 @@ int main(void) {
         CHECK_C(code == OPENSMX_VERIFY_VALID, "sm2 der verify expected VALID");
     }
 
-    /* 4. SM9 IBS sign + verify (when CUDA available) */
+    /* 4. SM9 IBS sign + verify (when an accelerator is available) */
     if (opensmx_has_component("sm9") && dev.available) {
         const uint8_t ks[32] = {
             0x00,0x01,0x30,0xE7,0x84,0x59,0xD7,0x85,0x45,0xCB,0x54,0xC5,0x87,0xE0,0x2C,0xF4,
@@ -142,7 +142,7 @@ int main(void) {
     opensmx_dispatcher_destroy(disp);
     opensmx_workspace_destroy(ws);
 
-    printf("[Consumer C99 ABI] PASS (version=%s, cuda=%d, sm9_mpk_hits=%zu)\n",
+    printf("[Consumer C99 ABI] PASS (version=%s, accelerator_available=%d, sm9_mpk_hits=%zu)\n",
            opensmx_version_string(), dev.available, stats.sm9_mpk_cache_hits);
     return 0;
 }

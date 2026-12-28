@@ -3,16 +3,21 @@
 #include <cstdint>
 #include <cstring>
 #include "guomi_gpu/workspace.h"
+#include "core/backend_features.h"
 
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 #include <cuda_runtime.h>
+#elif defined(GUOMI_ENABLE_CANN)
+#include "backends/cann/cann_runtime.h"
 #endif
 
 namespace guomi {
 
 struct GpuWorkspace::Impl {
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_CUDA_RUNTIME
     cudaStream_t stream = nullptr;
+#elif defined(GUOMI_ENABLE_CANN)
+    aclrtStream stream = nullptr;
 #else
     void* stream = nullptr;
 #endif
@@ -38,11 +43,20 @@ struct GpuWorkspace::Impl {
     uint8_t* sm9_ibs_dev      = nullptr;
     size_t   sm9_ibs_cap      = 0;
     bool     sm9_ibs_valid    = false;
+#ifdef GUOMI_ENABLE_CANN
+    // Only short-lived standalone wrappers restore validated public tables.
+    bool reuse_public_tables  = false;
+#endif
+    // CANN may populate independent parts of a master-key slab on demand.
+    bool     sm9_ibs_has_gt   = false;
+    bool     sm9_ibs_has_p2   = false;
 
     uint8_t  sm9_ibe_key[65]  = {};
     uint8_t* sm9_ibe_dev      = nullptr;
     size_t   sm9_ibe_cap      = 0;
     bool     sm9_ibe_valid    = false;
+    bool     sm9_ibe_has_gt   = false;
+    bool     sm9_ibe_has_p1   = false;
 
     // Persistent SM4-GCM per-key GHASH power & byte-table cache (~76 KiB; zero SM4 coupling)
     uint8_t  sm4_gcm_key[16]        = {};
@@ -81,9 +95,8 @@ struct GpuWorkspace::Impl {
 
     template <typename T>
     T* bump_dev(size_t count) noexcept {
-        if (count == 0) return nullptr;
+        if (count == 0 || count > (dev_cap - dev_used) / sizeof(T)) return nullptr;
         size_t bytes = align256(count * sizeof(T));
-        if (dev_used + bytes > dev_cap) return nullptr;
         T* p = reinterpret_cast<T*>(dev_ptr + dev_used);
         dev_used += bytes;
         return p;
@@ -91,9 +104,8 @@ struct GpuWorkspace::Impl {
 
     template <typename T>
     T* bump_secret(size_t count) noexcept {
-        if (count == 0) return nullptr;
+        if (count == 0 || count > (secret_cap - secret_used) / sizeof(T)) return nullptr;
         size_t bytes = align256(count * sizeof(T));
-        if (secret_used + bytes > secret_cap) return nullptr;
         T* p = reinterpret_cast<T*>(secret_ptr + secret_used);
         secret_used += bytes;
         return p;
@@ -101,9 +113,8 @@ struct GpuWorkspace::Impl {
 
     template <typename T>
     T* bump_host(size_t count) noexcept {
-        if (count == 0) return nullptr;
+        if (count == 0 || count > (host_cap - host_used) / sizeof(T)) return nullptr;
         size_t bytes = align256(count * sizeof(T));
-        if (host_used + bytes > host_cap) return nullptr;
         T* p = reinterpret_cast<T*>(host_ptr + host_used);
         host_used += bytes;
         return p;
@@ -115,7 +126,7 @@ struct GpuWorkspace::Impl {
     void release_all() noexcept;
 };
 
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 inline Status cuda_err_to_status(cudaError_t err) noexcept {
     if (err == cudaSuccess) return Status::Ok;
     if (err == cudaErrorMemoryAllocation) return Status::OutOfMemory;

@@ -35,7 +35,9 @@ int main() {
         return 1;
     }
 
-    if (BackendSelector::is_available(BackendType::Cuda)) {
+    const auto accelerator = BackendSelector::primary_gpu_backend();
+    const bool available = BackendSelector::is_available(accelerator);
+    if (available) {
         // SM2
         uint8_t priv[32] = {0}, pub[64] = {0}, sig[64] = {0}, ok2 = 0;
         priv[31] = 0x19u;
@@ -67,7 +69,7 @@ int main() {
         }
     }
 
-    std::printf("[Consumer C++17 full] PASS (version=%s, cuda=%d)\n",
-                OPENSMX_VERSION_STRING, BackendSelector::is_available(BackendType::Cuda) ? 1 : 0);
+    std::printf("[Consumer C++17 full] PASS (version=%s, backend=%s)\n",
+                OPENSMX_VERSION_STRING, BackendSelector::backend_name(available ? accelerator : BackendType::Cpu));
     return 0;
 }

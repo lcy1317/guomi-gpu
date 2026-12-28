@@ -50,7 +50,20 @@ int main() {
             return 1;
         }
     }
-    std::printf("[Consumer SM3-only] PASS (backend=%s, reuse_hits=%zu)\n",
-                guomi::BackendSelector::backend_name(dec.backend), ws.stats().reuse_hits);
+    // A small dispatch can select the CPU even when an accelerator is ready.
+    const auto accelerator = guomi::BackendSelector::primary_gpu_backend();
+    const bool available = guomi::BackendSelector::is_available(accelerator);
+    if (available) {
+        std::vector<uint8_t> direct(N * 32);
+        if (guomi::sm3::hash_messages_batch(ws, msgs.data(), off.data(), len.data(), direct.data(), N)
+                != guomi::Status::Ok || direct != out) {
+            std::fprintf(stderr, "SM3 direct accelerator digest mismatch\n");
+            return 1;
+        }
+    }
+    std::printf("[Consumer SM3-only] PASS (backend=%s, direct=%s, reuse_hits=%zu)\n",
+                guomi::BackendSelector::backend_name(dec.backend),
+                available ? guomi::BackendSelector::backend_name(accelerator) : "unavailable",
+                ws.stats().reuse_hits);
     return 0;
 }

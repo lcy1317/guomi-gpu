@@ -43,7 +43,7 @@ struct OpCalibration {
     size_t crossover_batch = 0; // First batch size where GPU median <= CPU median (0 = none/unknown)
     size_t msg_bytes_ref   = 0; // Representative message/block payload size in bytes
     std::string cpu_backend;    // Execution path tag, e.g. "builtin_cpu_1t", "external_evp8"
-    std::string gpu_path;       // GPU execution path tag, e.g. "workspace_cuda", "legacy_cuda"
+    std::string gpu_path;       // "workspace_cuda", "workspace_maca", "workspace_cann", or a custom path
     int cpu_threads        = 1;
     std::vector<CalibrationPoint> points;
 };
@@ -86,7 +86,7 @@ struct DispatchDecision {
 // Per-machine calibrated CPU/GPU dynamic dispatcher.
 // Separates execution-path provenance ("builtin_cpu_1t" vs external baselines such as "external_evp8"),
 // evaluates tail-latency budgets strictly against recorded P95 latencies, and executes SM3/SM4 directly
-// on the chosen backend (reusing GpuWorkspace when routed to CUDA).
+// on the chosen backend (reusing GpuWorkspace when routed to an accelerator).
 class DynamicDispatcher {
 public:
     DynamicDispatcher();
@@ -99,7 +99,7 @@ public:
     void set_profile(const CalibrationProfile& profile);
     const CalibrationProfile& profile() const noexcept { return profile_; }
 
-    // Select CPU or CUDA for a given workload and optional P95 latency budget.
+    // Select CPU or the configured accelerator for a given workload and optional P95 latency budget.
     DispatchDecision select(OpKind op, size_t batch_size, size_t total_payload_bytes = 0,
                             const DispatchConstraints& constraints = {}) const;
 
@@ -108,7 +108,7 @@ public:
     size_t recommend_max_batch(OpKind op, double max_p95_us, double queue_wait_us = 0.0,
                                const std::string& cpu_backend = "") const;
 
-    // Live on-machine paired calibrators (records real CPU & GPU P50/P95 for builtin_cpu_1t + workspace_cuda).
+    // Record paired P50/P95 for builtin_cpu_1t and the configured accelerator workspace.
     Status calibrate_sm3(GpuWorkspace& ws, size_t msg_bytes = 1024, int reps = 5,
                          OpCalibration* out = nullptr);
     Status calibrate_sm3_hmac(GpuWorkspace& ws, size_t msg_bytes = 1024, int reps = 5,
@@ -167,13 +167,14 @@ public:
                            DispatchDecision* decision_out = nullptr) const {
         DispatchDecision dec = select(op, batch_size, total_payload_bytes, constraints);
         if (decision_out) *decision_out = dec;
-        if (dec.backend == BackendType::Cuda) {
+        if (BackendSelector::is_gpu_backend(dec.backend)) {
             return gpu_fn();
         }
         return cpu_fn();
     }
 
 private:
+    static const char* workspace_path() noexcept;
     CalibrationProfile profile_;
 };
 

@@ -59,7 +59,7 @@ bool AlgorithmRegistry::verify(AlgorithmType algo, bool verbose) {
         return hook_table()[idx].verify_fn(verbose);
     }
     if (verbose) {
-        fprintf(stderr, "[guomi-gpu] Unsupported: GPU verification for '%s' requires CUDA and the benchmark/compliance driver module "
+        fprintf(stderr, "[guomi-gpu] Unsupported: GPU verification for '%s' requires an accelerator and the benchmark/compliance driver module "
                         "(CPU-only or runtime-only component builds omit verification/benchmark drivers).\n",
                 desc.id);
     }
@@ -72,14 +72,17 @@ void AlgorithmRegistry::benchmark(AlgorithmType algo, int runs) {
     if (idx < hook_table().size() && hook_table()[idx].bench_fn) {
         int r = (runs > 0) ? runs : desc.default_bench_runs;
         if (algo == AlgorithmType::Sm3) {
-            auto dev = BackendSelector::query_device(BackendType::Cuda);
-            printf("\n=== SM3 CUDA Benchmarks on %s ===\n", dev.name.c_str());
+            const auto backend = BackendSelector::primary_gpu_backend();
+            const auto dev = BackendSelector::query_device(backend);
+            const char* label = backend == BackendType::Cann ? "Ascend CANN" :
+                                backend == BackendType::Maca ? "MACA" : "CUDA";
+            printf("\n=== SM3 %s Benchmarks on %s ===\n", label, dev.name.c_str());
         }
         hook_table()[idx].bench_fn(r);
         return;
     }
     (void)runs;
-    fprintf(stderr, "[guomi-gpu] Unsupported: GPU benchmark for '%s' requires CUDA and the benchmark driver module.\n",
+    fprintf(stderr, "[guomi-gpu] Unsupported: GPU benchmark for '%s' requires an accelerator and the benchmark driver module.\n",
             desc.id);
 }
 

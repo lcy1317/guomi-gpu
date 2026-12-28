@@ -1,10 +1,12 @@
 #include "guomi_gpu/backend.h"
+#include "core/backend_features.h"
 #include <cstdlib>
-#include <cstring>
 #include <cctype>
 #include <algorithm>
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 #include <cuda_runtime.h>
+#elif defined(GUOMI_ENABLE_CANN)
+#include "backends/cann/cann_runtime.h"
 #endif
 
 namespace guomi {
@@ -19,8 +21,24 @@ const char* BackendSelector::backend_name(BackendType type) {
         case BackendType::OpenCL: return "opencl";
         case BackendType::Kuda:   return "kuda";
         case BackendType::Cpu:    return "cpu";
+        case BackendType::Cann:   return "cann";
+        case BackendType::Maca:   return "maca";
         default:                  return "unknown";
     }
+}
+
+BackendType BackendSelector::primary_gpu_backend() noexcept {
+#if defined(GUOMI_ENABLE_CANN)
+    return BackendType::Cann;
+#elif defined(GUOMI_ENABLE_MACA)
+    return BackendType::Maca;
+#else
+    return BackendType::Cuda;
+#endif
+}
+
+bool BackendSelector::is_gpu_backend(BackendType type) noexcept {
+    return type == BackendType::Cuda || type == BackendType::Maca || type == BackendType::Cann;
 }
 
 BackendType BackendSelector::parse_env_or_default(BackendType requested) {
@@ -31,6 +49,8 @@ BackendType BackendSelector::parse_env_or_default(BackendType requested) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return (char)std::tolower(c); });
     if (s == "cuda")   return BackendType::Cuda;
+    if (s == "maca")   return BackendType::Maca;
+    if (s == "cann" || s == "ascend") return BackendType::Cann;
     if (s == "opencl") return BackendType::OpenCL;
     if (s == "kuda")   return BackendType::Kuda;
     if (s == "cpu")    return BackendType::Cpu;
@@ -39,8 +59,16 @@ BackendType BackendSelector::parse_env_or_default(BackendType requested) {
 
 bool BackendSelector::is_available(BackendType type) {
     switch (type) {
+        case BackendType::Cann:
+#ifdef GUOMI_ENABLE_CANN
+            return cann::backend_available();
+#else
+            return false;
+#endif
+        case BackendType::Maca:
         case BackendType::Cuda: {
-#ifdef GUOMI_ENABLE_CUDA
+#ifdef GUOMI_HAS_CUDA_RUNTIME
+            if (type != primary_gpu_backend()) return false;
             int count = 0;
             cudaError_t err = cudaGetDeviceCount(&count);
             if (err != cudaSuccess) { (void)cudaGetLastError(); return false; }
@@ -66,7 +94,8 @@ BackendType BackendSelector::select_best(BackendType requested, size_t batch_siz
     if (pref != BackendType::Auto) {
         return is_available(pref) ? pref : BackendType::Cpu;
     }
-    if (is_available(BackendType::Cuda))   return BackendType::Cuda;
+    const auto primary = primary_gpu_backend();
+    if (is_available(primary)) return primary;
     if (is_available(BackendType::Kuda))   return BackendType::Kuda;
     if (is_available(BackendType::OpenCL)) return BackendType::OpenCL;
     return BackendType::Cpu;
@@ -75,8 +104,8 @@ BackendType BackendSelector::select_best(BackendType requested, size_t batch_siz
 DeviceInfo BackendSelector::query_device(BackendType type) {
     DeviceInfo info;
     info.backend = type;
-    if (type == BackendType::Cuda) {
-#ifdef GUOMI_ENABLE_CUDA
+    if (type == primary_gpu_backend()) {
+#ifdef GUOMI_HAS_CUDA_RUNTIME
         int count = 0;
         cudaError_t cerr = cudaGetDeviceCount(&count);
         if (cerr != cudaSuccess) {
@@ -96,18 +125,22 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
                 info.sm_count = p.multiProcessorCount;
                 info.max_threads_per_sm = p.maxThreadsPerMultiProcessor;
                 info.l2_cache_bytes = p.l2CacheSize;
+#ifdef GUOMI_ENABLE_CUDA
                 info.persisting_l2_max_bytes = p.persistingL2CacheMaxSize;
+#endif
                 info.global_mem_bytes = p.totalGlobalMem;
             } else {
                 (void)cudaGetLastError();
             }
         }
+#elif defined(GUOMI_ENABLE_CANN)
+        return cann::query_device();
 #endif
     } else if (type == BackendType::OpenCL) {
         info.name = "OpenCL Backend [Planned]";
         info.available = opencl_backend_available();
     } else if (type == BackendType::Kuda) {
-        info.name = "KUDA Cross-Hardware Backend [Planned]";
+        info.name = "KUDA [Separate compatibility build]";
         info.available = kuda_backend_available();
     } else if (type == BackendType::Cpu) {
         info.name = "CPU Reference Helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)";
@@ -119,6 +152,8 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
 std::vector<DeviceInfo> BackendSelector::enumerate_all() {
     return {
         query_device(BackendType::Cuda),
+        query_device(BackendType::Maca),
+        query_device(BackendType::Cann),
         query_device(BackendType::Kuda),
         query_device(BackendType::OpenCL),
         query_device(BackendType::Cpu)

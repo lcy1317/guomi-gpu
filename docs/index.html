@@ -1043,12 +1043,12 @@ footer {
   <!-- HUAWEI ASCEND 910B2 (CANN BRANCH) SHOWCASE -->
   <div class="sec-head reveal" id="sec-ascend">
     <div>
-      <div class="sec-title"><span class="dot" style="background:#f43f5e;box-shadow:0 0 14px #f43f5e"></span><span data-i18n="ascSecTitle">华为昇腾 Ascend 910B2（CANN 9.0.0 · 独立 CANN 分支）国密 NPU 实测与 Roofline</span></div>
-      <div class="sec-desc" data-i18n="ascSecDesc">独立 <code>CANN</code> 分支适配（默认 <code>main</code> 保持零 CANN 依赖的 CUDA/CPU 构建）；基于 Ascend 910B2 48 AIV 实测孤立硬件原语微基准，26 项测得 UB 算子严格 ≤100% UB，综合 Roofline 达 95.60%（含 SM3-HMAC 97.57%/96.99% UB，另附 SM4-GCM 125.45/32.41 Gbps，28/28 全验）。</div>
+      <div class="sec-title"><span class="dot" style="background:#f43f5e;box-shadow:0 0 14px #f43f5e"></span><span data-i18n="ascSecTitle">华为昇腾 Ascend 910B2（CANN 9.0.0 · v13.2 历史基线）国密 NPU 实测与 Roofline</span></div>
+      <div class="sec-desc" data-i18n="ascSecDesc">图表保留 CANN v13.2 的实测数据。基于 Ascend 910B2 48 AIV 实测孤立硬件原语微基准，26 项测得 UB 算子严格 ≤100% UB，综合 Roofline 达 95.60%（含 SM3-HMAC 97.57%/96.99% UB，另附 SM4-GCM 125.45/32.41 Gbps，28/28 全验）。</div>
     </div>
     <div class="controls">
-      <a class="btn" id="ascBranchLink" href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener">🌿 CANN 独立分支</a>
-      <a class="btn" id="ascReportLink" href="https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_2_ascend910b2_report.md" target="_blank" rel="noopener">📄 910B2 完整报告</a>
+      <a class="btn" id="ascBranchLink" href="https://github.com/lcy1317/guomi-gpu/blob/main/docs/backends.md" target="_blank" rel="noopener">🌿 CANN 构建指南</a>
+      <a class="btn" id="ascReportLink" href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v13_2_ascend910b2_report.md" target="_blank" rel="noopener">📄 910B2 完整报告</a>
     </div>
   </div>
   <div class="ascend-banner reveal" id="ascendBanner"></div>
@@ -1101,12 +1101,12 @@ footer {
   <!-- METAX C550 (MACA BRANCH) SHOWCASE -->
   <div class="sec-head reveal" id="sec-maca">
     <div>
-      <div class="sec-title"><span class="dot" style="background:#a855f7;box-shadow:0 0 14px #a855f7"></span><span data-i18n="macaSecTitle">沐曦曦云 MetaX C550（MACA 3.10.2 · 独立 MACA 分支）国密 GPU 实测与第一性原理 Roofline</span></div>
-      <div class="sec-desc" data-i18n="macaSecDesc">独立 <code>MACA</code> 分支适配（默认 <code>main</code> 保持零 MACA 依赖的原生 CUDA/CPU 构建）；基于 MetaX C550 (<code>xcore1002</code>, 104 APs @ 1.60 GHz, 64 GiB HBM2e) 孤立硅片微基准，26 项（含 SM4-GCM）严格 ≤100% UB，综合 Roofline 达 94.89%（SM4-GCM 均值 97.26% UB，34/34 算子全量 10-run 校验通过）。</div>
+      <div class="sec-title"><span class="dot" style="background:#a855f7;box-shadow:0 0 14px #a855f7"></span><span data-i18n="macaSecTitle">沐曦曦云 MetaX C550（MACA 3.10.2 · v13.2 历史基线）国密 GPU 实测与第一性原理 Roofline</span></div>
+      <div class="sec-desc" data-i18n="macaSecDesc">图表保留 MACA v13.2 的实测数据。基于 MetaX C550 (<code>xcore1002</code>, 104 APs @ 1.60 GHz, 64 GiB HBM2e) 孤立硅片微基准，26 项（含 SM4-GCM）严格 ≤100% UB，综合 Roofline 达 94.89%（SM4-GCM 均值 97.26% UB，34/34 算子全量 10-run 校验通过）。</div>
     </div>
     <div class="controls">
-      <a class="btn" id="macaBranchLink" href="https://github.com/lcy1317/guomi-gpu/tree/MACA" target="_blank" rel="noopener">🌿 MACA 独立分支</a>
-      <a class="btn" id="macaReportLink" href="https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_2_metax_c550_report.md" target="_blank" rel="noopener">📄 C550 完整报告</a>
+      <a class="btn" id="macaBranchLink" href="https://github.com/lcy1317/guomi-gpu/blob/main/docs/backends.md" target="_blank" rel="noopener">🌿 MACA 构建指南</a>
+      <a class="btn" id="macaReportLink" href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v13_2_metax_c550_report.md" target="_blank" rel="noopener">📄 C550 完整报告</a>
     </div>
   </div>
   <div class="maca-banner reveal" id="macaBanner"></div>
@@ -1210,8 +1210,8 @@ const I18N = {
     heroBadgeFleet: "12 NVIDIA GPU + 昇腾 910B2 (CANN) + 曦云 C550 (MACA) · 470/470 Verified",
     heroBadgeRoof: "95.97% Strict UB (5060 Ti v15.0, 24-op 96.00%, 0>100%) · 12 NVIDIA GPUs v15.0 (5090 SM2 1.06B / SM3 12.09T / Pair 6.57M) · 3080 vs GAPS 5.89×–34.29×",
     heroBadgeTests: "41 项合规校验 + 24/24 GmSSL 3.x + OpenSSL 3 差分 + 69 C99 ABI 符号",
-    heroBadgeAscend: "昇腾 Ascend 910B2 (CANN 独立分支) · 95.60% 48-AIV UB (26 项) · 28/28 Verified →",
-    heroBadgeMaca: "沐曦曦云 MetaX C550 (MACA 独立分支) · SM4-GCM 97.26% UB (26 项 94.89%) · 34/34 Verified →",
+    heroBadgeAscend: "昇腾 Ascend 910B2 (CANN v13.2) · 95.60% 48-AIV UB (26 项) · 28/28 Verified →",
+    heroBadgeMaca: "沐曦曦云 MetaX C550 (MACA v13.2) · SM4-GCM 97.26% UB (26 项 94.89%) · 34/34 Verified →",
     heroTitle: `<span>OpenSMX (guomi-gpu) v15.0</span> 全域 14 加速器（NVIDIA / 昇腾 / 曦云）国密性能看板`,
     heroSub: `全面对齐 <strong>GB/T 33560-2026 / GB/T 36624 / RFC 8998</strong>，<code>v15.0</code> 沿用 <code>v14.6</code> 严格收紧硅片上限（<code>0</code> 项超 <code>100%</code>，零放宽）将 RTX 5060 Ti <strong>29 项综合屋顶线推升至 95.97%（24 项规范首达 96.00%，SM9 达 96.05%）</strong>：折叠 Bernstein-Yang <code>mod_inv_divsteps</code> 带动 Tier-1 <strong>G1 fixed PM +0.85% 至 207.99M</strong> 与 <strong>IBS KeyGen +0.85% 至 184.94M</strong>；Tier-3 纯 GPU 融合 4-role <code>k_sm2_sign_messages</code> + 2 MiB 上下文暂存 + 8-warp <code>k_miller_small&lt;true&gt;</code> + 6-lane 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> 推动 <strong>SM2 Sign 19.68M (1.27×) / Verify 17.80M (1.18×)</strong> 与 <strong>SM9 Decap 506K (1.17×, N=1 2.03 ms) / Verify 494K (1.10×) / SKeyGen 346K (1.06×, N=1 2.18 ms)</strong>；SM3/SM4 大批量分页 API 新增可选 <code>GUOMI_ENABLE_HOST_ASSIST</code>（默认 ON，可 <code>-DGUOMI_ENABLE_HOST_ASSIST=OFF</code> 关闭，Tier-1/2 不使用），在 265K 20 线程主机上协同推升 <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong>、<strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong>（表中同列纯 CUDA <code>OFF</code> 对照）。`,
     btnExpAll: "⬇ 导出完整 CSV (470 行)", rawCsv: "📄 原始 CSV", ghSrc: "💻 GitHub 源码",
@@ -1252,15 +1252,15 @@ const I18N = {
     jumpChart: "在下方图表查看 14 款加速器实测 →",
     tblCols: ["加速器型号","版本","测试环境","架构","核心数","算法族","操作算子","对比基线 / UB","同卡/论文基线","实测吞吐","加速比 / UB%","延迟 (ms)","CV%"],
     e2eCols: ["公开 API 任务","批量","稳态均值","吞吐","时延/带宽"],
-    ascSecTitle: "华为昇腾 Ascend 910B2（CANN 9.0.0 · 独立 CANN 分支 · v13.2）国密 NPU 实测与 Roofline",
-    ascSecDesc: "独立 <code>CANN</code> 分支适配（默认 <code>main</code> 保持零 CANN 依赖的 CUDA/CPU 构建）；仅启用 48 个 AIV 向量核（0% AIC 矩阵核），v13.2 新增 SM3-HMAC 与 SM4-GCM AEAD，26 项独立微基准上限均值达 95.60%（全部 ≤97.81%），28/28 全量 10-run 校验通过。",
-    ascBranchLink: "🌿 CANN 独立分支",
+    ascSecTitle: "华为昇腾 Ascend 910B2（CANN 9.0.0 · v13.2 历史基线）国密 NPU 实测与 Roofline",
+    ascSecDesc: "图表保留 CANN v13.2 的实测数据。仅启用 48 个 AIV 向量核（0% AIC 矩阵核），v13.2 新增 SM3-HMAC 与 SM4-GCM AEAD，26 项独立微基准上限均值达 95.60%（全部 ≤97.81%），28/28 全量 10-run 校验通过。",
+    ascBranchLink: "🌿 CANN 构建指南",
     ascReportLink: "📄 910B2 v13.2 报告",
     ascBoxTitle: "Ascend 910B2 48-AIV 硅片 Roofline (<code>% of UB</code>) 与 v13.2 SM4-GCM 分布",
     ascBoxDesc: `基于 <strong>Ascend 910B2</strong>（48 AIV @ 1.80 GHz, 0% AIC, 192 MiB L2 @ 6,119.2 GB/s, 64 GiB HBM2e @ 1,322.3 GB/s）：26 项实测上限算子综合均值 <strong style="color:#fda4af">95.60%</strong>（含 SM3-HMAC <code>97.57% / 96.99%</code>）；SM4-GCM 单流达 <strong>125.45 Gbps</strong>、多密钥批量经 2D MTE2/MTE3 DMA 达 <strong>32.41 Gbps</strong>（<code>2.48×</code> 提速）。`,
     ascE2eTitle: "Ascend 910B2 Tier-3 端到端公开 API（v13.2 · 0 MB 常驻表 · 10-run）",
     ascPillAll: "全部 28 项",
-    ascBannerHtml: `<div><strong style="color:#fda4af">独立分支策略与 v13.2 28 算子同屏可视：</strong>华为昇腾 CANN 后端源码维护在独立 <a href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>CANN</code> 分支</a>（<code>main</code> 默认保持零 CANN 依赖的原生 CUDA / CPU 构建）；同时，<strong>Ascend 910B2 全部 28/28 项 v13.2 10-run 实测点（含 SM3-HMAC 与 SM4-GCM）已以玫瑰红标识同屏接入上方总览、双卡 PK、图表、热力矩阵与 470 行明细表</strong>，严格以 48-AIV 实测 <code>% UB</code> 度量效率。
+    ascBannerHtml: `<div><strong style="color:#fda4af">CANN v13.2 历史实测</strong> · <a href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v15_0_ascend910b2_report.md" style="color:inherit;text-decoration:underline">v15 与 v13.2 同卡实测对比</a> · 当前源码已集成到 <code>main</code>，通过 <code>GUOMI_ENABLE_CANN=ON</code> 单独构建。<strong>Ascend 910B2 全部 28/28 项 v13.2 10-run 实测点（含 SM3-HMAC 与 SM4-GCM）已以玫瑰红标识同屏接入上方总览、双卡 PK、图表、热力矩阵与 470 行明细表</strong>，严格以 48-AIV 实测 <code>% UB</code> 度量效率。
       <div class="ascend-spec-chips">
         <span class="ascend-chip">Arch: dav-2201 (48 AIV Active · 0% AIC @ 1.80 GHz)</span>
         <span class="ascend-chip">UB: 192 KiB / AIV · Shared L2: 192 MiB (6,119 GB/s)</span>
@@ -1270,15 +1270,15 @@ const I18N = {
         <span class="ascend-chip">bench_workspace 8-Block: SM4-GCM 1.70× / 1.61×</span>
       </div></div>`,
     ascWsHtml: `<strong>GpuWorkspace 8 区块配对复测 &amp; 动态调度校准（<code>v13.2</code> · <code>bench_workspace</code> / <code>opensmx_calibrate</code>）</strong>：SM3 1 KiB (<code>N=1024</code>) 单/4 流 <strong>1.460× / 1.369×</strong>（稳态 0 分配）；<strong>SM4-GCM 1 MiB</strong> 单流 <code>3,215.5 → 1,888.5 µs</code>（<strong>1.700×</strong>）、4 流 <strong>1.610×</strong>（0 分配）；SM9-IBS 验签 (<code>N=64</code>) <strong>1.028× / 1.030×</strong>（MPK 命中 80/320）；Kunpeng-920 1T 交叉点：<code>sm3_hash/hmac</code> <strong>N=32</strong>，<code>sm4_gcm</code> <strong>N=256</strong>，<code>sm4_ctr/ecb</code> <strong>N=1,024</strong>。`,
-    macaSecTitle: "沐曦曦云 MetaX C550（MACA 3.10.2 · 独立 MACA 分支 · v13.2）国密 GPU 实测与第一性原理 Roofline",
-    macaSecDesc: "独立 <code>MACA</code> 分支适配（默认 <code>main</code> 保持零 MACA 依赖的原生 CUDA/CPU 构建）；v13.2 新增 52 KiB LDS OptD SM4-GCM 单流（<strong>1,054.29 Gbps = 96.63% UB</strong>）与零溢出循环 Shoup4 批量（<strong>397.78 Gbps = 97.88% UB，3.04×</strong>），34/34 全算子 10-run 校验通过。",
-    macaBranchLink: "🌿 MACA 独立分支",
+    macaSecTitle: "沐曦曦云 MetaX C550（MACA 3.10.2 · v13.2 历史基线）国密 GPU 实测与第一性原理 Roofline",
+    macaSecDesc: "图表保留 MACA v13.2 的实测数据。v13.2 新增 52 KiB LDS OptD SM4-GCM 单流（<strong>1,054.29 Gbps = 96.63% UB</strong>）与零溢出循环 Shoup4 批量（<strong>397.78 Gbps = 97.88% UB，3.04×</strong>），34/34 全算子 10-run 校验通过。",
+    macaBranchLink: "🌿 MACA 构建指南",
     macaReportLink: "📄 C550 v13.2 报告",
     macaBoxTitle: "MetaX C550 v13.2 第一性原理硅片 Roofline (<code>% of UB</code>) 全算子分布",
     macaBoxDesc: `基于 <strong>MetaX C550</strong>（104 AP × 4 PEU @ 1.60 GHz, wave64, 8.0 MiB L2 @ 4,228.4 GB/s, 64 GiB HBM2e）：26 项独立硅片 UB 算子均值 <strong style="color:#d8b4fe">94.89%</strong>（24 项经典算子 94.69%，<strong>新增 2 项 SM4-GCM AEAD 均值 97.26%</strong>：单流 <code>96.63%</code>、批量 <code>97.88%</code>；Pairing <code>98.58%</code>），全部严格 ≤100%。`,
     macaE2eTitle: "MetaX C550 Tier-3 端到端公开 API（v13.2 · 0 MB 常驻表 · 10-run）",
     macaPillAll: "全部 29 项",
-    macaBannerHtml: `<div><strong style="color:#d8b4fe">独立 MACA 分支隔离与 v13.2 全 34 算子同屏展示：</strong>沐曦曦云 MetaX MACA 后端源码维护在独立 <a href="https://github.com/lcy1317/guomi-gpu/tree/MACA" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>MACA</code> 分支</a>（<code>main</code> 默认保持零 MACA/CANN 依赖的原生 CUDA / CPU 构建）；同时，<strong>MetaX C550 全部 34/34 项 v13.2 10-run 实测点（含 SM3-HMAC 与 SM4-GCM）已以紫罗兰标识同屏接入上方总览、双卡 PK、图表、热力矩阵与 470 行明细表</strong>。
+    macaBannerHtml: `<div><strong style="color:#d8b4fe">MACA v13.2 历史实测</strong> · <a href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v15_0_c550_report.md" style="color:inherit;text-decoration:underline">v15 与 v13.2 同卡实测对比</a> · 当前源码已集成到 <code>main</code>，通过 <code>GUOMI_ENABLE_MACA=ON</code> 单独构建。<strong>MetaX C550 全部 34/34 项 v13.2 10-run 实测点（含 SM3-HMAC 与 SM4-GCM）已以紫罗兰标识同屏接入上方总览、双卡 PK、图表、热力矩阵与 470 行明细表</strong>。
       <div class="ascend-spec-chips">
         <span class="maca-chip">Arch: xcore1002 (104 AP × 4 PEU @ 1.60 GHz · wave64)</span>
         <span class="maca-chip">Shared L2: 8.0 MiB (4,228 GB/s) · 16-Bank LDS</span>
@@ -1303,8 +1303,8 @@ const I18N = {
     heroBadgeFleet: "12 NVIDIA GPUs + Ascend 910B2 (CANN) + MetaX C550 (MACA) · 470/470 Verified",
     heroBadgeRoof: "95.97% Strict UB (5060 Ti v15.0, 24-op 96.00%, 0>100%) · 12 NVIDIA GPUs v15.0 (5090 SM2 1.06B / SM3 12.09T / Pair 6.57M) · 3080 vs GAPS 5.89×–34.29×",
     heroBadgeTests: "41 Compliance Checks + 24/24 GmSSL 3.x + OpenSSL 3 Diff + 69 C99 ABI Syms",
-    heroBadgeAscend: "Huawei Ascend 910B2 (CANN Branch) · 95.60% 48-AIV UB (26-op) · 28/28 Verified →",
-    heroBadgeMaca: "MetaX C550 (MACA Branch) · SM4-GCM 97.26% UB (26-op 94.89%) · 34/34 Verified →",
+    heroBadgeAscend: "Huawei Ascend 910B2 (CANN v13.2) · 95.60% 48-AIV UB (26-op) · 28/28 Verified →",
+    heroBadgeMaca: "MetaX C550 (MACA v13.2) · SM4-GCM 97.26% UB (26-op 94.89%) · 34/34 Verified →",
     heroTitle: `<span>OpenSMX (guomi-gpu) v15.0</span> 14-Accelerator (NVIDIA / Ascend / MetaX) SM Dashboard`,
     heroSub: `Aligned with <strong>GB/T 33560-2026 / GB/T 36624 / RFC 8998</strong>, <code>v15.0</code> holds <code>v14.6</code>&apos;s strictly tightened silicon ceilings (<code>0</code> over <code>100%</code>, zero relaxation) while lifting RTX 5060 Ti <strong>29-op composite UB to 95.97% (24-op hits 96.00%, SM9 reaches 96.05%)</strong>: folded Bernstein-Yang <code>mod_inv_divsteps</code> lifts Tier-1 <strong>G1 fixed PM +0.85% to 207.99M</strong> and <strong>IBS KeyGen +0.85% to 184.94M</strong>; pure-GPU Tier-3 adds 4-role <code>k_sm2_sign_messages</code> + 2 MiB context scratch + 8-warp <code>k_miller_small&lt;true&gt;</code> + 6-lane 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> — propelling <strong>SM2 Sign 19.68M (1.27×) / Verify 17.80M (1.18×)</strong> and <strong>SM9 Decap 506K (1.17×, N=1 2.03 ms) / Verify 494K (1.10×) / SKeyGen 346K (1.06×, N=1 2.18 ms)</strong>; optional <code>GUOMI_ENABLE_HOST_ASSIST</code> (default ON for large pageable Tier-3 SM3/SM4 only; toggleable via <code>OFF</code>, never used by Tier-1/2) reaches <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong> and <strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong> on a 20-thread Core Ultra 7 265K host (pure-CUDA <code>OFF</code> reference reported alongside).`,
     btnExpAll: "⬇ Export Full CSV (470 Rows)", rawCsv: "📄 Raw CSV", ghSrc: "💻 GitHub Repo",
@@ -1345,15 +1345,15 @@ const I18N = {
     jumpChart: "Inspect 14-Accel Chart Below →",
     tblCols: ["Accelerator","Ver","Environment","Arch","Cores","Family","Operator","Baseline / UB","Baseline","Measured","Ratio / UB%","Latency (ms)","CV%"],
     e2eCols: ["Public API Workload","Batch","Steady Mean","Throughput","Latency / BW"],
-    ascSecTitle: "Huawei Ascend 910B2 (CANN 9.0.0 · Dedicated CANN Branch · v13.2) NPU Benchmarks & Roofline",
-    ascSecDesc: "Maintained on the dedicated <code>CANN</code> branch (default <code>main</code> stays zero-CANN CUDA/CPU); utilizes 48 AIV vector cores only (0% AIC matrix cores). v13.2 adds SM3-HMAC & SM4-GCM AEAD: 26 measured-UB operators average 95.60% (all ≤97.81%), 28/28 verified 10-run ops.",
-    ascBranchLink: "🌿 CANN Branch",
+    ascSecTitle: "Huawei Ascend 910B2 (CANN 9.0.0 · v13.2 baseline) NPU Benchmarks & Roofline",
+    ascSecDesc: "These measurements use CANN v13.2. Ascend uses 48 AIV vector cores only (0% AIC matrix cores). v13.2 adds SM3-HMAC & SM4-GCM AEAD: 26 measured-UB operators average 95.60% (all ≤97.81%), 28/28 verified 10-run ops.",
+    ascBranchLink: "🌿 CANN Build Guide",
     ascReportLink: "📄 910B2 v13.2 Report",
     ascBoxTitle: "Ascend 910B2 48-AIV Silicon Roofline (<code>% of UB</code>) & v13.2 SM4-GCM Breakdown",
     ascBoxDesc: `Calibrated strictly from standalone <strong>Ascend 910B2</strong> 48-AIV ceilings (0% AIC, 192 MiB L2 @ 6,119.2 GB/s, 64 GiB HBM2e @ 1,322.3 GB/s): 26 measured-UB operators average <strong style="color:#fda4af">95.60%</strong> (incl. SM3-HMAC <code>97.57% / 96.99%</code>); SM4-GCM Single reaches <strong>125.45 Gbps</strong> &amp; Batch hits <strong>32.41 Gbps</strong> (<code>2.48×</code> via 2D MTE2/MTE3 DMA).`,
     ascE2eTitle: "Ascend 910B2 Tier-3 Host-to-Host E2E Public APIs (v13.2 · 0 MB Tables · 10-run)",
     ascPillAll: "All 28 Ops",
-    ascBannerHtml: `<div><strong style="color:#fda4af">Dedicated Branch &amp; v13.2 28-Op Live Integration:</strong> Huawei Ascend CANN source code lives on the dedicated <a href="https://github.com/lcy1317/guomi-gpu/tree/CANN" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>CANN</code> branch</a> while <code>main</code> stays a clean CUDA/CPU build. <strong>All 28/28 verified v13.2 Ascend 910B2 points (incl. SM3-HMAC &amp; SM4-GCM) are plotted live in rose across the fleet cards, dual-card PK, charts, heatmap, and 470-row table</strong>, displaying honest 48-AIV <code>% UB</code>.
+    ascBannerHtml: `<div><strong style="color:#fda4af">CANN v13.2 results</strong> · <a href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v15_0_ascend910b2_report.md" style="color:inherit;text-decoration:underline">Compare v15 and v13.2 on the same device</a> · The current source is in <code>main</code>. Build with <code>GUOMI_ENABLE_CANN=ON</code>. <strong>All 28/28 verified v13.2 Ascend 910B2 points (incl. SM3-HMAC &amp; SM4-GCM) are plotted live in rose across the fleet cards, dual-card PK, charts, heatmap, and 470-row table</strong>, displaying honest 48-AIV <code>% UB</code>.
       <div class="ascend-spec-chips">
         <span class="ascend-chip">Arch: dav-2201 (48 AIV Active · 0% AIC @ 1.80 GHz)</span>
         <span class="ascend-chip">UB: 192 KiB / AIV · Shared L2: 192 MiB (6,119 GB/s)</span>
@@ -1363,15 +1363,15 @@ const I18N = {
         <span class="ascend-chip">bench_workspace 8-Block: SM4-GCM 1.70× / 1.61×</span>
       </div></div>`,
     ascWsHtml: `<strong>Paired 8-Block GpuWorkspace &amp; Calibration (<code>v13.2</code> · <code>bench_workspace</code> / <code>opensmx_calibrate</code>)</strong>: SM3 1 KiB (<code>N=1024</code>) 1/4-stream <strong>1.460× / 1.369×</strong> (0 steady allocs); <strong>SM4-GCM 1 MiB</strong> 1-stream <code>3,215.5 → 1,888.5 µs</code> (<strong>1.700×</strong>), 4-stream <strong>1.610×</strong> (0 allocs); SM9-IBS Verify (<code>N=64</code>) <strong>1.028× / 1.030×</strong> (80/320 MPK hits); Kunpeng-920 1T crossovers: <code>sm3_hash/hmac</code> <strong>N=32</strong>, <code>sm4_gcm</code> <strong>N=256</strong>, <code>sm4_ctr/ecb</code> <strong>N=1,024</strong>.`,
-    macaSecTitle: "MetaX C550 (MACA 3.10.2 · Dedicated MACA Branch · v13.2) GPU Benchmarks & First-Principles Roofline",
-    macaSecDesc: "Maintained on the dedicated <code>MACA</code> branch (default <code>main</code> stays zero-MACA native CUDA/CPU); v13.2 adds 52 KiB LDS OptD SM4-GCM Single (<strong>1,054.29 Gbps = 96.63% UB</strong>) and zero-spill looped Shoup4 Batch (<strong>397.78 Gbps = 97.88% UB, 3.04×</strong>), with 34/34 verified 10-run ops.",
-    macaBranchLink: "🌿 MACA Branch",
+    macaSecTitle: "MetaX C550 (MACA 3.10.2 · v13.2 baseline) GPU Benchmarks & First-Principles Roofline",
+    macaSecDesc: "These measurements use MACA v13.2. v13.2 adds 52 KiB LDS OptD SM4-GCM Single (<strong>1,054.29 Gbps = 96.63% UB</strong>) and zero-spill looped Shoup4 Batch (<strong>397.78 Gbps = 97.88% UB, 3.04×</strong>), with 34/34 verified 10-run ops.",
+    macaBranchLink: "🌿 MACA Build Guide",
     macaReportLink: "📄 C550 v13.2 Report",
     macaBoxTitle: "MetaX C550 v13.2 First-Principles Silicon Roofline (<code>% of UB</code>) Breakdown",
     macaBoxDesc: `Calibrated strictly from standalone <strong>MetaX C550</strong> silicon ceilings (104 APs × 4 PEUs @ 1.60 GHz, wave64, 8.0 MiB L2 @ 4,228.4 GB/s, 64 GiB HBM2e): 26-op silicon UB composite <strong style="color:#d8b4fe">94.89%</strong> (24 canonical 94.69%, <strong>2 new SM4-GCM AEAD ops 97.26% mean</strong>: Single <code>96.63%</code>, Batch <code>97.88%</code>; Pairing <code>98.58%</code>), all strictly ≤100%.`,
     macaE2eTitle: "MetaX C550 Tier-3 Host-to-Host E2E Public APIs (v13.2 · 0 MB Tables · 10-run)",
     macaPillAll: "All 29 Ops",
-    macaBannerHtml: `<div><strong style="color:#d8b4fe">Dedicated MACA Branch Isolation &amp; v13.2 Full 34-Op Integration:</strong> MetaX MACA source code lives on the dedicated <a href="https://github.com/lcy1317/guomi-gpu/tree/MACA" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700"><code>MACA</code> branch</a> while <code>main</code> stays a clean CUDA/CPU build. <strong>All 34/34 verified v13.2 MetaX C550 points (incl. SM3-HMAC &amp; SM4-GCM) are plotted live in violet across the fleet cards, dual-card PK, charts, heatmap, and 470-row table</strong>.
+    macaBannerHtml: `<div><strong style="color:#d8b4fe">MACA v13.2 results</strong> · <a href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/v15_0_c550_report.md" style="color:inherit;text-decoration:underline">Compare v15 and v13.2 on the same device</a> · The current source is in <code>main</code>. Build with <code>GUOMI_ENABLE_MACA=ON</code>. <strong>All 34/34 verified v13.2 MetaX C550 points (incl. SM3-HMAC &amp; SM4-GCM) are plotted live in violet across the fleet cards, dual-card PK, charts, heatmap, and 470-row table</strong>.
       <div class="ascend-spec-chips">
         <span class="maca-chip">Arch: xcore1002 (104 AP × 4 PEU @ 1.60 GHz · wave64)</span>
         <span class="maca-chip">Shared L2: 8.0 MiB (4,228 GB/s) · 16-Bank LDS</span>
@@ -1558,9 +1558,9 @@ const srcMatch = (objOrVast, isAscendArg = false) => {
 const archMatch = (sm) => state.arch === "ALL" || sm === state.arch;
 const verBadge = (v) => `<span class="ver-tag ${(String(v).startsWith("v15") || String(v).startsWith("v14")) ? "v14" : (String(v).startsWith("v13") ? "v13" : "v12")}">${v}</span>`;
 const vastTipLine = (r) => r.isMaca
-  ? `<div style="color:#d8b4fe;margin-top:4px;font-size:11px;">🌿 <b>${state.lang === "en" ? "MetaX C550 (MACA Branch)" : "沐曦曦云 MetaX C550（独立 MACA 分支）"}</b> · 104 AP @ 1.60 GHz · 64 GiB HBM2e · ${r.ubPct != null ? r.ubPct.toFixed(2) + "% Silicon UB" : "94.89% 26-op Mean UB"}</div>`
+  ? `<div style="color:#d8b4fe;margin-top:4px;font-size:11px;">🌿 <b>${state.lang === "en" ? "MetaX C550 (MACA v13.2)" : "沐曦曦云 MetaX C550（MACA v13.2）"}</b> · 104 AP @ 1.60 GHz · 64 GiB HBM2e · ${r.ubPct != null ? r.ubPct.toFixed(2) + "% Silicon UB" : "94.89% 26-op Mean UB"}</div>`
   : (r.isAscend
-  ? `<div style="color:#fda4af;margin-top:4px;font-size:11px;">🌿 <b>${state.lang === "en" ? "Huawei Ascend 910B2 (CANN Branch)" : "华为昇腾 Ascend 910B2（独立 CANN 分支）"}</b> · 48 AIV (0% AIC) @ 1.80 GHz · 192 MiB L2 · ${r.ubPct != null ? r.ubPct.toFixed(2) + "% 48-AIV UB" : "95.60% 26-op Mean UB"}</div>`
+  ? `<div style="color:#fda4af;margin-top:4px;font-size:11px;">🌿 <b>${state.lang === "en" ? "Huawei Ascend 910B2 (CANN v13.2)" : "华为昇腾 Ascend 910B2（CANN v13.2）"}</b> · 48 AIV (0% AIC) @ 1.80 GHz · 192 MiB L2 · ${r.ubPct != null ? r.ubPct.toFixed(2) + "% 48-AIV UB" : "95.60% 26-op Mean UB"}</div>`
   : (r.isVast
     ? `<div class="tt-vast">⚠ <b>${state.lang === "en" ? "Vast.ai Cloud Reference" : "Vast.ai 云端参考"}</b> (${r.vastMeta || "Vast.ai"}): ${state.lang === "en" ? "subject to host power cap/thermals; use same-instance speedup ratio." : "绝对吞吐受宿主机功耗/散热波动影响，请以同卡基线相对加速比为准。"}</div>`
     : `<div style="color:#6ee7b7;margin-top:4px;font-size:11px;">✓ ${state.lang === "en" ? "Dedicated Bare-Metal" : "自有裸机实测"} (${r.sourceEnv}) · ${r.ver}</div>`));
@@ -3169,12 +3169,12 @@ function renderAscendDetail(animateBars = false) {
     { accent: "#f43f5e", tag: "v13.2 CANN Compliance & Soak", val: "6/6 CTest · 28/28 Ops", desc: "Full GM/T 0002/0003/0004/0044 + GB/T 33560 SM3-HMAC + GB/T 36624 / RFC 8998 SM4-GCM compliance, 4-stream soak (0 HBM leak), and 69-sym C99 ABI." },
     { accent: "#f59e0b", tag: "v13.2 2D Strided MTE2/MTE3 DMA", val: "125.5 / 32.4 Gbps GCM", desc: "32B-aligned MTE3 partials in VecGHASH eliminate Da Vinci 64B L1D false sharing (<strong>125.45 Gbps</strong> Single); 2D strided DMA lifts GCM Batch <strong>2.48×</strong> to <strong>32.41 Gbps</strong>." },
     { accent: "#10b981", tag: "SM3-HMAC + Fp256Engine v2", val: "95.60% 26-Op 48-AIV UB", desc: "SM3-HMAC hits <strong>240.3 / 216.0 Gbps</strong> (<strong>97.57% / 96.99%</strong> UB); 512-lane Fp256Engine v2 + Binary EGCD drives SM2/SM9 up to <strong>3.33×</strong>." },
-    { accent: "#818cf8", tag: "48 AIV Active · 0% AIC", val: "Zero main Pollution", desc: "<code>CANN</code> backend runs strictly on 48 AIV vector cores (24 AIC matrix cores unused) on isolated <code>origin/CANN</code>; <code>main</code> stays zero-CANN CUDA/CPU." },
+    { accent: "#818cf8", tag: "48 AIV Active · 0% AIC", val: "Optional CANN", desc: "The v13.2 results cover all 48 AIV vector cores. The 24 AIC matrix cores were idle. Enable CANN separately on main." },
   ] : [
     { accent: "#f43f5e", tag: "v13.2 昇腾全量合规与压测", val: "6/6 CTest · 28/28 算子", desc: "通过 GM/T 0002/0003/0004/0044 + GB/T 33560 SM3-HMAC + GB/T 36624 / RFC 8998 SM4-GCM 全校验、4 流稳定性长测（0 泄漏）与 69 符号 C99 ABI。" },
     { accent: "#f59e0b", tag: "v13.2 2D 跨步 MTE2/MTE3 DMA", val: "GCM 125.5 / 32.4 Gbps", desc: "32B 对齐 MTE3 DMA 消除达芬奇 64B 标量 L1D 伪共享，SM4-GCM 单流达 <strong>125.45 Gbps</strong>；2D 跨步 DMA 将多密钥批量提速 <strong>2.48×</strong> 至 <strong>32.41 Gbps</strong>。" },
     { accent: "#10b981", tag: "SM3-HMAC + Fp256Engine v2", val: "26 项 95.60% 48-AIV UB", desc: "SM3-HMAC 达 <strong>240.3 / 216.0 Gbps</strong>（<strong>97.57% / 96.99%</strong> UB）；512-Lane 向量引擎与 Binary EGCD 驱动 SM2/SM9 最高提速 <strong>3.33×</strong>。" },
-    { accent: "#818cf8", tag: "纯 48 AIV 向量核 · 0% AIC", val: "默认 main 零依赖", desc: "<code>CANN</code> 后端仅在 48 个 AIV 向量核执行（未用 24 个 AIC 矩阵核），维护于独立 <code>origin/CANN</code>，默认 <code>main</code> 保持纯净 CUDA/CPU 构建。" },
+    { accent: "#818cf8", tag: "纯 48 AIV 向量核 · 0% AIC", val: "CANN 按需编译", desc: "v13.2 数据覆盖 48 个 AIV 向量核，未使用 24 个 AIC 矩阵核。当前主分支可单独启用 CANN。" },
   ];
   const ascEl = document.getElementById("ascendHighlights");
   if (ascEl) {
@@ -3306,12 +3306,12 @@ function renderMacaDetail(animateBars = false) {
     { accent: "#a855f7", tag: "v13.2 OptD SM4-GCM Single", val: "1,054.3 Gbps · 96.63%", desc: "52 KiB LDS fused <code>sT+sM8+sM4</code> kernel at 512 thr/AP + even 10-wave balance + overlapped HBM loads: <strong>+58.2%</strong> over BS32 (<code>666 → 1,054 Gbps</code>)." },
     { accent: "#22d3ee", tag: "v13.2 Zero-Spill Shoup4 Batch", val: "397.8 Gbps · 97.88%", desc: "Pure-ALU 4-bit GF(2<sup>128</sup>) reduction + register-resident <code>rk[32]</code> + L1 I-cache-clean looped Shoup4 lifts GCM Batch <strong>3.04×</strong> over Karatsuba (<code>130.7 → 397.8 Gbps</code>)." },
     { accent: "#10b981", tag: "SM3-HMAC & GpuWorkspace", val: "2.15 Tbps · 5.53× WS", desc: "16 KiB swizzled 128B wave64 loader drives SM3-HMAC to <strong>2,148.5 / 1,943.3 Gbps</strong>; 4-stream <code>GpuWorkspace</code> hits <strong>5.53×</strong> (SM3), <strong>1.93×</strong> (GCM 1MiB), <strong>3.82×</strong> (SM9)." },
-    { accent: "#818cf8", tag: "MACA 3.10.2 Full Parity", val: "6/6 CTest · 41/41 PASS", desc: "Zero SKIP/FAIL across all 41 compliance checks, 69-sym C99 ABI, and multi-stream soak on isolated <code>origin/MACA</code> (zero pollution on <code>main</code>)." },
+    { accent: "#818cf8", tag: "MACA 3.10.2 · v13.2", val: "6/6 CTest · 41/41 PASS", desc: "Zero SKIP/FAIL across all 41 compliance checks, 69-sym C99 ABI, and multi-stream soak on the historical MACA build." },
   ] : [
     { accent: "#a855f7", tag: "v13.2 OptD SM4-GCM 单流", val: "1,054.3 Gbps · 96.63%", desc: "52 KiB LDS 融合 <code>sT+sM8+sM4</code>（512 线程/AP）+ 10 波均匀调度 + HBM 读重叠，较初版 BS32 暴涨 <strong>+58.2%</strong>（<code>666 → 1,054 Gbps</code>）。" },
     { accent: "#22d3ee", tag: "v13.2 零溢出循环 Shoup4 批量", val: "397.8 Gbps · 97.88%", desc: "纯 ALU 4-bit GF(2<sup>128</sup>) 归约 + 零溢出 <code>rk[32]</code> + 消除 L1 I-Cache 抖动的 4 字循环 Shoup4，较 Karatsuba 提速 <strong>3.04×</strong>（<code>130.7 → 397.8 Gbps</code>）。" },
     { accent: "#10b981", tag: "SM3-HMAC 与多流工作区", val: "2.15 Tbps · WS 5.53×", desc: "16 KiB swizzled 128B wave64 协作加载推动 SM3-HMAC 达 <strong>2,148.5 / 1,943.3 Gbps</strong>；4 流 <code>GpuWorkspace</code> 达 SM3 <strong>5.53×</strong>、GCM <strong>1.93×</strong>、SM9 <strong>3.82×</strong>。" },
-    { accent: "#818cf8", tag: "MACA 3.10.2 全量对齐", val: "6/6 CTest · 41/41 PASS", desc: "41 项合规 0 SKIP/0 FAIL、69 符号 C99 ABI 与多流长测全部通过，维护于独立 <code>origin/MACA</code> 分支（<code>main</code> 零污染）。" },
+    { accent: "#818cf8", tag: "MACA 3.10.2 · v13.2", val: "6/6 CTest · 41/41 PASS", desc: "41 项合规 0 SKIP/0 FAIL、69 符号 C99 ABI 与多流长测全部通过，数据来自 v13.2 版本。" },
   ];
   const mEl = document.getElementById("macaHighlights");
   if (mEl) {

@@ -41,11 +41,17 @@ int main() {
     }
     int sm9_pass = 0, sm9_skip = 0, sm9_fail = 0;
     guomi::sm9::last_verify_counts(sm9_pass, sm9_skip, sm9_fail);
-    // Unconditional internal checks outside SM9: SM2 (7) + SM3 (7) + SM4 (10) = 24
-    const int total_pass = (all_ok ? 24 : 0) + sm9_pass;
+    // Count the groups printed by the SM2, SM3 and SM4 drivers. Ascend
+    // groups both HMAC modes together and has its own SM4 kernel checks.
+#ifdef GUOMI_ENABLE_CANN
+    constexpr int fixed_groups = 7 + 6 + 6;
+#else
+    constexpr int fixed_groups = 7 + 7 + 10;
+#endif
+    const int total_pass = (all_ok ? fixed_groups : 0) + sm9_pass;
     if (all_ok) {
         if (sm9_skip == 0) {
-            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, 0 SKIP, 0 FAIL (all 41 internal checks executed and passed)!\n",
+            printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, 0 SKIP, 0 FAIL (all reported groups passed)!\n",
                    total_pass);
         } else {
             printf("\nCOMPLIANCE SUITE SUMMARY: %d PASS, %d SKIP (VRAM-gated SM9 checks), 0 FAIL "

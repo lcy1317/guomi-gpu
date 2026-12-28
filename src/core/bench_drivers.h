@@ -50,6 +50,10 @@ void   gcm_launch_encrypt_batch_dev(const uint8_t* d_keys16, const uint8_t* d_iv
                                     const uint8_t* d_pts, uint8_t* d_cts,
                                     const size_t* d_moff, const size_t* d_mlen,
                                     uint8_t* d_tags, size_t tag_len, size_t n_msgs, int sms);
+void   gcm_launch_encrypt_batch_uniform_dev(const uint8_t* d_keys16, const uint8_t* d_ivs12,
+                                            const uint8_t* d_aads, size_t aad_len,
+                                            const uint8_t* d_pts, uint8_t* d_cts, size_t msg_len,
+                                            uint8_t* d_tags, size_t n_msgs, int sms);
 } // namespace detail
 } // namespace sm4
 

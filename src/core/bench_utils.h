@@ -1,4 +1,5 @@
 #pragma once
+#include "backend_features.h"
 
 #include <cstdint>
 #include <cstddef>
@@ -10,7 +11,9 @@
 #include <vector>
 #include <algorithm>
 #include <cerrno>
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 #include <cuda_runtime.h>
+#endif
 #if defined(__linux__)
 #include <fcntl.h>
 #include <unistd.h>
@@ -22,6 +25,7 @@ namespace guomi {
 
 static constexpr const char* GUOMI_VERSION_STR = "v15.0";
 
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 // Fatal check macro for standalone benchmarks and test harnesses only.
 #define GUOMI_CUDA_CHECK(call) do { \
     cudaError_t _e = (call); \
@@ -87,6 +91,7 @@ struct CudaBuffer {
     T* get() const { return ptr; }
     explicit operator bool() const { return ptr != nullptr; }
 };
+#endif // GUOMI_HAS_CUDA_RUNTIME
 
 inline void secure_zero(void* p, size_t len) {
     if (!p || len == 0) return;
@@ -176,16 +181,21 @@ struct GpuHwInfo {
 };
 
 inline int active_cuda_device() {
+#ifdef GUOMI_HAS_CUDA_RUNTIME
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void)cudaGetLastError();
         return 0;
     }
     return dev;
+#else
+    return 0;
+#endif
 }
 
 inline GpuHwInfo query_gpu_hw_info(int dev = -1) {
     GpuHwInfo info{};
+#ifdef GUOMI_HAS_CUDA_RUNTIME
     if (dev < 0) dev = active_cuda_device();
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
@@ -198,10 +208,28 @@ inline GpuHwInfo query_gpu_hw_info(int dev = -1) {
     } else {
         (void)cudaGetLastError();
     }
+#else
+    (void)dev;
+    auto best = BackendSelector::select_best();
+    auto d = BackendSelector::query_device(best);
+    if (d.available) {
+        info.num_sms    = d.sm_count;
+        info.cc_major   = d.compute_major;
+        info.cc_minor   = d.compute_minor;
+        info.vram_bytes = d.global_mem_bytes;
+        info.l2_bytes   = (size_t)d.l2_cache_bytes;
+        snprintf(info.name, sizeof(info.name), "%s", d.name.c_str());
+    }
+#endif
     return info;
 }
 
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_t bytes) {
+#ifdef GUOMI_ENABLE_MACA
+    (void)stream; (void)ptr; (void)bytes;
+    return;
+#else
     int dev = active_cuda_device();
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) { (void)cudaGetLastError(); return; }
@@ -220,9 +248,14 @@ inline void configure_l2_persisting_window(cudaStream_t stream, void* ptr, size_
     if (cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr) != cudaSuccess) {
         (void)cudaGetLastError();
     }
+#endif
 }
 
 inline void reset_l2_persisting_window(cudaStream_t stream) {
+#ifdef GUOMI_ENABLE_MACA
+    (void)stream;
+    return;
+#else
     cudaStreamAttrValue attr = {};
     attr.accessPolicyWindow.base_ptr = nullptr;
     attr.accessPolicyWindow.num_bytes = 0;
@@ -235,7 +268,9 @@ inline void reset_l2_persisting_window(cudaStream_t stream) {
         (void)cudaGetLastError();
     if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, 0) != cudaSuccess)
         (void)cudaGetLastError();
+#endif
 }
+#endif // GUOMI_HAS_CUDA_RUNTIME
 
 // Compute median and nearest-rank p95 from a non-empty vector of timings (milliseconds).
 inline void compute_percentiles(const std::vector<double>& samples, double& median_out, double& p95_out) {
@@ -420,6 +455,7 @@ inline bool append_bench_jsonl(const BenchLogRecord& rec) {
     return true;
 }
 
+#ifdef GUOMI_HAS_CUDA_RUNTIME
 template<typename Fn>
 inline BenchResult run_cuda_benchmark(const char* name, size_t batch_size, double total_bytes,
                                       Fn&& fn, int warmup = 5, int runs = 20, cudaStream_t stream = 0) {
@@ -479,5 +515,6 @@ inline BenchResult run_cuda_benchmark(const char* name, size_t batch_size, doubl
     res.raw_ms = std::move(ms_list);
     return res;
 }
+#endif // GUOMI_HAS_CUDA_RUNTIME
 
 } // namespace guomi

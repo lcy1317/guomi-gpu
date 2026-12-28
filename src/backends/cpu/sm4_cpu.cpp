@@ -1,3 +1,4 @@
+#include "core/backend_features.h"
 #include "guomi_gpu/sm4.h"
 #include <algorithm>
 #include <cstring>
@@ -577,7 +578,7 @@ Status sm4_gcm_decrypt_batch_cpu(const uint8_t* keys16, const uint8_t* ivs12,
     return Status::Ok;
 }
 
-#ifndef GUOMI_ENABLE_CUDA
+#ifndef GUOMI_HAS_ACCELERATOR
 bool sm4_ctr_crypt_cuda(Sm4CtrState&, const uint8_t*, uint8_t*, size_t len_bytes, bool) {
     return len_bytes == 0;
 }
