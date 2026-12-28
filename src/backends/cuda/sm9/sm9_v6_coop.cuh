@@ -572,6 +572,11 @@ void k_sm9_miller_v6(Fp12* __restrict__ d_f, const G1Affine* __restrict__ Ps,
                      const G2Affine* __restrict__ Qs, int n, int* __restrict__ d_cnt) {
     __shared__ __align__(16) uint32_t s_f[96 * 64]; // 24,576 B/block x 4 blocks = 96 KiB/SM -> FULL 8 warps/SM!
     int tid = threadIdx.x, lane = tid & 31;
+    // Keep a distinct entry block before the persistent loop so CUDA 13.2 ptxas on
+    // sm_86/sm_89 cannot sink the prologue stack adjustment (IADD3 R1, R1, -frame)
+    // across the loop backedge and leak local stack on every warp iteration.
+    if (n <= 0) return;
+    __syncthreads();
     constexpr uint64_t POS_MASK = (1ULL<<62)|(1ULL<<25)|(1ULL<<21)|(1ULL<<8)|(1ULL<<6);
     constexpr uint64_t NEG_MASK = (1ULL<<19)|(1ULL<<17)|(1ULL<<13)|(1ULL<<11)|(1ULL<<1);
     while (true) {
