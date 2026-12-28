@@ -16,7 +16,7 @@ Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-st
   - **Reusable Multi-Stream Workspace & Persistent Caching ([`benchmarks/results/v15_0_workspace_5060ti.csv`](benchmarks/results/v15_0_workspace_5060ti.csv), `bench_workspace`, 8 interleaved blocks, full per-call output verification)**: `GpuWorkspace` (dedicated `cudaStreamNonBlocking` per workspace + grow-only 256B-aligned device/pinned-host arenas + per-key 76 KiB SM4-GCM GHASH/BS32 table cache + cached SM9 `P_pub_s`/`P_pub_e` tables, zero global `cudaDeviceSynchronize()`) yields on RTX 5060 Ti: SM3 (`N=1024 × 1 KiB`) **`1.54×`** single-stream (`180.3 -> 117.2 µs/batch`) and **`3.10×`** 4-stream (`7.03M -> 21.78M op/s`; multi-stream SM3 concurrency varies with host memory/PCIe topology); **SM4-GCM (`1 MiB` single-stream AEAD)** sustains **`287.2 µs/batch`** (**`2.44×`** faster than `v13.2` `701.1 µs`, **`1.57×`** paired vs legacy `450.3 µs`) and **`2.06×`** 4-stream (`3,123 -> 6,447 op/s`, `0` steady allocs); for SM9-IBS verify (`N=64`), `v15.0`'s 8-warp `k_miller_small<true>` + 96-reg `k_small_sq40` further lowers standalone latency to `2.00 ms`, making single-stream workspace (`6.91 ms/batch`, retaining the 1-thread pairing path) `0.29×` vs standalone while **4-stream workspace still leads `1.14×`** (`32,838 -> 37,300 op/s`, `0` steady allocs, `320/320` MPK hits). The 5-op calibration profile is archived in [`benchmarks/results/v15_0_calibration_5060ti.json`](benchmarks/results/v15_0_calibration_5060ti.json).
   - **Compliance, Cross-Library & Stability Verification**: A full CUDA build registers `cpu_smoke`, `v13_engineering` (including SM2 sparse/empty span fallback, DER boundary/overlap, `511/512/513` & `2047/2048/2049` parallel CSPRNG boundaries, SM2 128–4,608 pubkey cache rotation & invalid-key rejection, SM3 `Packed32` multi-key pipelining & `>= 32 MiB` overlapping tail output checks, SM4 32 MiB+ full-duplex/segmented CTR32/CTR128 carry & exhaustion guards, dense `8,197 × 1 KiB` batch GCM tamper & rejected-record wipes, uneven GCM partitions plus `batch_workspace_size` overflow guards, SM9 30-pair cooperative block-boundary rejection bitmaps, KA `1..1024` vs `1025` 2-pass G1 overlap agreement, IBS/IBE master-key alternation & in-place switch checks, IBE decapsulation `2048/2049` cutoff & invalid tail-point/privkey exposure guards, plus first-verify MPK-hit assertions), `compliance_all` (**`41`** internal checks including RFC 8998 / Wycheproof / arbitrary IV·AAD·Tag·RUP guards), `v13_stability_soak` (4-stream multi-algorithm soak with `0` steady-state workspace pool allocs, `0 bytes` sampled free VRAM net drop, and 16-lifecycle create/destroy churn check; exits `77` = CTest `Skipped` when no GPU is visible), `integration_demo`, and `baseline_comparator_controls` (41 integrity checks including Tier-1/Tier-2 payload-byte semantics); optional targets add `gmssl_interop` ([GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d), **`24`** checks including bidirectional SM3-HMAC and SM4-GCM interop) and `openssl_diff` (OpenSSL 3.x differential suite verified under both `GUOMI_ENABLE_HOST_ASSIST=ON` and `OFF`).
 - **Host-to-Host Tier-3 Summary (RTX 5060 Ti + 20-thread Core Ultra 7 265K, `v15.0`; `OFF` = pure-CUDA `-DGUOMI_ENABLE_HOST_ASSIST=OFF` control)**: **`202.25 Gb/s`** padded 1 KiB SM3 (`OFF 159.72`), **`207.96 Gb/s`** shared-key SM3-HMAC (`OFF 162.53`) / **`187.10 Gb/s`** multi-key SM3-HMAC (`OFF 142.11`, `N=65,536 × 1 KiB`), **`162.46 Gb/s`** SM4-CTR128 (`OFF 68.94`, `64 MiB`), **`199.44 Gb/s`** SM4-ECB (`OFF 76.53`, `64 MiB`), **`137.20 / 133.32 Gb/s`** single-stream SM4-GCM encrypt/decrypt (`OFF 73.67 / 67.00`, `64 MiB`), **`111.35 / 137.69 Gb/s`** batched multi-key SM4-GCM encrypt/decrypt (`OFF 61.20 / 61.84`, `16,384 × 1 KiB`); SM2 & SM9 execute **strictly on GPU**: **`19.68M op/s`** SM2 64B raw signing (**`1.27×`**, Sign+DER **`16.11M op/s`** = **`1.21×`**, `N=1` `178 µs`), **`17.80M op/s`** SM2 verification (**`1.18×`**, DER+Verify **`16.91M op/s`** = **`1.15×`**, `N=1` `607 µs`), **`6.59M op/s`** SM9-IBS KeyGen (**`1.05×`**, `N=1` **`142 µs`**), **`911.2K op/s`** SM9-IBS Sign (`OFF 975.0K`, `N=1` `0.86 ms`), **`494.2K op/s`** SM9-IBS Verify (**`1.10×`**, `N=1` **`1.95 ms`** = **`1.14×`**), **`1.58M op/s`** SM9-IBE Encap (`1.02×`, `N=1` **`0.41 ms`**), **`506.0K op/s`** SM9-IBE Decap (**`1.17×`**, `N=1` **`2.03 ms`** = **`1.21×`**), **`4.30M op/s`** SM9-KA MsgExch (`1.03×`, `N=1` **`192 µs`**), **`342.9K / 346.0K op/s`** SM9-KA SKeyGen (**`1.06× / 1.06×`**, `N=1` **`2.19 / 2.18 ms`** = **`1.21× / 1.22×`**), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 first median crossover at **`N=256–512`** (`33/33` GPU wins at `N=512`) peaking at **`4.22×`** (`N=16,384`) on an Intel Core Ultra 7 265K host.
-- **14-Accelerator Matrix & Dual-Frontend Dashboard (RTX 5060 Ti `v15.0` · Other 13 Accelerators `v13.2`)**: 408 verified rows across 12 NVIDIA GPUs (`sm_86`–`sm_120`; `204` Tier-1 primitive rows + `204` Tier-2 device-resident scheme/AEAD/HMAC rows, with bare-metal **RTX 5060 Ti updated to `v15.0`** and the other 11 NVIDIA GPUs honestly retaining `v13.2`), **Huawei Ascend 910B2** (28 verified 10-run rows on the dedicated `CANN` branch `v13.2`, utilizing only the 48 AIV vector cores with 0% AIC matrix-core usage, **95.60%** 26-op measured-UB empirical roofline mean including SM3-HMAC `97.57% / 96.99%` UB plus SM4-GCM `125.45 / 32.41 Gbps`), and **MetaX C550** (34 verified 10-run rows on the dedicated `MACA` branch `v13.2`, **94.89%** 26-op first-principles silicon roofline mean with **97.26%** SM4-GCM mean — **14 accelerators / 470 verified rows** in the interactive dashboard) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 Report (`CANN` branch)](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_2_ascend910b2_report.md) · [MetaX C550 Report (`MACA` branch)](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_2_metax_c550_report.md).
+- **14-Accelerator Matrix & Dual-Frontend Dashboard (All 12 NVIDIA GPUs `v15.0` · Ascend 910B2 / MetaX C550 `v13.2`)**: 408 verified rows across all **12 NVIDIA GPUs** (`sm_86`–`sm_120`; `204` Tier-1 primitive rows + `204` Tier-2 device-resident scheme/AEAD/HMAC rows — **all 12 freshly measured and verified on `v15.0`**, reaching **1,057.9M op/s** SM2 Sign, **12,085.4 Gbps** SM3 Multi-Block, and **6.57M op/s** Pairing on RTX 5090, and **5.89×–34.29×** [Pairing **6.00×**] vs GAPS Table 4 on an identical RTX 3080; full-fleet validation also caught and fixed a CUDA 13.2 `sm_86`/`sm_89` `ptxas` prologue stack-sinking codegen bug in `k_sm9_miller_v6`), **Huawei Ascend 910B2** (28 verified 10-run rows on the dedicated `CANN` branch `v13.2`, utilizing only the 48 AIV vector cores with 0% AIC matrix-core usage, **95.60%** 26-op measured-UB empirical roofline mean including SM3-HMAC `97.57% / 96.99%` UB plus SM4-GCM `125.45 / 32.41 Gbps`), and **MetaX C550** (34 verified 10-run rows on the dedicated `MACA` branch `v13.2`, **94.89%** 26-op first-principles silicon roofline mean with **97.26%** SM4-GCM mean — **14 accelerators / 470 verified rows** in the interactive dashboard) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 Report (`CANN` branch)](https://github.com/lcy1317/guomi-gpu/blob/CANN/benchmarks/results/v13_2_ascend910b2_report.md) · [MetaX C550 Report (`MACA` branch)](https://github.com/lcy1317/guomi-gpu/blob/MACA/benchmarks/results/v13_2_metax_c550_report.md).
 
 ---
 
@@ -176,28 +176,28 @@ All 90 per-process records (3 independent processes × 30 rows) are archived in 
 - **Paired CPU-vs-GPU SM3 Crossover ([`benchmarks/results/v13_1_paired_sm3_5060ti.csv`](benchmarks/results/v13_1_paired_sm3_5060ti.csv), 1,287 rows = 3 processes × 13 batches × 11 reps × 3 methods on RTX 5060 Ti + Core Ultra 7 265K, 8 P-core OpenMP threads `0–7` via `OMP_PROC_BIND=close`, `OMP_WAIT_POLICY=ACTIVE`, OpenSSL 3.0.13)**: Crossover brackets compare median CPU and GPU latencies; speedups report the median of the 33 within-trial `CPU_us / GPU_us` ratios. 8-thread OpenSSL is faster for `N <= 256` (`68.7 µs` vs `112.8 µs` at `N=256`, GPU wins `0/33`); first median crossover occurs at **`N=256–512`** (`132.5 µs` GPU vs `140.9 µs` CPU at `N=512`, GPU wins **`33/33`**, median paired ratio `1.06×`); at `N >= 512`, GPU wins `33/33` (`1.72×` at `N=1,024`). The largest observed median paired speedup over 8-thread OpenSSL in this `v13.1` dataset is **`4.22×` at `N=16,384`** (`1.02 ms` GPU vs `4.26 ms` CPU; `30.67×` vs 1-thread CPU), sustaining `2.95×` vs 8-thread (`21.63×` vs 1-thread) at `N=65,536`.
 - **Batch-Latency Sweep & SM9 Thresholds ([`benchmarks/results/v13_1_batch_sweep_5060ti.csv`](benchmarks/results/v13_1_batch_sweep_5060ti.csv) + raw per-call samples [`v13_1_batch_sweep_raw_5060ti.csv`](benchmarks/results/v13_1_batch_sweep_raw_5060ti.csv))**: SM2 64B signing rises from `293.3 µs` (`N=1`, p95 `297.9 µs`) to `579.5 µs` (`N=4,096`, p95 `585.9 µs`, `0.14 µs/msg` amortized). SM9-IBS signing drops from `10.19 ms` (`N=15`) to `8.54 ms` (`N=16`, `-16.2%`) coinciding with transient GT table activation at `n=16`, and remains flat across `N=31 -> 32` (`8.55 ms`).
 
-### 2.2 Tier-1 & AEAD/MAC Comparisons on RTX 3080 (10 GB, `sm_86`, 68 SMs, `v13.2`)
+### 2.2 Tier-1 & AEAD/MAC Comparisons on RTX 3080 (10 GB, `sm_86`, 68 SMs, `v15.0`)
 
-The GAPS paper (*Cybersecurity* 2024, Table 3–4) evaluated SM9 primitives on an **RTX 3080 (10 GB, 68 SMs)**. On a 10 GB RTX 3080 (`< 11,264 MiB` total VRAM), OpenSMX automatically executes **`G1 w=22`** (705 MiB), **`G2 w=22`** (768 MiB), and **`GT25`** (4.51 GiB when `>= 6,500 MiB` = `6.35 GiB` free VRAM; otherwise `GT22`, 1.125 GiB). The table below comes from our `v13.2` matrix [`guomi_v12_gpu_matrix.csv`](benchmarks/results/guomi_v12_gpu_matrix.csv) (Vast.ai Spain, 320W), separating **published literature values on the same GPU model** (GAPS Table 4) from **verified same-GPU-model open-source baselines**, and withholding ratios when workloads or cipher modes differ (such as 1 KiB `SM3 Multi-Block`, SM3-HMAC, and SM4-GCM):
+The GAPS paper (*Cybersecurity* 2024, Table 3–4) evaluated SM9 primitives on an **RTX 3080 (10 GB, 68 SMs)**. On a 10 GB RTX 3080 (`< 11,264 MiB` total VRAM), OpenSMX automatically executes **`G1 w=22`** (705 MiB), **`G2 w=22`** (768 MiB), and **`GT25`** (4.51 GiB when `>= 6,500 MiB` = `6.35 GiB` free VRAM; otherwise `GT22`, 1.125 GiB). The table below comes from our `v15.0` matrix [`guomi_v12_gpu_matrix.csv`](benchmarks/results/guomi_v12_gpu_matrix.csv) (Vast.ai Quebec, CA, 320W), separating **published literature values on the same GPU model** (GAPS Table 4) from **verified same-GPU-model open-source baselines**, and withholding ratios when workloads or cipher modes differ (such as 1 KiB `SM3 Multi-Block`, SM3-HMAC, and SM4-GCM):
 
-| Operator (Actual RTX 3080 Path) | Reference Baseline (Scope) | **OpenSMX `v13.2` Measured (RTX 3080)** | Ratio | Latency (ms) | CV |
+| Operator (Actual RTX 3080 Path) | Reference Baseline (Scope) | **OpenSMX `v15.0` Measured (RTX 3080)** | Ratio | Latency (ms) | CV |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **SM9 Pairing `e(P1, P2)`** *(Coop3)* | 158,991.15 op/s *(GAPS T4, literature)* | **898,851 op/s** | **5.65×** | 232.40 | 0.060% |
-| **SM9 G1 PM (GLV)** | 2,585,630.99 op/s *(GAPS T4, literature)* | **15,105,871 op/s** | **5.84×** | 27.66 | 0.057% |
-| **SM9 G1 fixed PM (`w=22`, 705 MiB)** | 26,870,530.82 op/s *(GAPS T4, literature)* | **197,082,495 op/s** | **7.33×** | 12.01 | 0.050% |
-| **SM9 G2 PM (GLS)** | 633,402.68 op/s *(GAPS T4, literature)* | **5,489,836 op/s** | **8.67×** | 76.10 | 0.046% |
-| **SM9 G2 fixed PM (`w=22`, 768 MiB)** | 5,189,675.14 op/s *(GAPS T4, literature)* | **62,837,527 op/s** | **12.11×** | 28.81 | 11.504% |
-| **SM9 GT Exp (GLS)** | 313,821.32 op/s *(GAPS T4, literature)* | **3,955,284 op/s** | **12.60×** | 52.81 | 1.490% |
-| **SM9 GT fixed Exp (`GT25`, 4.51 GiB)** | 936,094.84 op/s *(GAPS T4, literature)* | **29,359,212 op/s** | **31.36×** | 30.83 | 0.152% |
-| **SM2 Digest Sign (`w=24`, 5.00 GiB)** | 8,211,450.5 op/s *(gECC, same-model baseline)* | **289,101,904 op/s** | **35.21×** | 15.41 | 0.360% |
-| **SM2 Fixed PMul (`w=24`)** | 8,279,557.5 op/s *(gECC, same-model baseline)* | **282,493,472 op/s** | **34.12×** | 15.78 | 0.089% |
-| **SM2 Verify (`0-inv`)** | 3,081,098.4 op/s *(gECC, same-model baseline)* | **11,288,593 op/s** | **3.66×** | 49.35 | 0.578% |
-| **SM2 Unknown PMul** | 4,615,493.8 op/s *(gECC, same-model baseline)* | **11,848,658 op/s** | **2.57×** | 94.03 | 0.364% |
-| **SM3 64B Block (64 MiB)** | 252.01 Gbps *(firefrogliu 64B, same-model baseline)* | **2,713.14 Gbps** | **10.77×** | 0.198 | 0.662% |
-| **SM3 Multi-Block (425 MiB)** | — *(1 KiB multi-block differs from 64B baseline)* | **3,056.20 Gbps** | — | 1.167 | 0.172% |
-| **SM3-HMAC Shared / Multi (1 KiB)** *(T2)* | — *(no matched-scope CUDA HMAC baseline)* | **2,705.80 / 2,471.86 Gbps** | — | 0.794 / 0.869 | 1.854% / 0.465% |
-| **SM4-CTR (0-BC 32KB)** | 1,203.32 Gbps *(caixianzhang CTR, same-model baseline)* | **1,722.17 Gbps** | **1.43×** | 0.538 | 0.287% |
-| **SM4-GCM Single / Batch (AEAD)** *(T2)* | — *(includes GHASH; mode differs from CTR)* | **1,435.22 / 638.60 Gbps** | — | 0.646 / 0.841 | 1.184% / 0.161% |
+| **SM9 Pairing `e(P1, P2)`** *(Coop3)* | 158,991.15 op/s *(GAPS T4, literature)* | **953,873 op/s** | **6.00×** | 219.00 | 0.064% |
+| **SM9 G1 PM (GLV)** | 2,585,630.99 op/s *(GAPS T4, literature)* | **15,234,623 op/s** | **5.89×** | 27.42 | 0.099% |
+| **SM9 G1 fixed PM (`w=22`, 705 MiB)** | 26,870,530.82 op/s *(GAPS T4, literature)* | **198,329,864 op/s** | **7.38×** | 11.94 | 1.053% |
+| **SM9 G2 PM (GLS)** | 633,402.68 op/s *(GAPS T4, literature)* | **4,848,194 op/s** | **7.65×** | 86.17 | 0.040% |
+| **SM9 G2 fixed PM (`w=22`, 768 MiB)** | 5,189,675.14 op/s *(GAPS T4, literature)* | **60,977,510 op/s** | **11.75×** | 29.69 | 6.052% |
+| **SM9 GT Exp (GLS)** | 313,821.32 op/s *(GAPS T4, literature)* | **4,060,065 op/s** | **12.94×** | 51.45 | 0.205% |
+| **SM9 GT fixed Exp (`GT25`, 4.51 GiB)** | 936,094.84 op/s *(GAPS T4, literature)* | **32,098,784 op/s** | **34.29×** | 28.20 | 0.234% |
+| **SM2 Digest Sign (`w=24`, 5.00 GiB)** | 8,211,450.5 op/s *(gECC, same-model baseline)* | **294,237,143 op/s** | **35.83×** | 15.15 | 0.070% |
+| **SM2 Fixed PMul (`w=24`)** | 8,279,557.5 op/s *(gECC, same-model baseline)* | **284,310,764 op/s** | **34.34×** | 15.67 | 0.053% |
+| **SM2 Verify (`0-inv`)** | 3,081,098.4 op/s *(gECC, same-model baseline)* | **11,319,903 op/s** | **3.67×** | 49.21 | 1.159% |
+| **SM2 Unknown PMul** | 4,615,493.8 op/s *(gECC, same-model baseline)* | **11,869,773 op/s** | **2.57×** | 93.86 | 0.518% |
+| **SM3 64B Block (64 MiB)** | 252.01 Gbps *(firefrogliu 64B, same-model baseline)* | **2,650.47 Gbps** | **10.52×** | 0.203 | 0.313% |
+| **SM3 Multi-Block (425 MiB)** | — *(1 KiB multi-block differs from 64B baseline)* | **3,052.49 Gbps** | — | 1.168 | 2.333% |
+| **SM3-HMAC Shared / Multi (1 KiB)** *(T2)* | — *(no matched-scope CUDA HMAC baseline)* | **2,672.23 / 2,391.28 Gbps** | — | 0.804 / 0.898 | 0.080% / 0.054% |
+| **SM4-CTR (0-BC 32KB)** | 1,203.32 Gbps *(caixianzhang CTR, same-model baseline)* | **1,904.36 Gbps** | **1.58×** | 0.487 | 0.098% |
+| **SM4-GCM Single / Batch (AEAD)** *(T2)* | — *(includes GHASH; mode differs from CTR)* | **1,516.88 / 780.31 Gbps** | — | 0.611 / 0.688 | 0.415% / 0.238% |
 
 > **Scope Notes**: (1) Tier-1 SM2 digest signing uses pre-generated device digests/nonces, a 5.00 GiB (5,124 MiB) `w=24` fixed table, and reused key-dependent inverses (see Section 2.1 for host-to-host message signing). (2) `caixianzhang/SM4-GCM` was benchmarked on its shared-memory SM4-CTR kernel (without GHASH). (3) Historical third-party opponent commit hashes from the `v12.0` RTX 3080 campaign were not archived at that time; for fully replayable comparisons, use Section 2.1 and `bench_crossover`.
 
@@ -226,42 +226,42 @@ On our 16 GB RTX 5060 Ti (`sm_120`, 36 SMs, CUDA 13.2.78; host Intel Core Ultra 
 
 ---
 
-## 3. Single-GPU Measurements Across 12 NVIDIA GPU Models (`sm_86`–`sm_120` · RTX 5060 Ti `v15.0` / Other 11 `v13.2`)
+## 3. Single-GPU Measurements Across 12 NVIDIA GPU Models (`sm_86`–`sm_120` · All 12 GPUs `v15.0`)
 
 - **Full Dataset & Dual-Frontend Dashboard**: **[Live Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [408-Row Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [`docs/index.html`](docs/index.html)
-- **Measurement Scope**: Across the 12 NVIDIA GPUs (`408` verified rows = `204` Tier-1 primitive rows + `204` Tier-2 device-resident scheme/AEAD/HMAC rows), bare-metal **RTX 5060 Ti is freshly measured on `v15.0` across all 34 ops**, while the other 11 NVIDIA GPUs (6 bare-metal + 5 cloud instances) honestly retain their `v13.2` measurements and version tags. Per-SM throughput varies across cards and hosts due to boost clocks, power caps, and memory bandwidth; always pass `--json` to archive full hardware metadata and raw per-run timings.
+- **Measurement Scope**: All **12 NVIDIA GPUs** (7 bare-metal + 5 cloud instances; `408` verified rows = `204` Tier-1 primitive rows + `204` Tier-2 device-resident scheme/AEAD/HMAC rows) are freshly measured and verified on **`v15.0`** across all 34 operators (incorporating the `sm_86`/`sm_89` `k_sm9_miller_v6` `ptxas` prologue stack-guard fix audited across all 6 CUDA architectures). Per-SM throughput varies across cards and hosts due to boost clocks, power caps, and memory bandwidth; always pass `--json` to archive full hardware metadata and raw per-run timings.
 
 | GPU Model | Environment | Arch / SMs / VRAM | SM3 Multi | SM4-CTR Best | SM2 Digest Sign | SM2 Verify | SM9 Pairing | SM9-IBS Verify (cached / Full) |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **RTX 3080** | Vast.ai (320W) | `sm_86` · 68 · 10GB | **3,056.2 Gbps** | **1,722.2 Gbps** | **289.1M** | **11.29M** | **0.90M** | **0.89M** / `0.83M` |
-| **RTX 4060 Ti** | Bare-Metal | `sm_89` · 34 · 8GB | **1,321.9 Gbps** | **1,028.3 Gbps** | **134.1M** | **7.14M** | **0.93M** | **0.88M** / `0.86M` |
-| **RTX 4070 SUPER** | Bare-Metal | `sm_89` · 56 · 12GB | **3,527.1 Gbps** | **1,748.2 Gbps** | **273.8M** | **14.36M** | **1.84M** | **1.75M** / `1.70M` |
-| **RTX 4080 SUPER** | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,800.0 Gbps** | **2,525.5 Gbps** | **367.2M** | **19.63M** | **2.47M** | **2.37M** / `2.28M` |
-| **RTX 4090** | Bare-Metal | `sm_89` · 128 · 24GB | **6,900.3 Gbps** | **3,674.7 Gbps** | **531.9M** | **29.99M** | **3.90M** | **3.73M** / `3.57M` |
-| **RTX 5060** | Bare-Metal | `sm_120` · 30 · 8GB | **2,245.7 Gbps** | **1,237.1 Gbps** | **224.9M** | **9.08M** | **1.18M** | **1.12M** / `1.08M` |
-| **RTX 5060 Ti** *(v15.0)* | Bare-Metal | `sm_120` · 36 · 16GB | **2,870.1 Gbps** | **1,624.1 Gbps** | **279.5M** | **11.32M** | **1.53M** | **1.45M** / `1.41M` |
-| **RTX 5070** | Vast.ai (180W) | `sm_120` · 48 · 12GB | **3,546.1 Gbps** | **1,979.2 Gbps** | **341.8M** | **14.32M** | **1.86M** | **1.76M** / `1.71M` |
-| **RTX 5070 Ti** | Bare-Metal | `sm_120` · 70 · 16GB | **5,167.1 Gbps** | **2,829.9 Gbps** | **479.0M** | **20.58M** | **2.69M** | **2.54M** / `2.47M` |
-| **RTX 5080** | Bare-Metal | `sm_120` · 84 · 16GB | **5,663.7 Gbps** | **3,189.4 Gbps** | **516.4M** | **23.13M** | **2.99M** | **2.85M** / `2.76M` |
-| **RTX 5090** | Vast.ai (520W) | `sm_120` · 170 · 32GB | **11,235.4 Gbps** | **6,266.2 Gbps** | **934.9M** | **45.97M** | **6.15M** | **5.82M** / `5.61M` |
-| **B200** | Vast.ai (1000W) | `sm_100` · 148 · 178GB | **8,255.6 Gbps** | **4,530.7 Gbps** | **753.2M** | **24.05M** | **3.45M** | **3.30M** / `3.20M` |
+| **RTX 3080** | Vast.ai (320W) | `sm_86` · 68 · 10GB | **3,052.5 Gbps** | **1,904.4 Gbps** | **294.2M** | **11.32M** | **0.95M** | **0.93M** / `0.91M` |
+| **RTX 4060 Ti** | Bare-Metal | `sm_89` · 34 · 8GB | **1,326.2 Gbps** | **964.0 Gbps** | **127.6M** | **7.06M** | **0.93M** | **0.88M** / `0.86M` |
+| **RTX 4070 SUPER** | Bare-Metal | `sm_89` · 56 · 12GB | **3,527.3 Gbps** | **1,726.8 Gbps** | **278.5M** | **14.40M** | **1.87M** | **1.78M** / `1.74M` |
+| **RTX 4080 SUPER** | Vast.ai (320W) | `sm_89` · 80 · 16GB | **4,811.8 Gbps** | **2,522.8 Gbps** | **372.1M** | **18.95M** | **2.42M** | **2.31M** / `2.25M` |
+| **RTX 4090** | Bare-Metal | `sm_89` · 128 · 24GB | **6,909.0 Gbps** | **3,628.2 Gbps** | **540.1M** | **30.08M** | **4.02M** | **3.85M** / `3.68M` |
+| **RTX 5060** | Bare-Metal | `sm_120` · 30 · 8GB | **2,240.3 Gbps** | **1,354.3 Gbps** | **230.1M** | **9.08M** | **1.23M** | **1.16M** / `1.13M` |
+| **RTX 5060 Ti** | Bare-Metal | `sm_120` · 36 · 16GB | **2,870.1 Gbps** | **1,624.1 Gbps** | **279.5M** | **11.32M** | **1.53M** | **1.45M** / `1.41M` |
+| **RTX 5070** | Vast.ai (180W) | `sm_120` · 48 · 12GB | **3,571.6 Gbps** | **2,156.9 Gbps** | **352.9M** | **14.54M** | **1.96M** | **1.86M** / `1.80M` |
+| **RTX 5070 Ti** | Bare-Metal | `sm_120` · 70 · 16GB | **5,198.2 Gbps** | **3,054.3 Gbps** | **492.5M** | **20.64M** | **2.83M** | **2.68M** / `2.59M` |
+| **RTX 5080** | Bare-Metal | `sm_120` · 84 · 16GB | **5,721.7 Gbps** | **3,446.9 Gbps** | **546.5M** | **23.32M** | **3.16M** | **3.00M** / `2.90M` |
+| **RTX 5090** | Vast.ai (575W) | `sm_120` · 170 · 32GB | **12,085.4 Gbps** | **5,876.3 Gbps** | **1,057.9M** | **47.63M** | **6.57M** | **6.26M** / `6.01M` |
+| **B200** | Vast.ai (1000W) | `sm_100` · 148 · 178GB | **8,232.8 Gbps** | **4,924.9 Gbps** | **756.1M** | **24.03M** | **3.61M** | **3.45M** / `3.34M` |
 
-**12 NVIDIA GPUs AEAD / HMAC & Full-Message 1 KiB Measurements (Tier-2, 10-Run Means, Gbps · RTX 5060 Ti `v15.0` / Other 11 `v13.2`)**:
+**12 NVIDIA GPUs AEAD / HMAC & Full-Message 1 KiB Measurements (Tier-2, 10-Run Means, Gbps · All 12 GPUs `v15.0`)**:
 
 | GPU Model | SM3 Full-Msg (1 KiB) | SM3-HMAC Shared (1 KiB) | SM3-HMAC Multi (1 KiB) | SM4-GCM Single-Stream | SM4-GCM Batch (1 KiB) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **RTX 3080** | **2,767.0** | **2,705.8** | **2,471.9** | **1,435.2** | **638.6** |
-| **RTX 4060 Ti** | **1,189.2** | **1,184.1** | **1,125.4** | **693.0** | **509.3** |
-| **RTX 4070 SUPER** | **3,386.9** | **3,232.2** | **2,966.7** | **1,599.6** | **752.0** |
-| **RTX 4080 SUPER** | **4,550.6** | **4,417.3** | **4,148.2** | **2,331.0** | **1,013.4** |
-| **RTX 4090** | **6,372.7** | **6,010.2** | **5,712.3** | **3,300.2** | **1,466.4** |
-| **RTX 5060** | **1,929.8** | **1,781.8** | **1,640.4** | **996.2** | **535.5** |
-| **RTX 5060 Ti** *(v15.0)* | **2,552.1** | **2,435.8** | **2,169.3** | **1,303.1** | **780.0** |
-| **RTX 5070** | **3,132.5** | **2,951.6** | **2,710.8** | **1,559.7** | **797.5** |
-| **RTX 5070 Ti** | **4,465.1** | **4,179.0** | **3,875.8** | **2,200.9** | **1,110.8** |
-| **RTX 5080** | **4,939.8** | **4,640.4** | **4,329.6** | **2,524.3** | **1,119.2** |
-| **RTX 5090** | **9,407.2** | **8,945.0** | **8,373.4** | **4,888.3** | **2,078.1** |
-| **B200** | **7,215.1** | **6,847.5** | **6,084.5** | **2,724.9** | **1,431.7** |
+| **RTX 3080** | **2,775.9** | **2,672.2** | **2,391.3** | **1,516.9** | **780.3** |
+| **RTX 4060 Ti** | **1,250.1** | **1,140.2** | **1,200.6** | **660.6** | **632.6** |
+| **RTX 4070 SUPER** | **3,386.8** | **3,253.4** | **2,962.6** | **1,549.5** | **877.1** |
+| **RTX 4080 SUPER** | **4,520.5** | **4,332.6** | **4,031.0** | **2,260.8** | **1,364.4** |
+| **RTX 4090** | **6,355.4** | **5,992.1** | **5,744.2** | **3,299.6** | **1,601.7** |
+| **RTX 5060** | **1,940.1** | **1,830.6** | **1,648.9** | **1,065.9** | **647.5** |
+| **RTX 5060 Ti** | **2,552.1** | **2,435.8** | **2,169.3** | **1,303.1** | **780.0** |
+| **RTX 5070** | **3,182.7** | **3,070.8** | **2,667.9** | **1,682.0** | **1,044.8** |
+| **RTX 5070 Ti** | **4,515.8** | **4,395.5** | **3,923.3** | **2,358.2** | **1,367.1** |
+| **RTX 5080** | **4,996.3** | **4,864.3** | **4,390.1** | **2,734.0** | **1,502.1** |
+| **RTX 5090** | **9,821.7** | **9,726.9** | **8,805.7** | **4,970.6** | **2,257.6** |
+| **B200** | **7,181.3** | **6,824.6** | **6,027.8** | **2,993.5** | **1,708.9** |
 
 ### 3.1 Huawei Ascend 910B2 NPU (Dedicated `CANN` Branch · AIV Vector-Core Implementation · `v13.2`)
 
