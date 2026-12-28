@@ -3,6 +3,7 @@
 #include "core/workspace_internal.h"
 #include "sm2_dev.cuh"
 #include <cuda/atomic>
+#include <atomic>
 #include <cuda.h>
 #include <mutex>
 #if defined(GUOMI_SM2_SIGNED_WINDOWS)
@@ -14,7 +15,6 @@
 #include <new>
 #include <vector>
 #if defined(__linux__) && defined(__x86_64__) && !defined(__CUDA_ARCH__)
-#include <atomic>
 #include <chrono>
 #include <pthread.h>
 #include <sched.h>
@@ -28,7 +28,8 @@ namespace sm2 {
 // For a window b starting at bit p, use (2*b + 1 - 2^width)*2^(p-1).
 // The offsets telescope to 2^(tail-1) - 2^255; the low table compensates.
 // Thus every high digit is odd and nonzero. Sign selection is branchless.
-static __device__ __noinline__ void sm2_api_mul_g_w(Jac& R, const U256& k) {
+template<bool split_sum = false>
+static __device__ __noinline__ void sm2_api_mul_g_w(Jac& R, const U256& k, bool high = false) {
     constexpr int width = SM2_API_G_WIDTH;
     constexpr int windows = 255 / width;
     constexpr int tail = 256 - windows * width;
@@ -36,9 +37,14 @@ static __device__ __noinline__ void sm2_api_mul_g_w(Jac& R, const U256& k) {
     constexpr unsigned low_rows = 1u << tail;
     static_assert(sizeof(SM2_API_G) / sizeof(Affine) == low_rows + windows * rows);
 
-    jac_from_aff(R, ldg_aff(SM2_API_G + (k.v[0] & (low_rows - 1u))));
+    constexpr int split = windows / 2;
+    // Only the lower half gets the compensating low table entry.
+    const int first = split_sum && high ? split : 0;
+    const int last = split_sum && !high ? split : windows;
+    if (first) jac_set_inf(R);
+    else jac_from_aff(R, ldg_aff(SM2_API_G + (k.v[0] & (low_rows - 1u))));
     #pragma unroll 1
-    for (int i = 0; i < windows; ++i) {
+    for (int i = first; i < last; ++i) {
         const unsigned b = get_bits(k, tail + i * width, width);
         const unsigned mask = (b >> (width - 1)) - 1u;
         const unsigned idx = (b ^ mask) & (rows - 1u);
@@ -320,6 +326,102 @@ __global__ void k_sm2_prepare_messages(
     else sm2_msg_digest_items(pub64, ids, id_span, msgs, msg_span, dgst32_out, n, tid, stride);
 }
 
+// A checked nonce point and a pending status enter this function.
+// Keep the retry flag set unless both signature components are valid.
+template<bool prepared>
+static __device__ __forceinline__ void sm2_finish_signature(
+        size_t idx, const U256& dA, const U256& k, const U256& X, const U256& Z,
+        const uint8_t* dgst32, uint8_t* sig64, uint8_t* need_retry) {
+    U256 zi, z2, x1_m, x1;
+    fp_inv_ct(zi, Z); fp_sqr(z2, zi); fp_mul(x1_m, X, z2); fp_from_mont(x1, x1_m);
+    U256 e, one = {{1u}};
+    u256_from_be_dev(e, dgst32 + idx * 32u);
+    if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, U256{});
+    if (!u256_lt_const(x1, DC_SM2_N)) fn_add(x1, x1, U256{});
+    U256 r, rk;
+    fn_add(r, e, x1);
+    fn_add(rk, r, k);
+    if (u256_is_zero(r) || u256_is_zero(rk)) return;
+
+    // s = (k + r) / (1 + dA) - r (mod n). Reuse the checked sum rk.
+    U256 inv1d_r2 = dA, q_r, q, s;
+    if (!prepared) {
+        U256 dA1;
+        fn_add(dA1, dA, one);
+        fn_inv_divsteps2(inv1d_r2, dA1);  // inverse scaled by R^2
+    }
+    fn_mul(q_r, inv1d_r2, rk);
+    fn_mul(q, q_r, one);             // convert quotient from Montgomery form
+    fn_sub(s, q, r);
+    if (u256_is_zero(s)) return;
+    u256_to_be_dev(sig64 + idx * 64,      r);
+    u256_to_be_dev(sig64 + idx * 64 + 32, s);
+    need_retry[idx] = 0u;
+}
+
+#if defined(GUOMI_SM2_SIGNED_WINDOWS)
+// Four warp groups prepare the private key, hash the message and compute
+// the two independent halves of [k]G. The readers erase the shared half
+// before any return. All threads, including a partial tile, hit the barrier.
+template<int Tile>
+__global__ __launch_bounds__(4 * Tile)
+void k_sm2_sign_messages(const uint8_t* __restrict__ pub64, const uint8_t* __restrict__ ids,
+                         Sm2DeviceSpans id_span, const uint8_t* __restrict__ msgs, Sm2DeviceSpans msg_span,
+                         uint8_t* __restrict__ digest, uint8_t* __restrict__ priv32,
+                         const uint8_t* __restrict__ k32, uint8_t* __restrict__ sig64,
+                         uint8_t* __restrict__ need_retry, size_t n) {
+    const unsigned role = threadIdx.x / Tile;
+    const unsigned lane = threadIdx.x % Tile;
+    const bool high = role == 3;
+    const size_t idx = size_t(blockIdx.x) * Tile + lane;
+    __shared__ volatile uint32_t scratch[25][Tile];
+    U256 k;
+    Jac part;
+    bool valid = false;
+    if (idx < n) {
+        if (role == 0) {
+            sm2_prepare_items(priv32, need_retry, n, idx, n);
+        } else if (role == 1) {
+            sm2_msg_digest_items(pub64, ids, id_span, msgs, msg_span, digest, n, idx, n);
+        } else {
+            u256_from_be_dev(k, k32 + idx * 32u);
+            valid = !u256_is_zero(k) && u256_lt_const(k, DC_SM2_N);
+            if (valid) sm2_api_mul_g_w<true>(part, k, high);
+        }
+    }
+    if (valid && high) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            scratch[i][lane] = part.X.v[i];
+            scratch[i+8][lane] = part.Y.v[i];
+            scratch[i+16][lane] = part.Z.v[i];
+        }
+        scratch[24][lane] = unsigned(part.inf);
+    }
+    __syncthreads();
+    if (valid && !high) {
+        Jac other;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            other.X.v[i] = scratch[i][lane];
+            other.Y.v[i] = scratch[i+8][lane];
+            other.Z.v[i] = scratch[i+16][lane];
+        }
+        other.inf = scratch[24][lane] != 0u;
+        #pragma unroll
+        for (int i = 0; i < 25; ++i) scratch[i][lane] = 0;
+        if (need_retry[idx] != 1u) return;
+        U256 X, Z;
+        bool infinity = false;
+        sm2_add_jac_w_xonly(X, Z, infinity, part, other);
+        if (infinity || u256_is_zero(Z)) return;
+        U256 inverse;
+        u256_from_be_dev(inverse, priv32 + idx * 32u);
+        sm2_finish_signature<true>(idx, inverse, k, X, Z, digest, sig64, need_retry);
+    }
+}
+#endif
+
 template<bool prepared>
 __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
                                const uint8_t* __restrict__ dgst32,
@@ -330,38 +432,15 @@ __global__ void k_sm2_sign_api(const uint8_t* __restrict__ priv32,
     size_t stride = (size_t)gridDim.x * blockDim.x;
     for (size_t idx = tid; idx < n; idx += stride) {
         if (need_retry[idx] != 1u) continue;
-        U256 dA, e, k, one = {{1u,0,0,0,0,0,0,0}}, zero = {{0,0,0,0,0,0,0,0}};
+        U256 dA, k;
         u256_from_be_dev(dA, priv32 + idx * 32);
         if (!prepared && !sm2_sign_key_valid(dA)) { need_retry[idx] = 2u; continue; }
-        u256_from_be_dev(e, dgst32 + idx * 32);
-        u256_from_be_dev(k, k32    + idx * 32);
-        if (!u256_lt_const(e, DC_SM2_N)) fn_add(e, e, zero);
+        u256_from_be_dev(k, k32 + idx * 32);
         if (u256_is_zero(k) || !u256_lt_const(k, DC_SM2_N)) { need_retry[idx] = 1u; continue; }
 
         Jac R; sm2_api_mul_g_w(R, k);
         if (R.inf) { need_retry[idx] = 1u; continue; }
-        U256 zi, z2, x1_m, x1;
-        fp_inv_ct(zi, R.Z); fp_sqr(z2, zi); fp_mul(x1_m, R.X, z2); fp_from_mont(x1, x1_m);
-        if (!u256_lt_const(x1, DC_SM2_N)) fn_add(x1, x1, zero);
-        U256 r, rk;
-        fn_add(r, e, x1);
-        fn_add(rk, r, k);
-        if (u256_is_zero(r) || u256_is_zero(rk)) { need_retry[idx] = 1u; continue; }
-
-        // s = (k + r) / (1 + dA) - r (mod n). Reuse the checked sum rk.
-        U256 inv1d_r2 = dA, q_r, q, s;
-        if (!prepared) {
-            U256 dA1;
-            fn_add(dA1, dA, one);
-            fn_inv_divsteps2(inv1d_r2, dA1);  // inverse scaled by R^2
-        }
-        fn_mul(q_r, inv1d_r2, rk);
-        fn_mul(q, q_r, one);             // convert quotient from Montgomery form
-        fn_sub(s, q, r);
-        if (u256_is_zero(s)) { need_retry[idx] = 1u; continue; }
-        u256_to_be_dev(sig64 + idx * 64,      r);
-        u256_to_be_dev(sig64 + idx * 64 + 32, s);
-        need_retry[idx] = 0u;
+        sm2_finish_signature<prepared>(idx, dA, k, R.X, R.Z, dgst32, sig64, need_retry);
     }
 }
 
@@ -447,10 +526,11 @@ using Row = Affine[capacity];
 static __device__ unsigned char occupied[capacity];
 
 // CUDA can reuse device addresses (even the context handle) after a
-// reset. Only use a process-unique context ID to find a previous table.
-// Context teardown releases its allocation. Bound the host registry and
-// skip precomputation on contention, unavailable driver APIs or OOM.
-static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
+// reset. Only use a process-unique context ID to find a previous allocation.
+// Context teardown releases it. Skip on contention, unavailable APIs or OOM.
+// Each purpose has its own registry and its own locking for access to data.
+template<class T, size_t Bytes>
+static cudaError_t acquire_storage(T*& rows, cudaStream_t stream) {
     rows = nullptr;
 #if CUDART_VERSION >= 12080
     using GetId = decltype(&cuCtxGetId);
@@ -464,7 +544,7 @@ static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
     }();
     unsigned long long id = 0;
     if (!get_id || get_id(nullptr, &id) != CUDA_SUCCESS) return cudaSuccess;
-    struct Entry { unsigned long long id; Row* ptr; };
+    struct Entry { unsigned long long id; T* ptr; };
     static Entry tables[32]{};
     static std::mutex guard;
     std::unique_lock<std::mutex> lock(guard, std::try_to_lock);
@@ -481,7 +561,7 @@ static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
             if (err != cudaSuccess) return err;
             if (capture != cudaStreamCaptureStatusNone) break;
         }
-        auto err = cudaMalloc(&rows, entries * sizeof(Row));
+        auto err = cudaMalloc(&rows, Bytes);
         if (err == cudaErrorMemoryAllocation) {
             (void)cudaGetLastError();
             rows = nullptr;
@@ -495,6 +575,9 @@ static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
     (void)stream;
 #endif
     return cudaSuccess;
+}
+static cudaError_t acquire(Row*& rows, cudaStream_t stream) {
+    return acquire_storage<Row, entries * sizeof(Row)>(rows, stream);
 }
 static __device__ int busy[capacity];
 static __device__ unsigned char pending[capacity];
@@ -996,28 +1079,58 @@ static cudaStream_t sm2_default_stream() {
 #endif
 }
 
-bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys64,
-                              const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
-                              const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
-                              uint8_t* sigs64_out, size_t n) {
-    if (n == 0) return true;
-    // Keep standalone calls synchronous, with one allocation per arena and
-    // no device state retained after return. Reuse the workspace validation,
-    // retry loop and secret cleanup rather than allocating per argument.
-    GpuWorkspace ws(sm2_default_stream());
-    return sign_messages_batch(ws, privkeys32, pubkeys64, ids, id_offsets, id_lengths,
-                               msgs, msg_offsets, msg_lengths, sigs64_out, n) == Status::Ok;
-}
+// The synchronous entry points can borrow a single bounded allocation.
+// A private view keeps ownership distinct from the caller's workspace.
+// Resolve it in the current context each time, including after reset.
+static constexpr size_t sm2_temp_limit = 2u << 20;
+class Sm2Temporary {
+    inline static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    GpuWorkspace::Impl view{};
+    size_t bytes = 0;
+public:
+    Sm2Temporary() = default;
+    Sm2Temporary(const Sm2Temporary&) = delete;
+    Sm2Temporary& operator=(const Sm2Temporary&) = delete;
+    Status borrow(GpuWorkspace::Impl*& impl, size_t dev, size_t secret = 0) {
+        if (dev > sm2_temp_limit || secret > sm2_temp_limit - dev ||
+            busy.test_and_set(std::memory_order_acquire)) return Status::Ok;
+        uint8_t* p = nullptr;
+        const auto err = public_keys::acquire_storage<uint8_t, sm2_temp_limit>(p, impl->stream);
+        if (!p || err != cudaSuccess) {
+            busy.clear(std::memory_order_release);
+            if (err != cudaSuccess) (void)cudaGetLastError();
+            return cuda_err_to_status(err);
+        }
+        bytes = dev + secret;
+        view.valid = true;
+        view.stream = impl->stream;
+        view.dev_ptr = p;
+        view.dev_cap = dev;
+        view.secret_ptr = secret ? view.dev_ptr + dev : nullptr;
+        view.secret_cap = secret;
+        impl = &view;
+        return Status::Ok;
+    }
 
-bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
-                                const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
-                                const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
-                                const uint8_t* sigs64, uint8_t* valid_out, size_t n) {
-    if (n == 0) return true;
-    GpuWorkspace ws(sm2_default_stream());
-    return verify_messages_batch(ws, pubkeys64, ids, id_offsets, id_lengths,
-                                 msgs, msg_offsets, msg_lengths, sigs64, valid_out, n) == Status::Ok;
-}
+    // Wipe all data (including input and output) before releasing the lease.
+    // If completion is uncertain, retire the slot instead of reusing it.
+    bool release() noexcept {
+        if (!bytes) return true;
+        const auto err = cudaMemsetAsync(view.dev_ptr, 0, bytes, view.stream);
+        const auto done = cudaStreamSynchronize(view.stream);
+        if (err != cudaSuccess || done != cudaSuccess) {
+            (void)cudaGetLastError();
+            (void)cudaMemsetAsync(view.dev_ptr, 0, bytes, view.stream);
+            (void)cudaStreamSynchronize(view.stream);
+            bytes = 0;
+            return false;
+        }
+        bytes = 0;
+        busy.clear(std::memory_order_release);
+        return true;
+    }
+    ~Sm2Temporary() { (void)release(); }
+};
 
 // ============================================================================
 // v13.0 Reusable-Workspace & Asynchronous Stream SM2 APIs
@@ -1146,7 +1259,7 @@ static bool sm2_message_arena_fits(size_t n, size_t id_bytes, size_t msg_bytes) 
            n <= (limit - id_bytes - msg_bytes) / per_item;
 }
 
-Status sign_messages_batch(GpuWorkspace& ws,
+static Status sign_messages_impl(Sm2Temporary* temp, GpuWorkspace& ws,
                            const uint8_t* privkeys32, const uint8_t* pubkeys64,
                            const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
                            const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
@@ -1186,6 +1299,10 @@ Status sign_messages_batch(GpuWorkspace& ws,
                           + GpuWorkspace::Impl::align256(off_bytes) * 4u;
     const size_t sec_need = GpuWorkspace::Impl::align256(n * 32u) * 2u; // priv + k
 
+    if (temp && n >= SM2_PREPARE_MIN_BATCH) {
+        const auto st = temp->borrow(impl, dev_need, sec_need);
+        if (st != Status::Ok) return st;
+    }
     Status ast = impl->ensure_dev_arena(dev_need);
     if (ast != Status::Ok) return ast;
     ast = impl->ensure_secret_arena(sec_need);
@@ -1222,23 +1339,30 @@ Status sign_messages_batch(GpuWorkspace& ws,
     if (err == cudaSuccess && n < SM2_PREPARE_MIN_BATCH) err = cudaMemsetAsync(d_retry, 1, n, stream);
     if (err != cudaSuccess) return fail_cuda(err);
 
-    int sms = query_gpu_hw_info().num_sms;
+    const auto hw = query_gpu_hw_info();
+    int sms = hw.num_sms;
     size_t grid_s = std::min<size_t>((n + 31u) / 32u, (size_t)sms * 32u);
     if (grid_s == 0) grid_s = 1;
     const bool prepare = n >= SM2_PREPARE_MIN_BATCH;
-    if (prepare) {
+#if defined(GUOMI_SM2_SIGNED_WINDOWS)
+    constexpr unsigned tile = 128u;
+    const bool joint = prepare && hw.cc_major == 12 && hw.cc_minor == 0 && n <= size_t(sms) * 128u;
+#else
+    constexpr bool joint = false;
+#endif
+    if (prepare && !joint) {
         k_sm2_prepare_messages<<<(unsigned)grid_s, 64, 0, stream>>>(
             d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, d_priv, d_retry, n);
-    } else {
+    } else if (!prepare) {
         size_t grid_m = std::min<size_t>((n + 127u) / 128u, (size_t)sms * 32u);
         if (grid_m == 0) grid_m = 1;
         k_sm2_msg_digest_gpu<<<(unsigned)grid_m, 128, 0, stream>>>(
             d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, n);
     }
-    err = cudaGetLastError();
+    if (!joint) err = cudaGetLastError();
     if (err != cudaSuccess) return fail_cuda(err);
 
-    // Neither the digest nor private-key inversion depends on the nonce.
+    // A separate preparation kernel, if launched, overlaps nonce generation.
     if (!sampler.finish()) {
         impl->scrub_secret_async();
         (void)cudaStreamSynchronize(stream);
@@ -1249,6 +1373,12 @@ Status sign_messages_batch(GpuWorkspace& ws,
     for (int attempt = 0; attempt < 8; ++attempt) {
         err = cudaMemcpyAsync(d_k, h_k.data(), n * 32u, cudaMemcpyHostToDevice, stream);
         if (err != cudaSuccess) return fail_cuda(err);
+#if defined(GUOMI_SM2_SIGNED_WINDOWS)
+        if (joint && attempt == 0) {
+            k_sm2_sign_messages<tile><<<(unsigned)((n + tile - 1u) / tile), 4 * tile, 0, stream>>>(
+                d_pub, d_ids, id_span, d_msgs, msg_span, d_dgst, d_priv, d_k, d_sig, d_retry, n);
+        } else
+#endif
         if (prepare) k_sm2_sign_api<true><<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n);
         else k_sm2_sign_api<false><<<(unsigned)grid_s, 32, 0, stream>>>(d_priv, d_dgst, d_k, d_sig, d_retry, n);
         err = cudaGetLastError();
@@ -1280,7 +1410,16 @@ Status sign_messages_batch(GpuWorkspace& ws,
     return res_st;
 }
 
-Status verify_messages_batch_async(GpuWorkspace& ws,
+Status sign_messages_batch(GpuWorkspace& ws,
+                           const uint8_t* privkeys32, const uint8_t* pubkeys64,
+                           const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                           const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                           uint8_t* sigs64_out, size_t n) {
+    return sign_messages_impl(nullptr, ws, privkeys32, pubkeys64, ids, id_offsets, id_lengths,
+                              msgs, msg_offsets, msg_lengths, sigs64_out, n);
+}
+
+static Status verify_messages_impl(Sm2Temporary* temp, GpuWorkspace& ws,
                                    const uint8_t* pubkeys64,
                                    const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
                                    const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
@@ -1307,6 +1446,10 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
                       + GpuWorkspace::Impl::align256(id_bytes)
                       + GpuWorkspace::Impl::align256(msg_bytes)
                       + GpuWorkspace::Impl::align256(off_bytes) * 4u;
+    if (temp && n >= SM2_PREPARE_MIN_BATCH) {
+        const auto st = temp->borrow(impl, need);
+        if (st != Status::Ok) return st;
+    }
     Status ast = impl->ensure_dev_arena(need);
     if (ast != Status::Ok) return ast;
 
@@ -1337,6 +1480,39 @@ Status verify_messages_batch_async(GpuWorkspace& ws,
 
     impl->last_st = Status::Ok;
     return Status::Ok;
+}
+
+Status verify_messages_batch_async(GpuWorkspace& ws,
+                                   const uint8_t* pubkeys64,
+                                   const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                                   const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                   const uint8_t* sigs64, uint8_t* valid_out, size_t n) {
+    return verify_messages_impl(nullptr, ws, pubkeys64, ids, id_offsets, id_lengths,
+                                msgs, msg_offsets, msg_lengths, sigs64, valid_out, n);
+}
+
+bool sign_messages_batch_cuda(const uint8_t* privkeys32, const uint8_t* pubkeys64,
+                              const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                              const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                              uint8_t* sigs64_out, size_t n) {
+    if (n == 0) return true;
+    GpuWorkspace ws(sm2_default_stream());
+    Sm2Temporary storage;
+    const auto result = sign_messages_impl(&storage, ws, privkeys32, pubkeys64, ids, id_offsets, id_lengths,
+                               msgs, msg_offsets, msg_lengths, sigs64_out, n);
+    return storage.release() && result == Status::Ok;
+}
+
+bool verify_messages_batch_cuda(const uint8_t* pubkeys64,
+                                const uint8_t* ids, const size_t* id_offsets, const size_t* id_lengths,
+                                const uint8_t* msgs, const size_t* msg_offsets, const size_t* msg_lengths,
+                                const uint8_t* sigs64, uint8_t* valid_out, size_t n) {
+    if (n == 0) return true;
+    GpuWorkspace ws(sm2_default_stream());
+    Sm2Temporary storage;
+    const auto result = verify_messages_impl(&storage, ws, pubkeys64, ids, id_offsets, id_lengths,
+                                 msgs, msg_offsets, msg_lengths, sigs64, valid_out, n);
+    return storage.release() && result == Status::Ok && ws.synchronize() == Status::Ok;
 }
 
 Status verify_messages_batch(GpuWorkspace& ws,

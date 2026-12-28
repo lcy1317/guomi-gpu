@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+  "compute_cap": "12.0",
+  "host_label": "",
+  "sm_count": 36,
+  "cpu_threads": 20,
+  "ops": [
+    {
+      "op": "sm3_hash",
+      "crossover_batch": 32,
+      "msg_bytes_ref": 1024,
+      "cpu_backend": "builtin_cpu_1t",
+      "gpu_path": "workspace_cuda",
+      "cpu_threads": 1,
+      "points": [
+        {"batch": 1, "cpu_p50_us": 4.737, "cpu_p95_us": 4.841, "gpu_p50_us": 31.686, "gpu_p95_us": 32.697},
+        {"batch": 32, "cpu_p50_us": 141.430, "cpu_p95_us": 146.698, "gpu_p50_us": 37.934, "gpu_p95_us": 39.906},
+        {"batch": 64, "cpu_p50_us": 287.071, "cpu_p95_us": 304.979, "gpu_p50_us": 42.138, "gpu_p95_us": 49.996},
+        {"batch": 128, "cpu_p50_us": 567.354, "cpu_p95_us": 577.618, "gpu_p50_us": 48.565, "gpu_p95_us": 49.302},
+        {"batch": 256, "cpu_p50_us": 1148.526, "cpu_p95_us": 1160.363, "gpu_p50_us": 52.100, "gpu_p95_us": 53.565},
+        {"batch": 512, "cpu_p50_us": 2279.107, "cpu_p95_us": 2308.287, "gpu_p50_us": 68.709, "gpu_p95_us": 71.165},
+        {"batch": 1024, "cpu_p50_us": 4554.768, "cpu_p95_us": 4611.744, "gpu_p50_us": 93.843, "gpu_p95_us": 97.725},
+        {"batch": 2048, "cpu_p50_us": 9105.547, "cpu_p95_us": 9110.322, "gpu_p50_us": 146.831, "gpu_p95_us": 152.297},
+        {"batch": 4096, "cpu_p50_us": 18152.577, "cpu_p95_us": 18297.920, "gpu_p50_us": 245.788, "gpu_p95_us": 253.920},
+        {"batch": 8192, "cpu_p50_us": 36334.911, "cpu_p95_us": 36386.722, "gpu_p50_us": 433.890, "gpu_p95_us": 459.493},
+        {"batch": 16384, "cpu_p50_us": 72651.922, "cpu_p95_us": 72759.569, "gpu_p50_us": 864.803, "gpu_p95_us": 972.404}
+      ]
+    },
+    {
+      "op": "sm3_hmac",
+      "crossover_batch": 32,
+      "msg_bytes_ref": 1024,
+      "cpu_backend": "builtin_cpu_1t",
+      "gpu_path": "workspace_cuda",
+      "cpu_threads": 1,
+      "points": [
+        {"batch": 1, "cpu_p50_us": 5.325, "cpu_p95_us": 5.401, "gpu_p50_us": 32.396, "gpu_p95_us": 32.768},
+        {"batch": 32, "cpu_p50_us": 152.337, "cpu_p95_us": 156.599, "gpu_p50_us": 36.620, "gpu_p95_us": 37.220},
+        {"batch": 64, "cpu_p50_us": 304.700, "cpu_p95_us": 323.969, "gpu_p50_us": 40.261, "gpu_p95_us": 44.992},
+        {"batch": 128, "cpu_p50_us": 618.976, "cpu_p95_us": 635.122, "gpu_p50_us": 49.266, "gpu_p95_us": 50.157},
+        {"batch": 256, "cpu_p50_us": 1216.445, "cpu_p95_us": 1233.233, "gpu_p50_us": 52.573, "gpu_p95_us": 53.473},
+        {"batch": 512, "cpu_p50_us": 2444.323, "cpu_p95_us": 2449.644, "gpu_p50_us": 70.974, "gpu_p95_us": 71.788},
+        {"batch": 1024, "cpu_p50_us": 4862.131, "cpu_p95_us": 4924.950, "gpu_p50_us": 95.604, "gpu_p95_us": 97.238},
+        {"batch": 2048, "cpu_p50_us": 9732.636, "cpu_p95_us": 10185.589, "gpu_p50_us": 147.972, "gpu_p95_us": 149.927},
+        {"batch": 4096, "cpu_p50_us": 19890.177, "cpu_p95_us": 20230.701, "gpu_p50_us": 245.735, "gpu_p95_us": 250.744},
+        {"batch": 8192, "cpu_p50_us": 38982.251, "cpu_p95_us": 39126.950, "gpu_p50_us": 436.861, "gpu_p95_us": 458.247},
+        {"batch": 16384, "cpu_p50_us": 77922.210, "cpu_p95_us": 78148.363, "gpu_p50_us": 850.073, "gpu_p95_us": 944.764}
+      ]
+    },
+    {
+      "op": "sm4_ctr",
+      "crossover_batch": 256,
+      "msg_bytes_ref": 16,
+      "cpu_backend": "builtin_cpu_1t",
+      "gpu_path": "workspace_cuda",
+      "cpu_threads": 1,
+      "points": [
+        {"batch": 16, "cpu_p50_us": 2.000, "cpu_p95_us": 2.228, "gpu_p50_us": 12.368, "gpu_p95_us": 12.651},
+        {"batch": 64, "cpu_p50_us": 7.399, "cpu_p95_us": 7.411, "gpu_p50_us": 12.500, "gpu_p95_us": 13.123},
+        {"batch": 256, "cpu_p50_us": 30.810, "cpu_p95_us": 30.907, "gpu_p50_us": 13.613, "gpu_p95_us": 13.965},
+        {"batch": 1024, "cpu_p50_us": 116.339, "cpu_p95_us": 123.995, "gpu_p50_us": 18.030, "gpu_p95_us": 18.477},
+        {"batch": 4096, "cpu_p50_us": 471.202, "cpu_p95_us": 490.143, "gpu_p50_us": 31.388, "gpu_p95_us": 32.798},
+        {"batch": 16384, "cpu_p50_us": 1860.713, "cpu_p95_us": 1874.285, "gpu_p50_us": 60.680, "gpu_p95_us": 63.690},
+        {"batch": 65536, "cpu_p50_us": 7448.828, "cpu_p95_us": 7460.737, "gpu_p50_us": 183.942, "gpu_p95_us": 188.622},
+        {"batch": 262144, "cpu_p50_us": 29752.320, "cpu_p95_us": 29825.227, "gpu_p50_us": 529.294, "gpu_p95_us": 536.796}
+      ]
+    },
+    {
+      "op": "sm4_ecb",
+      "crossover_batch": 256,
+      "msg_bytes_ref": 16,
+      "cpu_backend": "builtin_cpu_1t",
+      "gpu_path": "workspace_cuda",
+      "cpu_threads": 1,
+      "points": [
+        {"batch": 16, "cpu_p50_us": 1.893, "cpu_p95_us": 2.089, "gpu_p50_us": 9.326, "gpu_p95_us": 9.543},
+        {"batch": 64, "cpu_p50_us": 7.030, "cpu_p95_us": 7.048, "gpu_p50_us": 9.357, "gpu_p95_us": 9.537},
+        {"batch": 256, "cpu_p50_us": 27.554, "cpu_p95_us": 27.626, "gpu_p50_us": 10.636, "gpu_p95_us": 12.009},
+        {"batch": 1024, "cpu_p50_us": 109.740, "cpu_p95_us": 109.792, "gpu_p50_us": 15.310, "gpu_p95_us": 22.665},
+        {"batch": 4096, "cpu_p50_us": 419.623, "cpu_p95_us": 430.161, "gpu_p50_us": 32.987, "gpu_p95_us": 35.691},
+        {"batch": 16384, "cpu_p50_us": 1689.186, "cpu_p95_us": 1701.669, "gpu_p50_us": 57.568, "gpu_p95_us": 63.022},
+        {"batch": 65536, "cpu_p50_us": 6703.302, "cpu_p95_us": 6770.960, "gpu_p50_us": 180.604, "gpu_p95_us": 192.638},
+        {"batch": 262144, "cpu_p50_us": 26709.989, "cpu_p95_us": 26941.692, "gpu_p50_us": 528.636, "gpu_p95_us": 538.462}
+      ]
+    },
+    {
+      "op": "sm4_gcm",
+      "crossover_batch": 256,
+      "msg_bytes_ref": 16,
+      "cpu_backend": "builtin_cpu_1t",
+      "gpu_path": "workspace_cuda",
+      "cpu_threads": 1,
+      "points": [
+        {"batch": 16, "cpu_p50_us": 3.096, "cpu_p95_us": 3.217, "gpu_p50_us": 16.505, "gpu_p95_us": 18.427},
+        {"batch": 64, "cpu_p50_us": 10.119, "cpu_p95_us": 10.773, "gpu_p50_us": 16.575, "gpu_p95_us": 18.299},
+        {"batch": 256, "cpu_p50_us": 39.023, "cpu_p95_us": 39.092, "gpu_p50_us": 18.355, "gpu_p95_us": 19.149},
+        {"batch": 1024, "cpu_p50_us": 155.164, "cpu_p95_us": 156.047, "gpu_p50_us": 42.659, "gpu_p95_us": 43.340},
+        {"batch": 4096, "cpu_p50_us": 618.294, "cpu_p95_us": 629.782, "gpu_p50_us": 64.304, "gpu_p95_us": 65.933},
+        {"batch": 16384, "cpu_p50_us": 2480.485, "cpu_p95_us": 2511.167, "gpu_p50_us": 99.923, "gpu_p95_us": 102.449},
+        {"batch": 65536, "cpu_p50_us": 9911.050, "cpu_p95_us": 9963.913, "gpu_p50_us": 218.477, "gpu_p95_us": 232.085},
+        {"batch": 262144, "cpu_p50_us": 39595.376, "cpu_p95_us": 39746.777, "gpu_p50_us": 567.840, "gpu_p95_us": 660.291}
+      ]
+    }
+  ]
+}

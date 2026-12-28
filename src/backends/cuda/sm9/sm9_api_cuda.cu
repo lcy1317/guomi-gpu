@@ -118,9 +118,44 @@ __device__ __forceinline__ void g2_to_bytes129(uint8_t out[129], const G2Affine&
     sm9_u256_to_be(out + 97, y0);
 }
 
+// Two adjacent lanes duplicate the same Jacobian state and share each
+// pair of independent operations in a scaled-Y doubling. Each exchange
+// has an explicit two-lane mask, so other points may fail validation.
+__device__ __forceinline__ Fp2 subgroup_lane(const Fp2& v, unsigned lane) {
+    const unsigned mask = 3u << (threadIdx.x & 30);
+    Fp2 t;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        t.c0.v[j] = __shfl_sync(mask, v.c0.v[j], lane, 2);
+        t.c1.v[j] = __shfl_sync(mask, v.c1.v[j], lane, 2);
+    }
+    return t;
+}
+
+// P.Y stores 2Y on both input and output (as in g2w_dbl_lo_in).
+__device__ __forceinline__ void subgroup_dbl(G2Jac& P) {
+    if (P.inf || fp2_is_zero(P.Y)) { g2_set_inf(P); return; }
+    const bool second = threadIdx.x & 1;
+    Fp2 a, b, tmp;
+    fp2_sqr_in(tmp, second ? P.Y : P.X);
+    const Fp2 A = subgroup_lane(tmp, 0);
+    const Fp2 B = subgroup_lane(tmp, 1);
+    fp2_mul_in(tmp, second ? P.Y : P.X, second ? P.Z : B);
+    const Fp2 S = subgroup_lane(tmp, 0);
+    P.Z = subgroup_lane(tmp, 1);
+    fp2_tpl(a, A);
+    fp2_sqr_in(tmp, second ? B : a);
+    const Fp2 E2 = subgroup_lane(tmp, 0);
+    const Fp2 B2 = subgroup_lane(tmp, 1);
+    fp2_dbl(b, S); fp2_sub(P.X, E2, b);
+    fp2_sub(b, S, P.X); fp2_dbl(a, a);
+    fp2_mul_in(tmp, a, b); fp2_sub(P.Y, tmp, B2);
+}
+
 // Fast exact Frobenius G2 subgroup membership check on E'(Fp2):
 //   [2t](Q + psi^2(Q)) + Q + psi^3(Q) == O   (2t = 0xC000000000B1F314, HW = 14)
 // Proven exact kernel: Norm(R(psi)) = 0 (mod N) and gcd(Norm(R(psi)) / N, h2) == 1.
+template<bool Duo>
 __device__ __noinline__ bool g2_is_in_subgroup(const G2Affine& Q) {
     G2Affine Q2, Q3;
     g2_frob2(Q2, Q);
@@ -138,19 +173,25 @@ __device__ __noinline__ bool g2_is_in_subgroup(const G2Affine& Q) {
         g2_to_affine(s0a, s0);
         constexpr uint64_t TWO_T = 0xC000000000B1F314ULL; // bit 63 is 1
         g2_from_affine(acc, s0a);
+        if constexpr (Duo) fp2_dbl(acc.Y, acc.Y);
         #pragma unroll 1
         for (int bit = 62; bit >= 0; --bit) {
-            g2_dbl_in(acc, acc);
+            if constexpr (Duo) subgroup_dbl(acc);
+            else g2_dbl_in(acc, acc);
             if ((TWO_T >> bit) & 1ULL) {
+                if constexpr (Duo) fp2_half(acc.Y, acc.Y);
                 g2_add_mixed_in(acc, acc, s0a);
+                if constexpr (Duo) fp2_dbl(acc.Y, acc.Y);
             }
         }
+        if constexpr (Duo) fp2_half(acc.Y, acc.Y);
     }
     g2_add_mixed_in(acc, acc, Q);
     g2_add_mixed_in(acc, acc, Q3);
     return acc.inf;
 }
 
+template<bool Duo = false>
 __device__ __forceinline__ bool g2_from_bytes129_checked(G2Affine& Q_m, const uint8_t in[129]) {
     if (in[0] != 0x04u) return false;
     U256 x1, x0, y1, y0;
@@ -172,7 +213,7 @@ __device__ __forceinline__ bool g2_from_bytes129_checked(G2Affine& Q_m, const ui
     fp2_sub(diff, y2, rhs);
     if (!u256_is_zero(diff.c0) || !u256_is_zero(diff.c1)) return false;
     // Exact order-N subgroup check (rejects small-subgroup / cofactor twist points)
-    return g2_is_in_subgroup(Q_m);
+    return g2_is_in_subgroup<Duo>(Q_m);
 }
 
 __device__ __forceinline__ void g2_jac_frob1(G2Jac& P) {
@@ -1081,11 +1122,13 @@ __global__ void k_api_sm9_ibe_kem_encap(const G1Affine* __restrict__ ppube_aff,
 
 __global__ void k_api_sm9_decap_inputs(const uint8_t* deb129, const uint8_t* c65,
                                         uint8_t* ok, size_t n, PairingInputs inputs) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t i = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) / 2;
     if (i >= n) return;
     G1Affine C;
     G2Affine de;
-    ok[i] = g2_from_bytes129_checked(de, deb129 + i * 129) && g1_from_bytes65_checked(C, c65 + i * 65);
+    const bool valid = g2_from_bytes129_checked<true>(de, deb129 + i * 129);
+    if (threadIdx.x & 1) return;
+    ok[i] = valid && g1_from_bytes65_checked(C, c65 + i * 65);
     if (ok[i]) {
         inputs.p[i] = C;
         inputs.q[i] = de;
@@ -1179,10 +1222,21 @@ __global__ void k_api_sm9_ka_pairings(const G1Affine* ppube, Fp12* table,
     // For small batches, compute e(R,de) and e([r]R,de) concurrently.
     // Bilinearity gives the same g3 = e(R,de)^r on validated points.
     // The second group uses a disjoint status byte and output per item.
-    const unsigned groups = unsigned((n + blockDim.x - 1) / blockDim.x);
+    const unsigned per_block = inputs.p ? blockDim.x / 2 : blockDim.x;
+    const unsigned groups = unsigned((n + per_block - 1) / per_block);
     const bool scaled = split && blockIdx.x > groups;
-    const size_t i = (size_t)(blockIdx.x - 1 - (scaled ? groups : 0)) * blockDim.x + threadIdx.x;
+    const size_t index = (size_t)(blockIdx.x - 1 - (scaled ? groups : 0)) * blockDim.x + threadIdx.x;
+    const bool paired = inputs.p && !scaled;
+    const size_t i = paired ? index / 2 : index;
     if (i >= n) return;
+    G2Affine de;
+    bool de_ok = true;
+    if (paired) {
+        de_ok = g2_from_bytes129_checked<true>(de, self_de129 + i * 129);
+        if (threadIdx.x & 1) return;
+    } else if (!inputs.p) {
+        de_ok = g2_from_bytes129_checked(de, self_de129 + i * 129);
+    }
     const size_t dst = scaled ? n + i : i;
     valid[dst] = 0;
     // When staging both pairings, the first group validates de once and
@@ -1194,10 +1248,8 @@ __global__ void k_api_sm9_ka_pairings(const G1Affine* ppube, Fp12* table,
             if (split) inputs.q[n + i] = SM9_P2_TABLE[0];
         }
     }
-    G2Affine de; G1Affine sR, pR;
-    const bool need_de = !scaled || !inputs.p;
-    if ((need_de && !g2_from_bytes129_checked(de, self_de129 + i * 129)) ||
-        !g1_from_bytes65_checked(sR, self_R65 + i * 65) ||
+    G1Affine sR, pR;
+    if (!de_ok || !g1_from_bytes65_checked(sR, self_R65 + i * 65) ||
         !g1_from_bytes65_checked(pR, peer_R65 + i * 65)) return;
     U256 r; sm9_u256_from_be(r, self_r32 + i * 32);
     if (u256_is_zero(r) || !sm9_u256_lt_const(r, DC_N)) return;
@@ -1913,7 +1965,7 @@ bool sm9_ibe_kem_decap_batch_cuda(const uint8_t* deb129_list,
     SmallPairingBatch batch;
     if (!batch.prepare(n)) return false;
     if (batch.result) {
-        k_api_sm9_decap_inputs<<<sm9_grid_dim(n, 32), 32>>>(d_de.get(), d_c.get(), d_ok.get(), n, batch.inputs);
+        k_api_sm9_decap_inputs<<<sm9_grid_dim(n, 16), 32>>>(d_de.get(), d_c.get(), d_ok.get(), n, batch.inputs);
         GUOMI_CUDA_TRY(cudaGetLastError());
         GUOMI_CUDA_TRY(batch.run());
     }
@@ -2081,7 +2133,8 @@ bool sm9_ka_session_key_batch_cuda(bool is_initiator, const uint8_t ppube65[65],
     PreparedPowers pre;
     if (batch.result && !pre.prepare(n, true)) return false;
     if (parallel) {
-        k_api_sm9_ka_pairings<<<sm9_grid_dim(n, 32) * (coop ? 2 : 1) + 1, 32>>>(
+        const unsigned groups = sm9_grid_dim(n, batch.inputs.p ? 16 : 32);
+        k_api_sm9_ka_pairings<<<groups + (coop ? sm9_grid_dim(n, 32) : 0) + 1, 32>>>(
             d_ppube.get(), d_gt_tbl.get(), d_de.get(), d_r.get(), d_sR.get(), d_pR.get(),
             d_res.get(), d_pairs.get(), n, coop, batch.inputs);
         GUOMI_CUDA_TRY(cudaGetLastError());

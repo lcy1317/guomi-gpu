@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(OpenSMX VERSION 14.6.0 LANGUAGES CXX)
+project(OpenSMX VERSION 15.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -23,6 +23,7 @@ include(CMakePackageConfigHelpers)
 # ----------------------------------------------------------------------------
 # Build & Component Options
 # ----------------------------------------------------------------------------
+option(GUOMI_ENABLE_HOST_ASSIST    "Split large pageable SM3 and SM4 batches across CUDA and host SIMD workers" ON)
 option(GUOMI_ENABLE_CUDA           "Enable NVIDIA CUDA backend" ON)
 option(GUOMI_ENABLE_OPENCL         "Enable OpenCL backend [Planned]" OFF)
 option(GUOMI_ENABLE_KUDA           "Enable KUDA cross-hardware backend [Planned]" OFF)
@@ -54,6 +55,16 @@ if(GUOMI_ENABLE_SM2 AND NOT GUOMI_ENABLE_SM3)
 endif()
 
 find_package(Threads REQUIRED)
+
+# Keep generic binaries portable. Per-function targets and runtime CPU
+# feature checks are used only when the compiler supports the intrinsics.
+set(_OPENSMX_HOST_ASSIST OFF)
+if(GUOMI_ENABLE_CUDA AND GUOMI_ENABLE_HOST_ASSIST AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+   AND ((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 11)
+     OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)))
+    set(_OPENSMX_HOST_ASSIST ON)
+endif()
 
 if(GUOMI_ENABLE_CUDA)
     # Record whether caller explicitly supplied CMAKE_CUDA_ARCHITECTURES or CUDAARCHS
@@ -143,12 +154,18 @@ if(GUOMI_ENABLE_SM3)
         src/backends/cpu/sm3_dispatch.cpp
     )
     if(GUOMI_ENABLE_CUDA)
-        list(APPEND _SM3_SOURCES src/backends/cuda/sm3/sm3_api_cuda.cu)
+        list(APPEND _SM3_SOURCES
+            src/backends/cuda/sm3/sm3_api_cuda.cu
+            src/backends/cuda/sm3/sm3_host_avx2.cpp
+        )
     endif()
     add_library(opensmx_sm3 STATIC ${_SM3_SOURCES})
     add_library(OpenSMX::sm3 ALIAS opensmx_sm3)
     opensmx_configure_lib(opensmx_sm3 sm3)
     target_compile_definitions(opensmx_sm3 PUBLIC GUOMI_ENABLE_SM3)
+    if(_OPENSMX_HOST_ASSIST)
+        target_compile_definitions(opensmx_sm3 PRIVATE OPENSMX_HOST_ASSIST)
+    endif()
     target_link_libraries(opensmx_sm3 PUBLIC opensmx_core)
     list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm3)
     list(APPEND _OPENSMX_CPP_COMPONENTS opensmx_sm3)
@@ -164,7 +181,10 @@ if(GUOMI_ENABLE_SM4)
     )
     set(_OPENSMX_SM4_C90_ARCHS "")
     if(GUOMI_ENABLE_CUDA)
-        list(APPEND _SM4_SOURCES src/backends/cuda/sm4/sm4_api_cuda.cu)
+        list(APPEND _SM4_SOURCES
+            src/backends/cuda/sm4/sm4_api_cuda.cu
+            src/backends/cuda/sm4/sm4_host_blocks.cpp
+        )
         # Filter CUDA architectures >= 90 for the 32 KiB __grid_constant__ 96 KiB SM4-GCM kernel
         foreach(_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
             if(_arch STREQUAL "native")
@@ -218,6 +238,9 @@ if(GUOMI_ENABLE_SM4)
     target_compile_definitions(opensmx_sm4 PUBLIC GUOMI_ENABLE_SM4)
     if(_OPENSMX_SM4_C90_ARCHS)
         target_compile_definitions(opensmx_sm4 PRIVATE OPENSMX_HAS_SM4_GCM_C90=1)
+    endif()
+    if(_OPENSMX_HOST_ASSIST)
+        target_compile_definitions(opensmx_sm4 PRIVATE OPENSMX_HOST_ASSIST)
     endif()
     target_link_libraries(opensmx_sm4 PUBLIC opensmx_core)
     list(APPEND _OPENSMX_EXPORT_TARGETS opensmx_sm4)

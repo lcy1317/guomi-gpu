@@ -1347,21 +1347,20 @@ __device__ __noinline__ void mod_inv_divsteps(U256& out, const U256& a) {
         uint32_t u = 1u, v = 0u, q = 0u, r = 1u;
         #pragma unroll
         for (int step = 0; step < 30; ++step) {
-            int32_t swap = (zeta >> 31) & (-(int32_t)(g0 & 1u));
-            uint32_t uswap = (uint32_t)swap;
-            uint32_t nf0 = (f0 & ~uswap) | (g0 & uswap);
-            uint32_t ng0 = (g0 & ~uswap) | ((0u - f0) & uswap);
-            uint32_t nu  = (u  & ~uswap) | (q  & uswap);
-            uint32_t nv  = (v  & ~uswap) | (r  & uswap);
-            uint32_t nq  = (q  & ~uswap) | ((0u - u) & uswap);
-            uint32_t nr  = (r  & ~uswap) | ((0u - v) & uswap);
-            zeta = (zeta ^ swap) - 1;
-            uint32_t addm = 0u - (ng0 & 1u);
-            g0 = (ng0 + (nf0 & addm)) >> 1;
+            // f stays odd, so the conditional add uses the original g parity
+            // even after a swap. Fold swap-and-negate followed by add into
+            // a single masked +/- update of the old second row (mod 2^32).
+            const uint32_t odd = 0u - (g0 & 1u);
+            const uint32_t swap = uint32_t(zeta >> 31) & odd;
+            const uint32_t nf0 = (f0 & ~swap) | (g0 & swap);
+            const uint32_t nu  = (u  & ~swap) | (q  & swap);
+            const uint32_t nv  = (v  & ~swap) | (r  & swap);
+            zeta = (zeta ^ int32_t(swap)) - 1;
+            g0 = (g0 + ((f0 & odd) ^ swap) - swap) >> 1;
+            q  =  q  + ((u  & odd) ^ swap) - swap;
+            r  =  r  + ((v  & odd) ^ swap) - swap;
             f0 = nf0;
             u = nu << 1; v = nv << 1;
-            q = nq + (nu & addm);
-            r = nr + (nv & addm);
         }
         by_update_fg_30(f, g, (int32_t)u, (int32_t)v, (int32_t)q, (int32_t)r);
         by_update_de_30<USE_N>(d, e, (int32_t)u, (int32_t)v, (int32_t)q, (int32_t)r);

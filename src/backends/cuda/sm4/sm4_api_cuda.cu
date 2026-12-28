@@ -6,10 +6,12 @@
 #include "core/workspace_internal.h"
 #include "core/cuda_host_transfer.h"
 #include "core/cuda_duplex.h"
+#include "sm4_host_blocks.h"
 #ifdef OPENSMX_HAS_SM4_GCM_C90
 #include "backends/cuda/sm4/sm4_gcm_c90.cuh"
 #endif
 #include <algorithm>
+#include <initializer_list>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -24,6 +26,31 @@
 
 namespace guomi {
 namespace sm4 {
+
+// CPU workers must never dereference CUDA addresses. Keep pinned, managed
+// and device buffers on the existing stream path. Propagate CUDA failures.
+static cudaError_t host_access(bool& ready, cudaStream_t stream,
+                               std::initializer_list<const void*> pointers) {
+    ready = false;
+    if (!host::supported()) return cudaSuccess;
+    for (auto p : pointers) {
+        if (!p) continue;
+        cudaPointerAttributes attr{};
+        const auto err = cudaPointerGetAttributes(&attr, p);
+        if (err != cudaSuccess) return err;
+        if (attr.type != cudaMemoryTypeUnregistered) return cudaSuccess;
+    }
+    const auto err = cudaStreamSynchronize(stream);
+    ready = err == cudaSuccess;
+    return err;
+}
+
+static bool separate_tag(const void* data, size_t bytes, const void* tag, size_t tag_len) {
+    const auto a = reinterpret_cast<uintptr_t>(data);
+    const auto b = reinterpret_cast<uintptr_t>(tag);
+    return a > b ? a - b >= tag_len : b - a >= bytes;
+}
+
 
 namespace {
 
@@ -378,33 +405,45 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
 
     size_t full_bytes = (size_t)full_blocks * 16u;
     cuda_detail::HostTransfer stage;
+    host::Suffix suffix;
+    size_t gpu_bytes = full_bytes;
     CudaBuffer<uint4> d_in, d_out;
     if (full_blocks > 0) {
-        if (d_in.alloc((size_t)full_blocks) != cudaSuccess ||
-            d_out.alloc((size_t)full_blocks) != cudaSuccess) {
-            return false;
-        }
-        const uintptr_t src = reinterpret_cast<uintptr_t>(in);
-        const uintptr_t dst = reinterpret_cast<uintptr_t>(out);
-        if ((src > dst ? src - dst : dst - src) >= len_bytes)
-            GUOMI_CUDA_TRY(stage.init(in + take, full_bytes, out + take));
-        if (stage.active()) {
-            GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
-            GUOMI_CUDA_TRY(stage.send(d_in.get(), in + take, full_bytes, nullptr));
-        } else {
-            GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, full_bytes, cudaMemcpyHostToDevice));
-        }
         uint32_t c0 = ((uint32_t)next_st.ctr[0]<<24)|((uint32_t)next_st.ctr[1]<<16)|((uint32_t)next_st.ctr[2]<<8)|next_st.ctr[3];
         uint32_t c1 = ((uint32_t)next_st.ctr[4]<<24)|((uint32_t)next_st.ctr[5]<<16)|((uint32_t)next_st.ctr[6]<<8)|next_st.ctr[7];
         uint32_t c2 = ((uint32_t)next_st.ctr[8]<<24)|((uint32_t)next_st.ctr[9]<<16)|((uint32_t)next_st.ctr[10]<<8)|next_st.ctr[11];
         uint32_t c3 = ((uint32_t)next_st.ctr[12]<<24)|((uint32_t)next_st.ctr[13]<<16)|((uint32_t)next_st.ctr[14]<<8)|next_st.ctr[15];
+        const uintptr_t src = reinterpret_cast<uintptr_t>(in);
+        const uintptr_t dst = reinterpret_cast<uintptr_t>(out);
+        if ((src > dst ? src - dst : dst - src) >= len_bytes) {
+            bool ready = false;
+            if (full_bytes >= (32u << 20))
+                GUOMI_CUDA_TRY(host_access(ready, nullptr, {in + take, out + take}));
+            // The host counter increments the low word. Leave a carry
+            // into the high 96 bits on the full-width device path.
+            if (ready && (next_st.mode == CtrMode::CTR32 ||
+                                    full_blocks - 1 <= UINT32_MAX - c3))
+                gpu_bytes = suffix.prepare(in + take, out + take, full_bytes, rk_arg.rk,
+                                           {c0, c1, c2, c3}, host::Mode::Ctr);
+            if (!suffix.parts)
+                GUOMI_CUDA_TRY(stage.init(in + take, full_bytes, out + take));
+        }
+        const size_t gpu_blocks = gpu_bytes / 16;
+        if (d_in.alloc(gpu_blocks) != cudaSuccess || d_out.alloc(gpu_blocks) != cudaSuccess)
+            return false;
+        if (stage.active()) {
+            GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+            GUOMI_CUDA_TRY(stage.send(d_in.get(), in + take, gpu_bytes, nullptr));
+        } else {
+            GUOMI_CUDA_TRY(cudaMemcpy(d_in.get(), in + take, gpu_bytes, cudaMemcpyHostToDevice));
+        }
         int sms = query_gpu_hw_info().num_sms;
-        uint64_t grid = std::min<uint64_t>((full_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
+        uint64_t grid = std::min<uint64_t>((gpu_blocks + 1023u) / 1024u, (uint64_t)sms * 3u * 4u);
         if (grid == 0) grid = 1;
         if (next_st.mode == CtrMode::CTR128)
-            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<true><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, gpu_blocks);
         else
-            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, full_blocks);
+            k_sm4_api_ctr_blocks<false><<<(unsigned)grid, 512>>>(d_in.get(), d_out.get(), rk_arg, c0, c1, c2, c3, gpu_blocks);
         GUOMI_CUDA_TRY(cudaGetLastError());
         GUOMI_CUDA_TRY(cudaDeviceSynchronize());
         if (ctr_add_blocks_host(next_st.ctr, full_blocks, next_st.mode)) next_st.ctr128_wrapped = true;
@@ -418,11 +457,20 @@ bool sm4_ctr_crypt_cuda(Sm4CtrState& st, const uint8_t* in, uint8_t* out,
         next_st.ks_used = (uint32_t)tail;
     }
     if (full_blocks > 0) {
-        if (stage.active())
+        if (suffix.parts) {
+            // Start writing the host suffix only after the first successful
+            // download. Preserve CTR state on any failed transfer.
+            auto* p = reinterpret_cast<const uint8_t*>(d_out.get());
+            GUOMI_CUDA_TRY(cudaMemcpy(out + take, p, 4096, cudaMemcpyDeviceToHost));
+            suffix.start(host::Mode::Ctr);
+            GUOMI_CUDA_TRY(cudaMemcpy(out + take + 4096, p + 4096, gpu_bytes - 4096, cudaMemcpyDeviceToHost));
+        } else if (stage.active()) {
             GUOMI_CUDA_TRY(stage.receive(out + take, d_out.get(), full_bytes, nullptr));
-        else
+        } else {
             GUOMI_CUDA_TRY(cudaMemcpy(out + take, d_out.get(), full_bytes, cudaMemcpyDeviceToHost));
+        }
     }
+    suffix.finish();
     if (take > 0) std::memcpy(out, prefix_tmp, take);
     if (tail > 0) std::memcpy(out + take + full_bytes, tail_tmp, tail);
     st = next_st;
@@ -516,6 +564,12 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
     Sm4ApiRk rk_arg{};
     SecureZeroGuard rk_guard(&rk_arg, sizeof(rk_arg));
     sm4_set_key_cpu(key, rk_arg.rk, decrypt);
+    const bool disjoint = can_stream_output(in, out, len_bytes);
+    host::Suffix suffix;
+    bool ready = false;
+    if (disjoint) GUOMI_CUDA_TRY(host_access(ready, nullptr, {in, out}));
+    if (ready)
+        len_bytes = suffix.prepare(in, out, len_bytes, rk_arg.rk, {}, host::Mode::Ecb);
     uint64_t n_blocks = len_bytes / 16u;
     CudaBuffer<uint4> d_in, d_out;
     GUOMI_CUDA_TRY(d_in.alloc((size_t)n_blocks));
@@ -527,7 +581,8 @@ bool sm4_ecb_crypt_cuda(const uint8_t key[16], const uint8_t* in, uint8_t* out,
             d_in.get() + start, d_out.get() + start, rk_arg, count);
         return cudaGetLastError();
     };
-    if (can_stream_output(in, out, len_bytes)) {
+    suffix.start(host::Mode::Ecb);
+    if (disjoint && !suffix.parts) {
         cudaStream_t stream = nullptr;
         GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         const cudaError_t err = sm4_stream_chunks(in, out, d_in.get(), d_out.get(), len_bytes, stream,
@@ -1866,36 +1921,12 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
     // 2. Fused BS32 GCTR + 24 KiB 3-stage cp.async DMA + Parallel Stride-64 GHASH over full 16B payload blocks
     uint4* d_out = nullptr;
     const bool disjoint = impl->owns_stream && can_stream_output(in, out, len_bytes);
-    const bool overlap = !is_decrypt && disjoint;
+    bool overlap = !is_decrypt && disjoint;
     cuda_detail::HostTransfer stage;
+    host::Suffix suffix;
+    size_t gpu_bytes = full_bytes;
     if (use_gpu_body) {
         if (full_bytes > SIZE_MAX / 2u - 65536u) return Status::Overflow;
-        const uint64_t n_tiles_total = n_full / 1024ULL;
-        const uint64_t main_blocks   = n_tiles_total * 1024ULL;
-        const uint32_t rem_blocks    = (uint32_t)(n_full - main_blocks); // 0 .. 1023
-        const size_t   grid          = (n_tiles_total > 0ULL)
-            ? (size_t)std::min<uint64_t>(std::max<uint64_t>(1ULL, (n_tiles_total + 7ULL) / 8ULL), (uint64_t)sms)
-            : 0u;
-        const size_t   n_warps       = grid * 8u;
-        // Every chunk starts at a complete 1024-block tile. The last chunk
-        // can also contain a partial tile, whose GHASH occupies the final slot.
-        constexpr size_t tiles_per_chunk = COPY_CHUNK_BYTES / (16u * 1024u);
-        const size_t chunks = overlap ? 1 + (full_bytes - 1) / COPY_CHUNK_BYTES : 1;
-        const size_t n_part_slots = n_warps * chunks + (rem_blocks > 0u ? 1u : 0u);
-        if (n_part_slots > (SIZE_MAX - 2 * GpuWorkspace::Impl::align256(full_bytes) - 255) / sizeof(ulonglong2))
-            return Status::Overflow;
-        const size_t   need          = GpuWorkspace::Impl::align256(full_bytes) * 2u
-                                     + GpuWorkspace::Impl::align256(n_part_slots * sizeof(ulonglong2));
-        Status ast = impl->ensure_dev_arena(need);
-        if (ast != Status::Ok) return ast;
-        impl->begin_dev_frame();
-        uint4*      d_in   = impl->bump_dev<uint4>((size_t)n_full);
-        d_out              = impl->bump_dev<uint4>((size_t)n_full);
-        ulonglong2* d_part = impl->bump_dev<ulonglong2>(n_part_slots);
-        std::vector<ulonglong2> h_part(n_part_slots);
-
-        cudaError_t err = cudaSuccess;
-
         uint8_t cb1[16];
         std::memcpy(cb1, j0, 16u);
         host_gcm_inc32(cb1, 1ULL);
@@ -1903,6 +1934,44 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         uint32_t c1 = ((uint32_t)cb1[ 4]<<24)|((uint32_t)cb1[ 5]<<16)|((uint32_t)cb1[ 6]<<8)|cb1[ 7];
         uint32_t c2 = ((uint32_t)cb1[ 8]<<24)|((uint32_t)cb1[ 9]<<16)|((uint32_t)cb1[10]<<8)|cb1[11];
         uint32_t c3 = ((uint32_t)cb1[12]<<24)|((uint32_t)cb1[13]<<16)|((uint32_t)cb1[14]<<8)|cb1[15];
+
+        bool ready = false;
+        if (disjoint && separate_tag(in, len_bytes, tag_io, tag_len) &&
+            separate_tag(out, len_bytes, tag_io, tag_len)) {
+            const auto err = host_access(ready, stream, {in, out});
+            if (err != cudaSuccess) return impl->last_st = cuda_err_to_status(err);
+        }
+        if (ready) {
+            gpu_bytes = suffix.prepare(in, out, full_bytes, rk_arg.rk, {c0, c1, c2, c3},
+                                       is_decrypt ? host::Mode::Authenticate : host::Mode::Seal, h_bytes);
+        }
+        overlap = overlap && !suffix.parts;
+        const size_t gpu_blocks = gpu_bytes / 16;
+        const uint64_t n_tiles_total = gpu_blocks / 1024ULL;
+        const uint64_t main_blocks   = n_tiles_total * 1024ULL;
+        const uint32_t rem_blocks    = (uint32_t)(gpu_blocks - main_blocks); // 0 .. 1023
+        const size_t   grid          = (n_tiles_total > 0ULL)
+            ? (size_t)std::min<uint64_t>(std::max<uint64_t>(1ULL, (n_tiles_total + 7ULL) / 8ULL), (uint64_t)sms)
+            : 0u;
+        const size_t   n_warps       = grid * 8u;
+        // Every chunk starts at a complete 1024-block tile. The last chunk
+        // can also contain a partial tile, whose GHASH occupies the final slot.
+        constexpr size_t tiles_per_chunk = COPY_CHUNK_BYTES / (16u * 1024u);
+        const size_t chunks = overlap ? 1 + (gpu_bytes - 1) / COPY_CHUNK_BYTES : 1;
+        const size_t n_part_slots = n_warps * chunks + (rem_blocks > 0u ? 1u : 0u);
+        if (n_part_slots > (SIZE_MAX - 2 * GpuWorkspace::Impl::align256(gpu_bytes) - 255) / sizeof(ulonglong2))
+            return Status::Overflow;
+        const size_t   need          = GpuWorkspace::Impl::align256(gpu_bytes) * 2u
+                                     + GpuWorkspace::Impl::align256(n_part_slots * sizeof(ulonglong2));
+        Status ast = impl->ensure_dev_arena(need);
+        if (ast != Status::Ok) return ast;
+        impl->begin_dev_frame();
+        uint4*      d_in   = impl->bump_dev<uint4>((size_t)gpu_blocks);
+        d_out              = impl->bump_dev<uint4>((size_t)gpu_blocks);
+        ulonglong2* d_part = impl->bump_dev<ulonglong2>(n_part_slots);
+        std::vector<ulonglong2> h_part(n_part_slots);
+
+        cudaError_t err = cudaSuccess;
 
         auto transform = [&](size_t start, size_t count, size_t piece) -> cudaError_t {
             const uint64_t tiles = count / 1024u;
@@ -1950,13 +2019,14 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
             }
             return cudaSuccess;
         };
+        suffix.start(is_decrypt ? host::Mode::Authenticate : host::Mode::Seal);
         if (overlap) {
-            err = sm4_stream_chunks(in, out, d_in, d_out, full_bytes, stream, transform);
+            err = sm4_stream_chunks(in, out, d_in, d_out, gpu_bytes, stream, transform);
         } else {
-            if (disjoint) err = stage.init(in, full_bytes, out);
+            if (disjoint && !suffix.parts) err = stage.init(in, gpu_bytes, out);
             if (err == cudaSuccess && stage.active()) err = cudaStreamSynchronize(stream);
-            if (err == cudaSuccess) err = stage.send(d_in, in, full_bytes, stream);
-            if (err == cudaSuccess) err = transform(0, n_full, 0);
+            if (err == cudaSuccess) err = stage.send(d_in, in, gpu_bytes, stream);
+            if (err == cudaSuccess) err = transform(0, gpu_blocks, 0);
         }
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
 
@@ -1974,6 +2044,16 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
             HostGf128 p = host_gf128_from_rev(h_part.back());
             y_total = host_gf128_mul(y_total, host_gf128_pow(h_host, (uint64_t)rem_blocks));
             y_total.hi ^= p.hi; y_total.lo ^= p.lo;
+        }
+        if (suffix.parts) {
+            suffix.finish();
+            auto weight = host_gf128_pow(h_host, host::Suffix::chunk / 16);
+            for (size_t i = 0; i < suffix.parts; ++i) {
+                const auto tag = host_gf128_load_be(suffix.hash(i));
+                y_total = host_gf128_mul(y_total, weight);
+                y_total.hi ^= tag.hi;
+                y_total.lo ^= tag.lo;
+            }
         }
     }
 
@@ -2021,7 +2101,7 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
         for (size_t i = 0; i < tag_len; ++i) diff |= (uint8_t)(exp_tag[i] ^ tag_io[i]);
         if (diff != 0u) {
             if (use_gpu_body && d_out) {
-                (void)cudaMemsetAsync(d_out, 0, full_bytes, stream);
+                (void)cudaMemsetAsync(d_out, 0, gpu_bytes, stream);
                 (void)cudaStreamSynchronize(stream);
             }
             impl->last_st = Status::VerifyFailed;
@@ -2031,11 +2111,13 @@ static Status gcm_single_impl(GpuWorkspace& ws, const uint8_t key[16],
 
     // Tag verified (or encrypt mode): commit output to host buffer
     if (use_gpu_body && !overlap) {
-        cudaError_t err = stage.active() ? stage.receive(out, d_out, full_bytes, stream)
-                                         : cudaMemcpyAsync(out, d_out, full_bytes, cudaMemcpyDeviceToHost, stream);
+        if (is_decrypt) suffix.start(host::Mode::Ctr);
+        cudaError_t err = stage.active() ? stage.receive(out, d_out, gpu_bytes, stream)
+                                         : cudaMemcpyAsync(out, d_out, gpu_bytes, cudaMemcpyDeviceToHost, stream);
         if (err == cudaSuccess) err = cudaStreamSynchronize(stream);
         if (err != cudaSuccess) { (void)cudaGetLastError(); impl->last_st = cuda_err_to_status(err); return impl->last_st; }
     }
+    suffix.finish();
     if (tail_bytes > 0u) std::memcpy(out + full_bytes, tail_tmp, tail_bytes);
     if (!is_decrypt) std::memcpy(tag_io, exp_tag, tag_len);
 
@@ -2217,10 +2299,10 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     if (vst != Status::Ok) return vst;
 
     auto* impl = ws.impl();
-    const size_t key_bytes = n_msgs * 16u;
-    const size_t iv_bytes  = n_msgs * 12u;
-    const size_t off_bytes = n_msgs * sizeof(size_t);
-    const size_t tag_bytes = n_msgs * tag_len;
+    size_t key_bytes = n_msgs * 16u;
+    size_t iv_bytes  = n_msgs * 12u;
+    size_t off_bytes = n_msgs * sizeof(size_t);
+    size_t tag_bytes = n_msgs * tag_len;
     size_t need_dev;
     if (!batch_workspace_size(need_dev, iv_bytes, max_aad_end, max_msg_end,
                               off_bytes, tag_bytes)) return Status::Overflow;
@@ -2229,6 +2311,29 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     Status sst = impl->ensure_secret_arena(GpuWorkspace::Impl::align256(key_bytes));
     if (sst != Status::Ok) return sst;
 
+    bool overlap = impl->owns_stream &&
+        batch_can_overlap(pts, cts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
+
+    host::Packets packets;
+    bool ready = false;
+    if (overlap) {
+        const auto err = host_access(ready, impl->stream,
+            {keys16, ivs12, aads, aad_offsets, aad_lengths, msg_offsets, msg_lengths,
+             pts, cts_out, tags_out});
+        if (err != cudaSuccess) return impl->last_st = cuda_err_to_status(err);
+    }
+    if (ready) {
+        const size_t original_count = n_msgs;
+        const size_t unit = max_msg_end / n_msgs;
+        n_msgs = packets.split(n_msgs, unit, max_aad_end, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                               msg_offsets, msg_lengths, pts, cts_out, nullptr, tags_out, tag_len, nullptr);
+        overlap = n_msgs == original_count;
+        key_bytes = n_msgs * 16u;
+        iv_bytes  = n_msgs * 12u;
+        off_bytes = n_msgs * sizeof(size_t);
+        tag_bytes = n_msgs * tag_len;
+        max_msg_end = n_msgs * unit;
+    }
     impl->begin_dev_frame();
     impl->begin_secret_frame();
     uint8_t* d_keys = impl->bump_secret<uint8_t>(key_bytes);
@@ -2242,9 +2347,6 @@ Status gcm_encrypt_batch(GpuWorkspace& ws,
     size_t*  d_mlen = impl->bump_dev<size_t>(n_msgs);
     uint8_t* d_tags = impl->bump_dev<uint8_t>(tag_bytes);
     cudaStream_t stream = impl->stream;
-    const bool overlap = impl->owns_stream &&
-        batch_can_overlap(pts, cts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
-
     cudaError_t err = cudaMemcpyAsync(d_keys, keys16, key_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_ivs, ivs12, iv_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_aad_end > 0u) err = cudaMemcpyAsync(d_aads, aads, max_aad_end, cudaMemcpyHostToDevice, stream);
@@ -2302,10 +2404,10 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     if (vst != Status::Ok) return vst;
 
     auto* impl = ws.impl();
-    const size_t key_bytes = n_msgs * 16u;
-    const size_t iv_bytes  = n_msgs * 12u;
-    const size_t off_bytes = n_msgs * sizeof(size_t);
-    const size_t tag_bytes = n_msgs * tag_len;
+    size_t key_bytes = n_msgs * 16u;
+    size_t iv_bytes  = n_msgs * 12u;
+    size_t off_bytes = n_msgs * sizeof(size_t);
+    size_t tag_bytes = n_msgs * tag_len;
     size_t need_dev;
     if (!batch_workspace_size(need_dev, iv_bytes, max_aad_end, max_msg_end,
                               off_bytes, tag_bytes, n_msgs)) return Status::Overflow;
@@ -2314,6 +2416,29 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     Status sst = impl->ensure_secret_arena(GpuWorkspace::Impl::align256(key_bytes));
     if (sst != Status::Ok) return sst;
 
+    bool overlap = impl->owns_stream &&
+        batch_can_overlap(cts, pts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
+
+    host::Packets packets;
+    bool ready = false;
+    if (overlap) {
+        const auto err = host_access(ready, impl->stream,
+            {keys16, ivs12, aads, aad_offsets, aad_lengths, msg_offsets, msg_lengths,
+             cts, pts_out, tags, valid_out});
+        if (err != cudaSuccess) return impl->last_st = cuda_err_to_status(err);
+    }
+    if (ready) {
+        const size_t original_count = n_msgs;
+        const size_t unit = max_msg_end / n_msgs;
+        n_msgs = packets.split(n_msgs, unit, max_aad_end, keys16, ivs12, aads, aad_offsets, aad_lengths,
+                               msg_offsets, msg_lengths, cts, pts_out, tags, nullptr, tag_len, valid_out);
+        overlap = n_msgs == original_count;
+        key_bytes = n_msgs * 16u;
+        iv_bytes  = n_msgs * 12u;
+        off_bytes = n_msgs * sizeof(size_t);
+        tag_bytes = n_msgs * tag_len;
+        max_msg_end = n_msgs * unit;
+    }
     impl->begin_dev_frame();
     impl->begin_secret_frame();
     uint8_t* d_keys = impl->bump_secret<uint8_t>(key_bytes);
@@ -2328,9 +2453,6 @@ Status gcm_decrypt_batch(GpuWorkspace& ws,
     uint8_t* d_tags = impl->bump_dev<uint8_t>(tag_bytes);
     uint8_t* d_val  = impl->bump_dev<uint8_t>(n_msgs);
     cudaStream_t stream = impl->stream;
-    const bool overlap = impl->owns_stream &&
-        batch_can_overlap(cts, pts_out, msg_offsets, msg_lengths, n_msgs, max_msg_end);
-
     cudaError_t err = cudaMemcpyAsync(d_keys, keys16, key_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess) err = cudaMemcpyAsync(d_ivs, ivs12, iv_bytes, cudaMemcpyHostToDevice, stream);
     if (err == cudaSuccess && max_aad_end > 0u) err = cudaMemcpyAsync(d_aads, aads, max_aad_end, cudaMemcpyHostToDevice, stream);

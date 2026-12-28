@@ -30,9 +30,9 @@ inline void stream_copy(uint8_t* dst, const uint8_t* src, size_t n) {
 
 // A single caller leases the helpers. They never use CUDA, and release
 // both pointers before notifying the caller that the copy is complete.
-class Team {
+template<int capacity>
+class WorkerGroup {
     using Task = void (*)(void*) noexcept;
-    static constexpr int capacity = 4;
     static void copy(uint8_t* dst, const uint8_t* src, size_t bytes, int mode) {
         if (!src) secure_zero(dst, bytes);
         else if (mode == Cached) std::memcpy(dst, src, bytes);
@@ -85,7 +85,7 @@ class Team {
                 if (now == Idle) continue; // The owner cancelled a pending task.
                 if (now == Warm) {
                     // Extend the polling interval only for public table jobs.
-                    polls = 64000;
+                    polls = capacity > 4 ? 0 : 64000;
                     w.state.compare_exchange_strong(now, Idle, std::memory_order_acq_rel);
                     continue;
                 }
@@ -93,7 +93,7 @@ class Team {
                     // Claim the task before reading any caller-owned pointers.
                     if (!w.state.compare_exchange_strong(now, Work, std::memory_order_acq_rel))
                         continue;
-                    polls = 64000;
+                    polls = capacity > 4 ? 0 : 64000;
                     w.task(w.arg);
                     w.arg = nullptr;
                     w.task = nullptr;
@@ -133,9 +133,9 @@ class Team {
     int available = 0;
 public:
     enum { Streaming = 0, Cached = 2 };
-    Team() = default;
-    Team(const Team&) = delete;
-    Team& operator=(const Team&) = delete;
+    WorkerGroup() = default;
+    WorkerGroup(const WorkerGroup&) = delete;
+    WorkerGroup& operator=(const WorkerGroup&) = delete;
 
     bool claim(int n) {
         if (n <= 0 || n > capacity || pool) return false;
@@ -174,7 +174,7 @@ public:
     void cancel_or_join() {
         for (int i = 0; i < available; ++i) {
             auto& w = pool->workers[i];
-            Worker::State pending = Worker::Pending;
+            auto pending = Worker::Pending;
             if (w.state.compare_exchange_strong(pending, Worker::Idle, std::memory_order_acq_rel)) {
                 w.task = nullptr;
                 w.arg = nullptr;
@@ -197,11 +197,12 @@ public:
         copy(dst, src, per, mode);
         finish_all();
     }
-    ~Team() {
+    ~WorkerGroup() {
         if (!pool) return;
         cancel_or_join();
         gate.fetch_and(~busy, std::memory_order_release);
     }
 };
 
+using Team = WorkerGroup<4>;
 } // namespace guomi::cuda_team

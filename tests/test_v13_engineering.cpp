@@ -49,7 +49,7 @@
 using namespace guomi;
 
 static bool test_version_and_status() {
-    CHECK(OPENSMX_VERSION_MAJOR == 14, "major version must be 14");
+    CHECK(OPENSMX_VERSION_MAJOR == 15, "major version must be 15");
     CHECK(OPENSMX_ABI_VERSION == 1, "ABI version must be 1");
     CHECK(std::strcmp(status_string(Status::Ok), "ok") == 0, "status_string(Ok)");
     CHECK(std::strcmp(status_string(Status::Busy), "stream_busy") == 0, "status_string(Busy)");
@@ -410,6 +410,17 @@ static bool test_sm3_workspace_and_dispatch() {
                 CHECK(sm3::hmac_multi_key_batch_cuda(packed.data(), key_off.data(), key_lens.data(),
                                                       packed.data(), offs.data(), lens.data(), out.data(),
                                                       count) && ref == out, "HMAC key stride and partial chunk");
+                if (last && packed.size() >= (32u << 20)) {
+                    // An early GPU result would overwrite a key in the CPU suffix.
+                    std::vector<uint8_t> alias(2 * ref.size() + 2, 0xa5);
+                    auto* keys = alias.data() + 1;
+                    std::copy_n(packed.data(), ref.size(), keys);
+                    auto* macs = keys + last;
+                    CHECK(sm3::hmac_multi_key_batch_cuda(keys, key_off.data(), key_lens.data(),
+                                                        packed.data(), offs.data(), lens.data(), macs, count)
+                              && std::equal(ref.begin(), ref.end(), macs) && macs[ref.size()] == 0xa5,
+                          "SM3 packed HMAC output overlaps the unaligned final key");
+                }
             }
         }
         key_lens[0] = 7u;
@@ -573,6 +584,21 @@ static bool test_sm4_chunk_boundaries() {
         CHECK(!sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, ct.data(), ct.data(),
                                          len, tag) && std::memcmp(ct.data(), ref.data(), len) == 0,
               "GCM invalid tag must leave ciphertext intact");
+
+        tag[0] ^= 1;
+        std::fill(ref.begin(), ref.end(), 0xa5);
+        // Cover both a complete block in the CPU suffix and the final byte.
+        for (size_t pos : {len - 31u, len - 1u}) {
+            ct[pos] ^= 1;
+            CHECK(!sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, ct.data(), ref.data(),
+                                             len, tag), "GCM accepted modified suffix");
+            CHECK(std::all_of(ref.begin(), ref.end(), [](uint8_t x) { return x == 0xa5; }),
+                  "GCM released plaintext before authentication");
+            ct[pos] ^= 1;
+        }
+        CHECK(sm4::sm4_gcm_decrypt_cuda(key, iv, sizeof iv, aad, sizeof aad, ct.data(), ref.data(),
+                                        len, tag) && std::equal(pt.begin(), pt.begin() + len, ref.begin()),
+              "GCM authenticated output with a short final chunk");
     }
     const size_t len = boundary + 48u;
     ref = pt;
@@ -581,6 +607,76 @@ static bool test_sm4_chunk_boundaries() {
           std::memcmp(ct.data(), ref.data(), len) == 0, "ECB chunked encryption");
     CHECK(sm4::sm4_ecb_crypt_cuda(key, ct.data(), ref.data(), len, true) &&
           std::memcmp(pt.data(), ref.data(), len) == 0, "ECB chunked decryption");
+
+    // Consume five bytes first. The second call starts in a buffered block,
+    // spans a large transfer and ends in another partial block. Near the end
+    // the low word must wrap for CTR32 and propagate a carry for CTR128.
+    auto same_state = [](const sm4::Sm4CtrState& a, const sm4::Sm4CtrState& b) {
+        return !std::memcmp(a.key, b.key, 16) && !std::memcmp(a.ctr, b.ctr, 16) &&
+               !std::memcmp(a.ks_buf, b.ks_buf, 16) && a.ks_used == b.ks_used &&
+               a.blocks_processed == b.blocks_processed && a.mode == b.mode &&
+               a.ctr128_wrapped == b.ctr128_wrapped;
+    };
+    for (unsigned test = 0; test < 3; ++test) {
+        const auto mode = test == 2 ? sm4::CtrMode::CTR32 : sm4::CtrMode::CTR128;
+        uint8_t counter[16] = {uint8_t(41 + test)};
+        const uint32_t low = test == 0 ? 7u : 0u - uint32_t(bytes / 16u - 2u);
+        for (unsigned i = 0; i < 4; ++i) counter[15 - i] = uint8_t(low >> (8 * i));
+        sm4::Sm4CtrState gpu{};
+        sm4::sm4_ctr_init(gpu, key, counter, mode);
+        auto cpu = gpu;
+        CHECK(sm4::sm4_ctr_crypt_cpu(cpu, pt.data(), ref.data(), bytes) == Status::Ok &&
+              sm4::sm4_ctr_crypt_cuda(gpu, pt.data(), ct.data(), 5) &&
+              sm4::sm4_ctr_crypt_cuda(gpu, pt.data() + 5, ct.data() + 5, bytes - 5) &&
+              ref == ct && same_state(cpu, gpu), "CTR segmented output or counter carry");
+        if (test == 0) continue;
+        if (mode == sm4::CtrMode::CTR32) gpu.blocks_processed = (1ULL << 32) - 1;
+        else std::memset(gpu.ctr, 0xff, 16);
+        const auto saved = gpu;
+        std::fill(ct.begin(), ct.end(), 0xa5);
+        CHECK(!sm4::sm4_ctr_crypt_cuda(gpu, pt.data(), ct.data(), bytes) && same_state(saved, gpu) &&
+              std::all_of(ct.begin(), ct.end(), [](uint8_t x) { return x == 0xa5; }),
+              "CTR exhaustion changed state or output");
+    }
+    return true;
+}
+
+static bool test_sm4_dense_packets() {
+    if (!BackendSelector::is_available(BackendType::Cuda)) return true;
+    // Above 8 MiB, with a partial final group, mixed AAD and truncated tags.
+    constexpr size_t n = 8197, size = 1024, tag = 13;
+    std::vector<uint8_t> keys(n * 16), ivs(n * 12), aad(n * 33), pt(n * size);
+    std::vector<uint8_t> ct(pt.size()), ref(pt.size()), tags(n * tag), expected(n * tag);
+    std::vector<size_t> ao(n), al(n), mo(n), ml(n, size);
+    for (auto* data : {&keys, &ivs, &aad, &pt})
+        for (size_t j = 0; j < data->size(); ++j) (*data)[j] = uint8_t(j * 71u + (j >> 7) + (j >> 16));
+    for (size_t i = 0; i < n; ++i) {
+        keys[16 * i] = uint8_t(i);
+        keys[16 * i + 1] = uint8_t(i >> 8);
+        ao[i] = i * 33;
+        al[i] = i % 34;
+        mo[i] = i * size;
+    }
+    CHECK(sm4::sm4_gcm_encrypt_batch_cpu(keys.data(), ivs.data(), aad.data(), ao.data(), al.data(),
+              pt.data(), ref.data(), mo.data(), ml.data(), expected.data(), tag, n) == Status::Ok &&
+          sm4::sm4_gcm_encrypt_batch_cuda(keys.data(), ivs.data(), aad.data(), ao.data(), al.data(),
+              pt.data(), ct.data(), mo.data(), ml.data(), tags.data(), tag, n) &&
+          ct == ref && tags == expected, "GCM dense batch ciphertext or tags");
+
+    // Corrupt the GPU prefix and two records in the final SIMD group.
+    tags[0] ^= 1;
+    tags[(n - 7) * tag - 1] ^= 1;
+    ct.back() ^= 1;
+    std::vector<uint8_t> valid(n, 0xa5), zero(size);
+    std::fill(ref.begin(), ref.end(), 0xa5);
+    CHECK(sm4::sm4_gcm_decrypt_batch_cuda(keys.data(), ivs.data(), aad.data(), ao.data(), al.data(),
+              ct.data(), ref.data(), mo.data(), ml.data(), tags.data(), tag, valid.data(), n),
+          "GCM dense batch decryption");
+    for (size_t i = 0; i < n; ++i) {
+        const bool ok = i != 0 && i != n - 8 && i != n - 1;
+        CHECK(valid[i] == ok && !std::memcmp(ref.data() + mo[i], ok ? pt.data() + mo[i] : zero.data(), size),
+              "GCM batch validity, plaintext or rejected-record wipe");
+    }
     return true;
 }
 
@@ -1531,6 +1627,7 @@ int main() {
     all_ok &= test_sm4_workspace_and_dispatch();
 #ifdef GUOMI_ENABLE_CUDA
     all_ok &= test_sm4_chunk_boundaries();
+    all_ok &= test_sm4_dense_packets();
     all_ok &= test_gcm_uneven_partitions();
 #endif
 #endif

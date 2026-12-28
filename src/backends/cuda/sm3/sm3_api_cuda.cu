@@ -3,6 +3,12 @@
 #include "core/bench_utils.h"
 #include "core/workspace_internal.h"
 #include "core/cuda_host_transfer.h"
+#if defined(OPENSMX_HOST_ASSIST) && !defined(__CUDA_ARCH__)
+#include "core/cuda_host_batch.h"
+#include "sm3_host_avx2.h"
+#include <memory>
+#include <new>
+#endif
 #include <algorithm>
 #include <climits>
 #include <cstdint>
@@ -660,30 +666,106 @@ Status validate_sm3_key_spans(const uint8_t* keys, const size_t* key_offsets,
 
 // Each chunk of a large, packed batch has independent input and output.
 // Alternate streams to upload the next chunk while hashing the previous one.
-// Keep the whole output on the device until all input (possibly aliased) is read.
+// Delay all output until the entire input (possibly aliased) has been read.
 constexpr size_t SM3_CHUNK_BYTES = 8u << 20;
 
 static bool sm3_pipeline_batch(size_t count, size_t bytes) {
     return count >= 16384u && bytes >= 2 * SM3_CHUNK_BYTES;
 }
 
+// Splitting a packed batch requires ordinary CPU-readable inputs. Keep CPU
+// digests private until every input and key has been consumed on both sides.
+struct Sm3Tail {
+#if defined(OPENSMX_HOST_ASSIST) && !defined(__CUDA_ARCH__)
+    std::unique_ptr<uint8_t[]> scratch;
+    size_t count = 0;
+    const uint8_t* msgs = nullptr;
+    size_t len = 0;
+    const Sm3HmacKeyState* shared = nullptr;
+    const uint8_t* keys = nullptr;
+    cuda_detail::HostBatch batch;
+
+    static void process(void* p, size_t item) noexcept {
+        const auto& t = *static_cast<Sm3Tail*>(p);
+        const size_t i = item * 8u;
+        detail::sm3_host_eight(t.msgs + i * t.len, t.len, t.scratch.get() + i * 32u,
+                               t.shared, t.keys ? t.keys + i * 32u : nullptr);
+    }
+    bool start(const uint8_t* input, size_t length, size_t& n, const uint8_t* dst,
+               const Sm3HmacKeyState* shared_key, const uint8_t* packed_keys) {
+        if (n * length < (32u << 20) || !__builtin_cpu_supports("avx2")) return true;
+        for (const auto* p : {input, dst, packed_keys}) if (p) {
+            cudaPointerAttributes attr{};
+            GUOMI_CUDA_TRY(cudaPointerGetAttributes(&attr, p));
+            if (attr.type != cudaMemoryTypeUnregistered) return true;
+        }
+        const unsigned workers = batch.claim();
+        // Reserve the CUDA input prefix in proportion to host parallelism.
+        // The caller checked n <= SIZE_MAX/32 and there are <=19 workers.
+        const size_t tail = (n * workers / (workers + 10u)) & ~size_t(7);
+        if (!tail) return true;
+        scratch.reset(new (std::nothrow) uint8_t[tail * 32u]);
+        if (!scratch) return true;
+        // Drain previous default-stream writes before a worker reads the input.
+        GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+        count = tail;
+        n -= count;
+        msgs = input + n * length;
+        len = length;
+        shared = shared_key;
+        keys = packed_keys ? packed_keys + n * 32u : nullptr;
+        batch.start(count / 8u, process, this);
+        return true;
+    }
+    bool active() const { return count > 0; }
+    void join() { batch.join(); }
+    void commit(uint8_t* out) const {
+        if (count) std::memcpy(out, scratch.get(), count * 32u);
+    }
+    ~Sm3Tail() {
+        join();
+        secure_zero(scratch.get(), count * 32u);
+    }
+#else
+    bool start(const uint8_t*, size_t, size_t&, const uint8_t*,
+               const Sm3HmacKeyState*, const uint8_t*) { return true; }
+    bool active() const { return false; }
+    void join() {}
+    void commit(uint8_t*) const {}
+#endif
+};
+
 template<int Mode, bool Packed32 = false>
 static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
                                  uint8_t* out, const Sm3HmacKeyState& key,
                                  const uint8_t* keys = nullptr, const size_t* koff = nullptr,
-                                 const size_t* klen = nullptr) {
+                                 const size_t* klen = nullptr, const uint8_t* host_keys = nullptr) {
     // A packed message never straddles streams. The caller validated len >= 128.
     const size_t per_chunk = std::max<size_t>(1, SM3_CHUNK_BYTES / len);
     const size_t input_bytes = 2 * per_chunk * len;
     if (n > (SIZE_MAX - input_bytes) / 32u) return false;
+    Sm3Tail tail;
+    cuda_detail::HostTransfer stage;
+    if ((Mode != 2 || Packed32) &&
+        !tail.start(msgs, len, n, out, Mode == 1 ? &key : nullptr, host_keys)) return false;
+    // CPU hashing and the pinned copy workers compete for the same cores.
+    // Use direct CUDA copies when the CPU is processing a suffix.
+    if (!tail.active()) {
+        GUOMI_CUDA_TRY(stage.init(msgs, n * len));
+        if (stage.active()) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+    }
     CudaBuffer<uint8_t> storage;
     GUOMI_CUDA_TRY(storage.alloc(input_bytes + n * 32u));
     uint8_t* d_out = storage.get() + input_bytes;
-    cuda_detail::HostTransfer stage;
-    GUOMI_CUDA_TRY(stage.init(msgs, n * len));
-    // Order earlier default-stream writes before reading pageable data on the CPU,
-    // and finish uploading any keys before the second stream can use them.
-    if (Mode == 2 || stage.active()) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
+    // Only the CUDA prefix needs a device copy of the packed keys.
+    CudaBuffer<uint8_t> packed_keys(true);
+    if constexpr (Packed32) {
+        GUOMI_CUDA_TRY(packed_keys.alloc(n * 32u));
+        GUOMI_CUDA_TRY(cudaMemcpy(packed_keys.get(), host_keys, n * 32u, cudaMemcpyHostToDevice));
+        keys = packed_keys.get();
+    }
+    // Both CUDA streams must see uploaded keys and any irregular offsets.
+    if (Mode == 2) GUOMI_CUDA_TRY(cudaStreamSynchronize(nullptr));
     cudaStream_t extra = nullptr;
     GUOMI_CUDA_TRY(cudaStreamCreateWithFlags(&extra, cudaStreamNonBlocking));
     cudaError_t err = cudaSuccess;
@@ -714,7 +796,9 @@ static bool sm3_uniform_pipeline(const uint8_t* msgs, size_t len, size_t n,
     const cudaError_t released = cudaStreamDestroy(extra);
     if (err != cudaSuccess || done != cudaSuccess || released != cudaSuccess) return false;
     stage.begin_scrub();
+    tail.join();
     GUOMI_CUDA_TRY(cudaMemcpy(out, d_out, n * 32u, cudaMemcpyDeviceToHost));
+    tail.commit(out + n * 32u);
     return true;
 }
 
@@ -1048,6 +1132,11 @@ bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, c
         return false;
     const bool fast_mk = u128 && all_k_le64;
 
+    // Contiguous 32-byte keys have an implicit stride. No device key-span
+    // arrays are needed, including when the final chunk is incomplete.
+    if (fast_mk && packed32 && sm3_pipeline_batch(n_msgs, max_msg_end))
+        return sm3_uniform_pipeline<2, true>(msgs, u_len, n_msgs, macs32_out, Sm3HmacKeyState{},
+                                             nullptr, nullptr, nullptr, keys);
     CudaBuffer<uint8_t> d_keys(true); // secret: zeroed on destruction
     CudaBuffer<uint8_t> d_msgs, d_out;
     CudaBuffer<size_t> d_koff, d_klen, d_moff, d_mlen;
@@ -1055,10 +1144,6 @@ bool hmac_multi_key_batch_cuda(const uint8_t* keys, const size_t* key_offsets, c
         GUOMI_CUDA_TRY(d_keys.alloc(max_key_end));
         GUOMI_CUDA_TRY(cudaMemcpy(d_keys.get(), keys, max_key_end, cudaMemcpyHostToDevice));
     }
-    // Contiguous 32-byte keys have an implicit stride. No device key-span
-    // arrays are needed, including when the final chunk is incomplete.
-    if (fast_mk && packed32 && sm3_pipeline_batch(n_msgs, max_msg_end))
-        return sm3_uniform_pipeline<2, true>(msgs, u_len, n_msgs, macs32_out, Sm3HmacKeyState{}, d_keys.get());
     GUOMI_CUDA_TRY(d_koff.alloc(n_msgs));
     GUOMI_CUDA_TRY(d_klen.alloc(n_msgs));
     GUOMI_CUDA_TRY(cudaMemcpy(d_koff.get(), key_offsets, n_msgs * sizeof(size_t), cudaMemcpyHostToDevice));

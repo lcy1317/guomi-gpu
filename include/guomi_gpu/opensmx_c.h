@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 #define OPENSMX_C_ABI_VERSION 1
-#define OPENSMX_C_VERSION_MAJOR 14
-#define OPENSMX_C_VERSION_MINOR 6
+#define OPENSMX_C_VERSION_MAJOR 15
+#define OPENSMX_C_VERSION_MINOR 0
 #define OPENSMX_C_VERSION_PATCH 0
 
 #if defined(_WIN32)
