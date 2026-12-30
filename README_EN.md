@@ -1,5 +1,7 @@
 # OpenSMX (`guomi-gpu`)
 
+[![OpenSMX CI](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml)
+
 [简体中文](README.md) | **English** · [Open-source comparisons](#open-source-comparisons)
 
 Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-standardized ShangMi algorithms (**SM2 / SM3 / SM4 / SM9**), featuring independently buildable per-algorithm components, standard CMake installation (`find_package(OpenSMX)`, `pkg-config`), a stable C99 ABI (`OpenSMX::c_api`), reusable multi-stream GPU workspaces (`GpuWorkspace`), a per-machine calibrated CPU/GPU dynamic dispatcher (`DynamicDispatcher`), and always-available CPU reference implementations. The same source tree supports CUDA, Ascend CANN, MetaX MACA and [KUDA on Linux with NVIDIA GPUs](src/backends/kuda/README.md). See the [build matrix](docs/backends.md).
@@ -78,6 +80,8 @@ Each GCM comparison remeasured OpenSMX and checked every ciphertext and tag. The
 ---
 
 ## 1. Quick Start
+
+[GitHub Actions](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml) runs on pushes and pull requests and supports manual runs. The CPU job runs tests and checks the installed C99 and C++17 interfaces and published benchmark data. Three more jobs compile, link and verify native GPU code for all four algorithms with CUDA 12.9 (`sm_89`), CUDA 13.2 (`sm_120`) and KUDA (NVCC 13.2, `sm_120`). GPU runtime tests, performance measurements and MACA and CANN validation run separately on the corresponding hardware.
 
 **CPU use by large host API calls**　The source tree enables `GUOMI_ENABLE_HOST_ASSIST` by default. On Linux x86-64, CUDA handles the first part of the workload while up to 19 CPU workers process a disjoint suffix. The worker count leaves one logical CPU for the caller. To reserve CPU capacity for other services, configure with `-DGUOMI_ENABLE_HOST_ASSIST=OFF`. This disables the SM3 and SM4 compute split. Device-resident Tier-1 and Tier-2 tests do not use it. Record the CPU, available cores and build switch when comparing Tier-3 host throughput. Section 2.3 below reports the `v15.0.0` measurements for both default `GUOMI_ENABLE_HOST_ASSIST=ON` (Intel Core Ultra 7 265K, 20 threads) and pure-CUDA `OFF` controls.
 

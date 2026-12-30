@@ -1,0 +1,94 @@
+name: OpenSMX CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    name: CPU tests and package checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build CPU libraries and tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGUOMI_ENABLE_CUDA=OFF
+          cmake --build build --parallel 4
+
+      - name: Run CTest and offline benchmark data checks
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error
+          python3 -B -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Check installed C99 and C++17 interfaces, CMake and pkg-config
+        run: python3 tests/test_consumer_install.py --build-dir build --no-cuda
+
+  nvidia:
+    name: ${{ matrix.backend }} / NVCC ${{ matrix.cuda }} / sm_${{ matrix.sm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { backend: CUDA, cuda: '12.9', sm: '89' }
+          - { backend: CUDA, cuda: '13.2', sm: '120' }
+          - { backend: KUDA, cuda: '13.2', sm: '120' }
+    env:
+      CUDA_VERSION: ${{ matrix.cuda }}
+      BACKEND: ${{ matrix.backend }}
+      SM: ${{ matrix.sm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install NVIDIA compiler, headers and binary tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o cuda-keyring.deb \
+            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          echo 'd2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba  cuda-keyring.deb' | sha256sum --check
+          sudo dpkg -i cuda-keyring.deb
+          sudo apt-get update
+          version="${CUDA_VERSION//./-}"
+          sudo apt-get install -y --no-install-recommends ninja-build libssl-dev \
+            "cuda-nvcc-$version" "cuda-cuobjdump-$version"
+          echo "/usr/local/cuda-$CUDA_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Compile and link libraries, examples, tests and benchmarks
+        run: |
+          nvcc --version
+          args=()
+          if [[ "$BACKEND" == KUDA ]]; then
+            # Link the Driver API against the toolkit stub on this GPU-free runner.
+            args+=("-DCUDA_cuda_driver_LIBRARY=/usr/local/cuda-$CUDA_VERSION/lib64/stubs/libcuda.so")
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DGUOMI_ENABLE_$BACKEND=ON" -DGUOMI_BUILD_OPENSSL_DIFF=ON \
+            "-DCMAKE_CUDA_COMPILER=$(command -v nvcc)" "-DCMAKE_CUDA_ARCHITECTURES=$SM-real" \
+            "${args[@]}"
+          cmake --build build --parallel 2
+          cmake --install build --prefix "$RUNNER_TEMP/opensmx"
+
+      - name: Verify native GPU code for SM2, SM3, SM4 and SM9
+        shell: bash
+        run: |
+          for algorithm in sm2 sm3 sm4 sm9; do
+            echo "Checking $algorithm"
+            cuobjdump --list-elf "build/libopensmx_$algorithm.a" | grep -F ".sm_$SM.cubin"
+          done

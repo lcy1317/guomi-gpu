@@ -1,5 +1,7 @@
 # OpenSMX (`guomi-gpu`)
 
+[![OpenSMX CI](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml)
+
 **简体中文** | [English](README_EN.md) · [开源项目实测对比](#开源项目对比)
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的模块化 C++17 / C99 / CUDA 批量密码计算库，支持按算法独立构建与标准 CMake 安装（`find_package(OpenSMX)`、`pkg-config`）、稳定 C99 ABI（`OpenSMX::c_api`）、可复用多流 GPU 工作区（`GpuWorkspace`）、按机器校准的 CPU/GPU 动态调度器（`DynamicDispatcher`），以及常驻 CPU 参考实现。同一源码树支持 CUDA、昇腾 CANN、沐曦 MACA 和 [KUDA（Linux / NVIDIA）](src/backends/kuda/README.md)。详见[多后端构建和验证](docs/backends.md)。
@@ -78,6 +80,8 @@ GmSSL 的 SM3 设备函数和 firefrogliu 使用本项目的批量入口。BESTI
 ---
 
 ## 1. 快速开始
+
+[GitHub Actions](https://github.com/lcy1317/guomi-gpu/actions/workflows/ci.yml) 在每次推送和 PR 更新时自动运行，也可手动触发。CPU 任务运行单元测试，检查安装后的 C99 / C++17 接口和已发布的基准数据。另三项任务编译、链接并检查四个算法模块的 GPU 机器码，覆盖 CUDA 12.9（`sm_89`）、CUDA 13.2（`sm_120`）和 KUDA（NVCC 13.2，`sm_120`）。GPU 运行测试、性能测量及 MACA、CANN 验证需在对应设备上另行执行。
 
 **大批量主机 API 的 CPU 用量**　当前源码默认启用 `GUOMI_ENABLE_HOST_ASSIST`。Linux x86-64 上，CUDA 负责前段，CPU 可同时计算互不重叠的后段。工作线程最多 19 个，另留一个逻辑核供调用方使用。若需把 CPU 留给其他服务，配置时加 `-DGUOMI_ENABLE_HOST_ASSIST=OFF` 即可关闭 SM3 和 SM4 的协同计算。设备驻留的 Tier-1 和 Tier-2 测试不使用该路径。比较主机端到端 Tier-3 时请记录 CPU 型号、可用核心和构建开关。下方 2.3 节 `v15.0.0` 归档同时披露了默认开启 `GUOMI_ENABLE_HOST_ASSIST=ON`（Core Ultra 7 265K 20 线程）与关闭 `OFF` 两组 Tier-3 实测对照。
 
