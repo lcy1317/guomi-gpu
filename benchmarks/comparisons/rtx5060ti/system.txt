@@ -1,0 +1,11 @@
+2026-12-28T14:58:00+08:00
+Linux x86_64
+name, driver_version, memory.total [MiB], utilization.gpu [%], power.limit [W], temperature.gpu
+NVIDIA GeForce RTX 5060 Ti, 595.84, 16311 MiB, 0 %, 180.00 W, 42
+Cuda compilation tools, release 13.2, V13.2.78
+Build cuda_13.2.r13.2/compiler.37668154_0
+OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+CPU(s):                                  20
+Model name:                              Intel(R) Core(TM) Ultra 7 265K
+NUMA node0 CPU(s):                       0-19

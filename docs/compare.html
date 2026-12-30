@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OpenSMX v15 · 开源项目对比</title>
+  <link rel="stylesheet" href="compare.css">
+  <script defer src="compare-data.js"></script>
+  <script defer src="compare.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <a class="brand" id="back" href="index.html"><b>OpenSMX</b> / v15</a>
+    <nav>
+      <a id="fleet" href="fleet.html" data-en="Across GPUs">跨机对照</a>
+      <a href="#projects" data-en="Projects">项目矩阵</a>
+      <a href="#measurements" data-en="Measurements">逐项实测</a>
+      <a href="#method" data-en="Method">测试方法</a>
+      <button id="lang" type="button">EN</button>
+    </nav>
+  </header>
+  <div class="intro">
+    <div>
+      <div class="eyebrow">OPENSMX / 33930e8 &nbsp; · &nbsp; 2026-12-28</div>
+      <h1 data-en="Open-source comparisons">国密开源项目对比</h1>
+      <p data-en="OpenSMX led all 27 SM3 and SM4 comparisons with eight GPU projects. Host assist was off in 25 and on in two. Three CPU libraries are also included.">与 8 个 GPU 项目同卡实测 SM3、SM4，OpenSMX 在 27 组对照中吞吐均更高。25 组关闭 CPU 协同，2 组开启。另附 3 个 CPU 库的结果。</p>
+    </div>
+    <div class="hardware"><strong>RTX 5060 Ti <small>16 GB</small></strong>
+      <span>Core Ultra 7 265K · 20 cores</span><span>CUDA 13.2.78 · GCC 13.3</span></div>
+  </div>
+  <section class="panel" aria-labelledby="task-title">
+    <div class="top">
+      <h2 id="task-title" data-en="Compare a workload">同一工作负载，逐个项目对照</h2>
+      <select id="task" aria-labelledby="task-title"></select>
+    </div>
+    <div id="shortcuts" role="group" aria-label="同卡对照 / Same GPU">
+      <button type="button" data-task="hashGpu" data-en="SM3 · device">SM3 显存内</button>
+      <button type="button" data-task="hashCopy" data-en="SM3 · with copies">SM3 含传输</button>
+      <button type="button" data-task="hashBlock" data-en="SM3 · single block">SM3 单块</button>
+      <button type="button" data-task="ecb">SM4-ECB</button>
+      <button type="button" data-task="ctrGpu">SM4-CTR32</button>
+      <button type="button" data-task="cl" data-en="CTR32 · copy cost">CTR32 传输开销</button>
+    </div>
+    <div id="scenarios" aria-live="polite"></div>
+    <div class="note" id="context"></div>
+  </section>
+  <section id="projects">
+    <h2 data-en="Project coverage and evidence">项目覆盖与数据来源</h2>
+    <p data-en="GPU examples use 65,536 full 1 KiB digests or 64 MiB of encryption on device. Select a ratio to see its workload, or the last column to filter by project and platform. A dash means no comparison here.">GPU 栏示例为显存内的 65,536 条 1 KiB 完整摘要或 64 MiB 加密。点击倍率查看配对数据，点击最右列筛选对应项目和平台。横线表示此处无对照数据。</p>
+    <div class="scroll">
+      <table class="matrix">
+        <thead><tr><th data-en="Project / revision">项目与版本</th><th data-en="Platform">执行平台</th><th>SM2</th><th>SM3</th><th>SM4</th><th>SM9</th><th data-en="Evidence">数据来源</th></tr></thead>
+        <tbody id="matrix"></tbody>
+      </table>
+    </div>
+    <div class="note">
+      <span data-en="OpenSMX also builds for Ascend CANN, MetaX MACA and KUDA on NVIDIA GPUs. All ratios on this page come from the local NVIDIA host.">OpenSMX 还支持昇腾 CANN、沐曦 MACA 和 NVIDIA GPU 上的 KUDA 后端。本页所有实测倍率均来自本机 NVIDIA 环境。</span>
+      <a href="https://github.com/lcy1317/guomi-gpu/blob/main/docs/backends.md" data-en="Backend details ↗">后端说明 ↗</a>
+    </div>
+    <details id="archive">
+      <summary data-en="SM2 and SM9 GPU candidates, historical data and exclusions">SM2 和 SM9 的 GPU 候选、历史基线与排除原因</summary>
+      <ul>
+        <li><a href="https://github.com/CGCL-codes/gECC/tree/322c1c143d6a886747308f5b4d88603d6e30a48a">gECC BK3 ↗</a> <span data-en="The SM2 valid-signature check disagreed with the expected output in our harness. The cause is open, including possible adapter differences. No timing was collected.">本轮 SM2 有效签名检查与预期不一致。尚未确定原因，包括适配差异的可能，未进入计时。</span></li>
+        <li><a href="https://github.com/liupengbo0726-star/SM2_History/tree/ae2f2988fc6f648770873e6195484ff03139cac2">SM2_History ↗</a> <span data-en="Its CUDA and HIP examples time a double scalar operation and return coordinates. Our comparison requires complete verification.">CUDA 与 HIP 示例计时到双标量运算输出坐标，本页需要完整验签结果。</span></li>
+        <li><a href="https://github.com/mason568/SM9-CUDA/tree/45ccacc42dbd9d46053f51da4c9caa399d506365">SM9-CUDA ↗</a> <span data-en="The inspected master and main snapshots did not provide a runnable CUDA implementation of SM9 verification.">检查过的 master 和 main 版本中未找到可复测的 CUDA 版 SM9 验签。</span></li>
+        <li data-en="The previous GPU matrix reused older baselines without the original project revisions. On RTX 5060 Ti it lists 4.48× vs gECC for device-resident SM2 verification. This excludes transfers and cannot be compared directly to the OpenSSL host API.">旧矩阵沿用了未记录上游提交的历史数据。RTX 5060 Ti 的 SM2 显存内验签相对 gECC 记录为 4.48×，不含主机传输，与 OpenSSL 主机接口分开看。</li>
+        <li data-en="The old SM3 64 B ratio against firefrogliu was 6.04×. The pinned batch wrapper measured 2.60× here. We retested caixianzhang with an adapted CTR32 kernel and BESTICSP with its ECB kernel. Neither result measures GCM.">旧矩阵中 firefrogliu 的 SM3 单块对照为 6.04×，本次固定版本和批量封装复测为 2.60×。本次复测 caixianzhang 的 CTR32 适配版和 BESTICSP 的 ECB 内核，均不代表 GCM。</li>
+        <li><a href="https://doi.org/10.1186/s42400-024-00217-9">GAPS · Table 4 ↗</a> <span data-en="reports SM9 primitives on an RTX 3080. It is a literature reference. The local SM9 result measures GmSSL signature verification.">为 RTX 3080 上的 SM9 原语论文数据。本机测的是与 GmSSL 对照的 SM9 签名验签。</span></li>
+        <li><a href="https://github.com/RapidsAtHKUST/RapidEC/tree/5d15dab15813066c4593e9e0492113a65e92ceb3">RapidEC ↗</a> <span data-en="did not match expected results in the 1,024 and 4,096 mixed-validity SM2 checks on this build. Cause unresolved. All its timings are excluded.">在本次构建的 1,024、4,096 条混合正反例检查中与预期不符，原因未定位。整组不计算倍率。</span></li>
+      </ul>
+      <a href="index.html#sec-baseline" id="history" data-en="Historical GPU dashboard →">查看历史 GPU 基线 →</a>
+    </details>
+  </section>
+  <section id="measurements">
+    <div class="top">
+      <h2 data-en="All local measurements">本机实测明细</h2>
+      <a href="compare-gpu.csv" download="opensmx-v15-gpu.csv" data-en="GPU results ↓">仅 GPU CSV ↓</a>
+      <a href="compare.csv" download="opensmx-v15-comparisons.csv" data-en="Download all results ↓">下载全部 CSV ↓</a>
+    </div>
+    <div class="filters">
+      <select id="device" aria-label="平台 / Platform"></select>
+      <select id="project" aria-label="项目 / Project"></select>
+      <select id="algo" aria-label="算法 / Algorithm"></select>
+      <select id="host" aria-label="主机协同 / Host assist"></select>
+      <select id="bind" aria-label="绑核 / Affinity"></select>
+      <select id="metric" aria-label="指标 / Metric"></select>
+      <button type="button" id="reset" data-en="Reset">重置</button>
+      <small id="count" aria-live="polite"></small>
+    </div>
+    <div class="scroll" id="grid">
+      <table class="numbers">
+        <thead><tr><th data-en="Baseline">对照项目</th><th data-en="Workload">算法与计时范围</th><th data-en="Batch × size">批量与输入</th>
+          <th data-en="Assist / affinity">协同与绑核</th><th>OpenSMX</th><th data-en="Baseline">对照</th><th data-en="Unit">单位</th><th data-en="Runs">轮数</th><th data-en="Rate ratio">吞吐比</th></tr></thead>
+        <tbody id="records"></tbody>
+      </table>
+    </div>
+    <p class="note" data-en="Throughput ratio = baseline median time ÷ OpenSMX median time. Below 1× the other project is faster. The main ratio pools all rounds. GPU ranges use three process-level ratios of 12 rounds each. Reruns come from a separate rebuild of six drivers. Some rows share the same OpenSMX samples.">吞吐比按对照方批耗时中位数除以 OpenSMX 批耗时中位数计算。低于 1× 时对照方更快。主倍率合并全部计时轮。图中范围取 3 个进程各自 12 轮的倍率最小值和最大值。重测为另行编译 6 个驱动后的独立结果。部分行共用 OpenSMX 样本。</p>
+  </section>
+  <section id="method">
+    <h2 data-en="How to read the numbers">如何复核这些数字</h2>
+    <div class="method">
+      <div><h3 data-en="Same-GPU comparisons">同卡 GPU 对照</h3>
+        <p data-en="Device work uses CUDA or OpenCL events. Copy tests use wall time and preallocated buffers. Host APIs also include setup and cleanup. Host assist is marked separately. Every digest or ciphertext was checked in full against OpenSSL.">显存内计算用 CUDA Event 或 OpenCL 事件。含传输的测试用墙钟计时，缓冲区预分配。公开接口另计初始化和清理。关闭 CPU 协同的对照单独列出。每次逐字节核对 OpenSSL 的完整摘要或密文。</p></div>
+      <div><h3 data-en="CPU libraries">CPU 库对照</h3>
+        <p data-en="OpenSSL and GmSSL use an external OpenMP loop. gmsm uses Go workers. GCM checks the full ciphertext and 128-bit tag. SM2 starts from a digest. SM9 uses 64 B messages and 12 B identities. Both verification tests also include untimed negative checks.">OpenSSL 与 GmSSL 通过 OpenMP 并行，gmsm 使用 Go 协程。GCM 核对完整密文和 128 位标签。SM2 从摘要开始，SM9 使用 64 B 消息和 12 B 身份。两种验签均额外检查无效样本。</p></div>
+    </div>
+    <div class="links">
+      <a id="raw" href="https://github.com/lcy1317/guomi-gpu/tree/main/benchmarks/comparisons/rtx5060ti" data-en="Run logs & raw times ↗">原始耗时与日志 ↗</a>
+      <a id="guide" href="https://github.com/lcy1317/guomi-gpu/tree/main/benchmarks/comparisons" data-en="Reproduction guide ↗">复现方法与代码 ↗</a>
+      <a href="https://github.com/lcy1317/guomi-gpu/tree/33930e8da5ea956460b69a081cfc0a7d621d6123">OpenSMX 33930e8 ↗</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

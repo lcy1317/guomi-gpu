@@ -1,0 +1,2 @@
+SM4-CTR32 NVIDIA GeForce RTX 5060 Ti 108 MiB trial=3, OpenSMX grid=432x512, caixianzhang (BE adapter) grid=13824x512
+SM4-CTR32 BE adapter PASS: every byte checked against OpenSSL.

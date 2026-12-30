@@ -1,0 +1,6 @@
+SM4-CTR32 NVIDIA GeForce RTX 5060 Ti, sm=120, driver=13020 runtime=13020, OpenSSL 3.0.13 30 Jan 2024, 108 MiB, 4 warmups and 12 measured rounds per arm, OpenSMX grid=432x512, sydnash grid=6912x1024 regs=40
+plaintext.sha256=9a9cb47b6f59278fe4e6384489d10a567cc728907fca45b79026f0efffda43a8
+expected.sha256=c425e58394ee4738758d6675f83a66a6bca6947b319a9cfc69e1304043800be6
+resident verified. sydnash 16.509514 ms 54.876 Gbps, OpenSMX 0.611453 ms 1481.666 Gbps, ratio 27.0004x
+public verified. sydnash 32.461098 ms 27.909 Gbps, OpenSMX 14.135426 ms 64.092 Gbps, ratio 2.2964x
+All selected SM4-CTR scopes fully verified.

@@ -1,0 +1,8 @@
+device=NVIDIA GeForce RTX 5060 Ti SM=12.0 warmups=3 samples=10
+OpenSMX checks passed N=256 positive=256 mixed_reject=128 mixed_accept=128
+PASS N=256 OpenSMX=0.211974ms 1207694/s
+OpenSMX checks passed N=4096 positive=4096 mixed_reject=2048 mixed_accept=2048
+PASS N=4096 OpenSMX=0.249835ms 16394834/s
+OpenSMX checks passed N=65536 positive=65536 mixed_reject=32768 mixed_accept=32768
+PASS N=65536 OpenSMX=6.947825ms 9432592/s
+ALL CHECKS PASSED

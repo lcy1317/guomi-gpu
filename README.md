@@ -1,6 +1,6 @@
 # OpenSMX (`guomi-gpu`)
 
-**简体中文** | [English](README_EN.md)
+**简体中文** | [English](README_EN.md) · [开源项目实测对比](#开源项目对比)
 
 面向 ISO/IEC 与 GB/T 国家密码标准（**SM2 / SM3 / SM4 / SM9**）的模块化 C++17 / C99 / CUDA 批量密码计算库，支持按算法独立构建与标准 CMake 安装（`find_package(OpenSMX)`、`pkg-config`）、稳定 C99 ABI（`OpenSMX::c_api`）、可复用多流 GPU 工作区（`GpuWorkspace`）、按机器校准的 CPU/GPU 动态调度器（`DynamicDispatcher`），以及常驻 CPU 参考实现。同一源码树支持 CUDA、昇腾 CANN、沐曦 MACA 和 [KUDA（Linux / NVIDIA）](src/backends/kuda/README.md)。详见[多后端构建和验证](docs/backends.md)。
 
@@ -17,6 +17,63 @@
   - **长期多流稳定性与自动化验证**：CUDA 完整构建向 CTest 注册 `cpu_smoke`、`v13_engineering`（含 SM2 稀疏/空跨度回退、DER 边界/重叠、`511/512/513` 与 `2047/2048/2049` 并行取样边界、SM2 128–4,608 公钥缓存轮换与非法点拒绝、SM3 `Packed32` 多密钥流水线与 ≥32 MiB 重叠尾部校验、SM4 32 MiB+ 全双工/分段 CTR32/CTR128 进位与耗尽保护、密集等长 `8,197 × 1 KiB` 批量 GCM 篡改与失败项清零、非均匀 GCM 分区及 `batch_workspace_size` 溢出守卫、SM9 30 对/块协作配对边界拒绝位图、KA `1..1024` vs `1025` 2-pass G1 并行一致性、IBS/IBE 主公钥交替与换钥校验、IBE 解封装 `2048/2049` 协作阈值与非法尾点/私钥防泄漏及首次 MPK 命中等回归测试）、`compliance_all`（**`41`** 项标准检查，含 RFC 8998 / Wycheproof / 边界 IV·AAD·Tag·RUP 检验）、`v13_stability_soak`（4 流并发全校验长测，稳态工作区池新增分配 `0` 次、采样可用显存净下降 `0 bytes`、含 16 轮创建/销毁压力检验；无 GPU 时返回退出码 `77` 记为 `Skipped`）、`integration_demo` 与 `baseline_comparator_controls`（41 项对照，含 T1/T2 负载字节数语义检查）；开启可选依赖后新增 `gmssl_interop`（[GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) **`24`** 项互操作检查，含 SM3-HMAC 与 SM4-GCM 双向互验）与 `openssl_diff`（OpenSSL 3.x 独立跨库差分测试，已在 `GUOMI_ENABLE_HOST_ASSIST=ON` 与 `OFF` 双配置下全部通过）。
 - **主机端到端 Tier-3 实测（RTX 5060 Ti + Core Ultra 7 265K 20 线程, `v15.0`，标注 `OFF` 为关闭 `GUOMI_ENABLE_HOST_ASSIST` 纯 CUDA 对照）**：SM3 1 KiB 完整填充 **`202.25 Gb/s`**（`OFF 159.72`）、**SM3-HMAC 共享密钥 `207.96 Gb/s`**（`OFF 162.53`） / **多密钥 `187.10 Gb/s`**（`OFF 142.11`，`N=65,536 × 1 KiB`）；**SM4-CTR128 64 MiB `162.46 Gb/s`**（`OFF 68.94`）、**SM4-ECB 64 MiB `199.44 Gb/s`**（`OFF 76.53`）、**SM4-GCM 单流加密 `137.20 Gb/s` / 解密 `133.32 Gb/s`**（`OFF 73.67 / 67.00`，`64 MiB`）、**SM4-GCM 多密钥批量加密 `111.35 Gb/s` / 解密 `137.69 Gb/s`**（`OFF 61.20 / 61.84`，`16,384 × 1 KiB`）；以下 SM2 与 SM9 均为**纯 GPU 执行**：**SM2 64B 原文批量签名 `19.68M op/s`**（**`1.27×`**，Sign+DER **`16.11M op/s`** = **`1.21×`**，`N=1` `178 µs`）、**验签 `17.80M op/s`**（**`1.18×`**，DER+Verify **`16.91M op/s`** = **`1.15×`**，`N=1` `607 µs`）；**SM9-IBS KeyGen `6.59M op/s`**（**`1.05×`**，`N=1` **`142 µs`**）、**SM9-IBS Sign `911.2K op/s`**（`OFF 975.0K`，`N=1` `0.86 ms`）、**SM9-IBS Verify `494.2K op/s`**（**`1.10×`**，`N=1` **`1.95 ms`** = **`1.14×`**）、**SM9-IBE Encap `1.58M op/s`**（`1.02×`，`N=1` **`0.41 ms`**）、**SM9-IBE Decap `506.0K op/s`**（**`1.17×`**，`N=1` **`2.03 ms`** = **`1.21×`**）、**SM9-KA MsgExch `4.30M op/s`**（`1.03×`，`N=1` **`192 µs`**）、**SM9-KA SKeyGen `342.9K / 346.0K op/s`**（**`1.06× / 1.06×`**，`N=1` **`2.19 / 2.18 ms`** = **`1.21× / 1.22×`**）；同主机 1 KiB SM3 配对实验中，相对 8 性能核 OpenSSL 3 的首次中位交叉区间为 **`N=256–512`**（`N=512` 胜率 `33/33`），峰值 **`4.22×`**（`N=16,384`）。
 - **14 加速器全量实测矩阵与双前端看板（全 12 款 NVIDIA GPU `v15.0` · 昇腾 910B2 / 曦云 C550 `v13.2`）**：覆盖全部 **12 款 NVIDIA GPU**（`sm_86`、`sm_89`、`sm_100`、`sm_120`，408 行 = `204` 行 Tier-1 + `204` 行 Tier-2，**12/12 均已完成 `v15.0` 全量 10-run 校验复测**，含 RTX 5090 SM2 Sign **`1,057.9M op/s`** / SM3 Multi **`12,085.4 Gbps`** / Pairing **`6.57M op/s`**、RTX 3080 同卡对比 GAPS Table 4 **`5.89×–34.29×`** [Pairing **`6.00×`**]，并在全域复测中定位修复了 CUDA 13.2 `ptxas` 在 `sm_86`/`sm_89` 下对 `k_sm9_miller_v6` 的栈指针序言下沉缺陷）、华为昇腾 **Ascend 910B2**（`CANN` 历史基线 `v13.2`，28 项 10-run 实测，仅使用 48 个 AIV 向量核、未使用 24 个 AIC 矩阵核，26 项测得 UB 算子综合经验屋顶线 **95.60%**，含 SM3-HMAC `97.57% / 96.99%` UB 与 SM4-GCM `125.45 / 32.41 Gbps`）及沐曦曦云 **MetaX C550**（`MACA` 历史基线 `v13.2`，34 项 10-run 实测，104 APs 26 项综合屋顶线 **94.89%**、SM4-GCM 双算子均值 **97.26%** UB，看板合计 **14 加速器 / 470 行**）· **[在线交互看板](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU 明细 CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 历史报告](benchmarks/results/v13_2_ascend910b2_report.md) · [MetaX C550 历史报告](benchmarks/results/v13_2_metax_c550_report.md)。
+
+## 开源项目对比
+
+### 12 款 GPU 同卡实测
+
+[交互全景表](docs/fleet.html) · [288 组实测 CSV](docs/fleet.csv) · [各负载最快对照 CSV](docs/fleet-best.csv) · [分卡结果、原始记录与复现](benchmarks/comparisons/fleet/README.md)
+
+2026-12-28，在 **7 张裸机 GPU 和 5 张 Vast.ai 实例 GPU** 上，分别用同一张卡比较 OpenSMX v15 和 7 个开源项目。每组测 36 轮，逐轮核验输出。每张卡按负载选吞吐最高的对照，保留同组 OpenSMX 成绩。OpenSMX 在 **154/156** 个组合中领先，逐项目统计为 **286/288** 组。
+
+| 显存内负载 | 各卡最快实测对照 | 12 卡倍率范围 | 倍率中位数 |
+|---|---|---:|---:|
+| SM3 完整摘要，65,536 × 1 KiB | GmSSL OpenCL | 1.69–5.03× | **3.31×** |
+| SM4-ECB，64 MiB | sunm1996/SM4cuda | 1.13–1.61× | **1.46×** |
+| SM4-CTR32，64 MiB | caixianzhang/SM4-GCM 加密内核，大端适配 | 1.16–1.52× | **1.43×** |
+
+显存内 192 组全部领先。两组落后均出现在 RTX 4080 SUPER 的 108 MiB SM4-CTR32 主机接口，相对 sydnash 关协同为 0.79×，开协同为 0.70×。换机后两项为 1.55× 和 1.56×。4070 SUPER 在同一张裸机卡上解除 810 MHz 显存锁，保留 145 W 上限，SM3 完整摘要从 239.89 增至 2,896.62 Gb/s。主表保留原始配置，[48 组复测另列](benchmarks/comparisons/fleet/README.md#显存解锁与换机复测)。
+
+### 本机 RTX 5060 Ti 专项
+
+[在线交互对比](https://lcy1317.github.io/guomi-gpu/compare.html) · [本地页面](docs/compare.html) · [27 组 GPU 结果](docs/compare-gpu.csv) · [全部 163 组 CSV](docs/compare.csv) · [源码版本、原始数据与复现方法](benchmarks/comparisons/README.md)
+
+在本机 **RTX 5060 Ti 16 GB + Core Ultra 7 265K** 上对照 10 个外部项目。其中 8 个运行在同一张 GPU 上，3 个提供 CPU 对照，GmSSL 两端都测。倍率为每行 OpenSMX 吞吐除以对照吞吐。
+
+### 同卡 GPU 对照
+
+以下按工作负载分组，组内按对照方的吞吐从高到低排列。每组关闭 CPU 协同，测 36 轮，逐字节核对 OpenSSL 输出。SM3 为 65,536 条独立的 1 KiB 消息，SM4 为 64 MiB 单密钥加密。只计显存内计算。
+
+| 同卡项目 | 工作负载 | OpenSMX v15 | 对照方 | 吞吐比 |
+|---|---|---:|---:|---:|
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM3 完整摘要 | 2,203.32 Gb/s | 585.47 Gb/s | 3.76× |
+| [lwzhenglittle/triton-crypto-kernels](https://github.com/lwzhenglittle/triton-crypto-kernels/tree/958272eef7084aca21523e70ff2d73a2a87caaa4) · Triton/CUDA | SM3 完整摘要 | 2,171.95 Gb/s | 484.78 Gb/s | 4.48× |
+| [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu/tree/f7bccb3340c159a23a344cfae2d9fb971a0ed771) · CUDA | SM3 完整摘要 | 2,221.12 Gb/s | 348.09 Gb/s | 6.38× |
+| [sunm1996/SM4cuda](https://github.com/sunm1996/SM4cuda/tree/1c6f79685ac9a1b082b89582153a80235afda610) · CUDA | SM4-ECB | 1,492.24 Gb/s | 928.30 Gb/s | 1.61× |
+| [BESTICSP/SM4-CTR](https://github.com/BESTICSP/SM4-CTR/tree/f265433f88926d99e3c55311c4ab9c311d9cc2d2) · CUDA | SM4-ECB | 1,492.24 Gb/s | 53.74 Gb/s | 27.77× |
+| [waderwu/guomi](https://github.com/waderwu/guomi/tree/0b78526ea42913a95ce4152ed6a59d01fd875f9d) · CUDA | SM4-ECB | 1,507.73 Gb/s | 24.92 Gb/s | 60.49× |
+| [caixianzhang/SM4-GCM](https://github.com/caixianzhang/SM4-GCM/tree/b271885bcc42de2a965f8384025465828a9bc61a) · CUDA | SM4-CTR32 大端适配 | 1,504.21 Gb/s | 1,007.67 Gb/s | 1.49× |
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM4-CTR32 | 1,462.83 Gb/s | 55.35 Gb/s | 26.43× |
+| [sydnash/sm4_cuda_ctr](https://github.com/sydnash/sm4_cuda_ctr/tree/e2d29f0869500518aaf62c4e5e3ce34f9e8ca576) · CUDA | SM4-CTR32 | 1,506.71 Gb/s | 54.85 Gb/s | 27.47× |
+
+GmSSL 的 SM3 设备函数和 firefrogliu 使用本项目的批量入口。BESTICSP 与 sunm1996 的 ECB 内核结构相近，两者共用同轮 OpenSMX 计时。caixianzhang 仅测 CTR32 加密，计入字节序适配，不含 GCM 认证。新增 18 组在独立目录重新编译和复测后仍全部领先，两轮倍率的最大相对变化为 1.37%。[复测记录](benchmarks/comparisons/rtx5060ti/repeat/)
+
+### 含传输和主机接口的对照
+
+| 对照项目 | 工作负载与配置 | OpenSMX v15 | 对照方 | 吞吐比 |
+|---|---|---:|---:|---:|
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM3 完整摘要，65,536 × 1 KiB，含双向传输 | 114.09 Gb/s | 99.10 Gb/s | 1.15× |
+| [lwzhenglittle/triton-crypto-kernels](https://github.com/lwzhenglittle/triton-crypto-kernels/tree/958272eef7084aca21523e70ff2d73a2a87caaa4) · Triton/CUDA | 相同批量，含 PyTorch 双向传输 | 130.23 Gb/s | 107.39 Gb/s | 1.21× |
+| [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu/tree/f7bccb3340c159a23a344cfae2d9fb971a0ed771) · CUDA | SM3 完整摘要，65,536 × 1 KiB，同一拷贝封装 | 130.38 Gb/s | 99.71 Gb/s | 1.31× |
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM4-CTR32，64 MiB，预分配，含双向传输 | 56.54 Gb/s | 28.40 Gb/s | 1.99× |
+| [sydnash/sm4_cuda_ctr](https://github.com/sydnash/sm4_cuda_ctr/tree/e2d29f0869500518aaf62c4e5e3ce34f9e8ca576) · CUDA | SM4-CTR32，64 MiB，关 CPU 协同 | 64.02 Gb/s | 27.76 Gb/s | 2.31× |
+| [OpenSSL 3.0.13](https://github.com/openssl/openssl/tree/openssl-3.0.13) · CPU 20 线程 | SM2 摘要验签，65,536 条 | 9,438,538 次/s | 92,242 次/s | 102.32× |
+| [GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · CPU 20 线程 | SM4-GCM，16,384 × 1 KiB，独立密钥 | 55.76 Gb/s | 6.47 Gb/s | 8.62× |
+| [gmsm v0.45.7](https://github.com/emmansun/gmsm/tree/v0.45.7) · 20 个 Go 协程 | 同一 SM4-GCM 输入序列 | 55.15 Gb/s | 31.39 Gb/s | 1.76× |
+| GmSSL · CPU 20 线程 | SM9-IBS 验签，固定主公钥，1,024 条 | 495,014 次/s | 1,436 次/s | 344.60× |
+| OpenSSL · CPU 单线程 | SM3，64 × 1 KiB，默认构建 | 3.51 Gb/s | 4.09 Gb/s | 0.86× |
+
+两组 GCM 各自复测 OpenSMX，逐条核对密文和标签。SM9 批量接口可复用公开配对，倍率包含这部分收益。小批量 SM3 在本机由 CPU 单线程胜出。同型号历史基线、论文和未通过本次校验的项目[单独列出](benchmarks/comparisons/README.md#references)。
 
 ---
 

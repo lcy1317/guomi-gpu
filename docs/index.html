@@ -777,7 +777,8 @@ footer {
         <p class="subtitle" id="heroSub"></p>
       </div>
       <div class="hero-actions">
-        <button class="btn primary" id="btnExportAll">⬇ 导出完整 CSV (470 行)</button>
+        <a class="btn primary" href="fleet.html" id="projectCompare" data-i18n="projectCompare">开源项目实测对比 →</a>
+        <button class="btn" id="btnExportAll">⬇ 导出完整 CSV (470 行)</button>
         <a class="btn" id="rawCsvLink" href="https://github.com/lcy1317/guomi-gpu/blob/main/benchmarks/results/guomi_v12_gpu_matrix.csv" target="_blank" rel="noopener">📄 原始 CSV</a>
         <a class="btn" id="ghSrcLink" href="https://github.com/lcy1317/guomi-gpu" target="_blank" rel="noopener">💻 GitHub 源码</a>
       </div>
@@ -794,8 +795,8 @@ footer {
   <!-- BASELINE SHOWDOWN FOCUS SECTION -->
   <div class="sec-head reveal in" id="sec-baseline">
     <div>
-      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 14px var(--emerald)"></span><span data-i18n="baseTitle">vs 开源与论文 SOTA 基线深度对决（全算法族严格同卡实测）</span></div>
-      <div class="sec-desc" data-i18n="baseDesc">四大算法族全部支持严格同卡对拍：SM2/SM3/SM4 同卡对照开源基线，SM9 Core 默认采用同款 RTX 3080 (sm_86 · 68 SMs) 直接对照 GAPS 论文 Table 4（亦可切换跟随当前选卡）。</div>
+      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 14px var(--emerald)"></span><span data-i18n="baseTitle">开源项目历史基线与论文参考</span></div>
+      <div class="sec-desc" data-i18n="baseDesc">SM2、SM3 和 SM4 沿用同型号 GPU 的历史对照，原始第三方构建提交未归档。SM9 仅在 RTX 3080 上与 GAPS 论文表 4 计算倍率。</div>
     </div>
     <div class="controls">
       <div class="controls" id="baseGpuPresets">
@@ -807,7 +808,7 @@ footer {
         <button class="pill" data-base-gpu="B200">B200 *</button>
       </div>
       <select id="baseGpuSelect" aria-label="Baseline Comparison GPU"></select>
-      <button class="pill active" id="btnBaseGapsSame" data-i18n="btnBaseGapsSame">GAPS 同卡 3080</button>
+      <button class="pill active" id="btnBaseGapsSame" data-i18n="btnBaseGapsSame">GAPS 同型号 3080</button>
       <button class="pill" id="btnBasePerSm" data-i18n="btnBasePerSm">单 SM 归一化</button>
     </div>
   </div>
@@ -819,7 +820,7 @@ footer {
       <div class="base-spectrum-head">
         <div>
           <strong style="font-size:14.5px;color:#fff;" data-i18n="baseSpecTitle">12 款 GPU 全域同口径加速比分布谱（对数刻度 · 1.0× 基线参考线）</strong>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px;" data-i18n="baseSpecDesc">展示全部 12 款 GPU（含同卡 RTX 3080）在核心算子上的加速比区间与当前坐标；悬停查看明细，点击直达下方柱图。</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" data-i18n="baseSpecDesc">展示全部 12 款 GPU（含同型号 RTX 3080）在核心算子上的加速比区间与当前坐标；悬停查看明细，点击直达下方柱图。</div>
         </div>
         <div class="controls">
           <button class="pill active" id="btnSpecCore" data-i18n="btnSpecCore">核心 10 项对比</button>
@@ -903,7 +904,7 @@ footer {
   <!-- INTERACTIVE CHARTS -->
   <div class="sec-head reveal" id="sec-charts">
     <div>
-      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 14px var(--emerald)"></span><span data-i18n="chartsTitle">交互式跨域性能与同卡基线对比</span></div>
+      <div class="sec-title"><span class="dot" style="background:var(--emerald);box-shadow:0 0 14px var(--emerald)"></span><span data-i18n="chartsTitle">交互式跨域性能与历史基线对比</span></div>
       <div class="sec-desc" data-i18n="chartsDesc">支持全部 30 项国密算子实时切换（含 3 项 SM9 Full-from-ID 协议行）；单 SM 归一化下 GAPS 基线按 RTX 3080 (68 SMs) 准确折算。</div>
     </div>
     <div class="controls">
@@ -1199,12 +1200,13 @@ const I18N = {
   zh: {
     navHome: "← 返回主页",
     navBase: "基线对比", navAlgo: "内核架构", navFleet: "14 加速器", navPK: "双卡 PK", navCharts: "图表对比", navHeat: "热力矩阵", navTable: "470 行明细", navUB: "UB & Tier-3", navAscend: "昇腾 910B2", navMaca: "曦云 C550",
-    baseTitle: "vs 开源与论文 SOTA 基线深度对决（全 12 款 NVIDIA GPU 严格同卡实测 · v15.0）",
-    baseDesc: "四大算法族全部支持严格同卡对拍：SM2/SM3/SM4 同卡对照开源基线（SM3-HMAC 与 SM4-GCM AEAD 严格标为 Tier-2 绝对吞吐），SM9 Core 默认采用同款 RTX 3080 (sm_86 · 68 SMs) 直接对照 GAPS 论文 Table 4。",
-    btnBaseGapsSame: "GAPS 同卡 3080",
+    projectCompare: "开源项目实测对比 →",
+    baseTitle: "开源项目历史基线与论文参考",
+    baseDesc: "SM2、SM3 和 SM4 沿用同型号 GPU 的历史对照，原始第三方构建提交未归档。SM9 仅在 RTX 3080 上与 GAPS 论文表 4 计算倍率。",
+    btnBaseGapsSame: "GAPS 同型号 3080",
     btnBasePerSm: "单 SM 归一化",
     baseSpecTitle: "12 款 GPU 全域同口径加速比分布谱（对数刻度 · 1.0× 基线参考线）",
-    baseSpecDesc: "展示全部 12 款 GPU（含同卡 RTX 3080）在核心算子上的加速比区间与当前坐标；悬停查看明细，点击任意行直达下方 12 卡柱图。",
+    baseSpecDesc: "展示全部 12 款 GPU（含同型号 RTX 3080）在核心算子上的加速比区间与当前坐标；悬停查看明细，点击任意行直达下方 12 卡柱图。",
     btnSpecCore: "核心 10 项对比",
     btnSpecAll: "全部 19 项同口径",
     heroBadgeFleet: "12 NVIDIA GPU + 昇腾 910B2 (CANN) + 曦云 C550 (MACA) · 470/470 Verified",
@@ -1216,11 +1218,11 @@ const I18N = {
     heroSub: `全面对齐 <strong>GB/T 33560-2026 / GB/T 36624 / RFC 8998</strong>，<code>v15.0</code> 沿用 <code>v14.6</code> 严格收紧硅片上限（<code>0</code> 项超 <code>100%</code>，零放宽）将 RTX 5060 Ti <strong>29 项综合屋顶线推升至 95.97%（24 项规范首达 96.00%，SM9 达 96.05%）</strong>：折叠 Bernstein-Yang <code>mod_inv_divsteps</code> 带动 Tier-1 <strong>G1 fixed PM +0.85% 至 207.99M</strong> 与 <strong>IBS KeyGen +0.85% 至 184.94M</strong>；Tier-3 纯 GPU 融合 4-role <code>k_sm2_sign_messages</code> + 2 MiB 上下文暂存 + 8-warp <code>k_miller_small&lt;true&gt;</code> + 6-lane 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> 推动 <strong>SM2 Sign 19.68M (1.27×) / Verify 17.80M (1.18×)</strong> 与 <strong>SM9 Decap 506K (1.17×, N=1 2.03 ms) / Verify 494K (1.10×) / SKeyGen 346K (1.06×, N=1 2.18 ms)</strong>；SM3/SM4 大批量分页 API 新增可选 <code>GUOMI_ENABLE_HOST_ASSIST</code>（默认 ON，可 <code>-DGUOMI_ENABLE_HOST_ASSIST=OFF</code> 关闭，Tier-1/2 不使用），在 265K 20 线程主机上协同推升 <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong>、<strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong>（表中同列纯 CUDA <code>OFF</code> 对照）。`,
     btnExpAll: "⬇ 导出完整 CSV (470 行)", rawCsv: "📄 原始 CSV", ghSrc: "💻 GitHub 源码",
     noticeHtml: `<div><strong>版本口径、Vast.ai 参考与开源许可说明：</strong>
-        标注 <span class="src-tag vast">Vast.ai 参考</span> 的 5 款设备（<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>）采自租赁容器，受宿主机功耗墙、虚拟化调度或散热影响，<strong>仅作「同型号开源基线 vs OpenSMX」及同卡 RTX 3080 对照 GAPS 论文参考</strong>；其余 7 款（含 <code>RTX 4070 SUPER</code>）均为自有裸机实测。</div>
+        标注 <span class="src-tag vast">Vast.ai 参考</span> 的 5 款设备（<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>）采自租赁容器，受宿主机功耗墙、虚拟化调度或散热影响，<strong>仅作「同型号开源基线 vs OpenSMX」及同型号 RTX 3080 对照 GAPS 论文参考</strong>；其余 7 款（含 <code>RTX 4070 SUPER</code>）均为自有裸机实测。</div>
       <div class="vn-sub">
         • <strong>v15.0 全架构 Tier-3 爆发、折叠 Divsteps、可选 Host-Assist 协同与如实口径标注</strong>：<code>v15.0.0</code>（<code>SOVERSION 1</code> 保持向后兼容）在 Tier-1 折叠 <code>mod_inv_divsteps</code> 推动 <strong>G1 fixed PM</strong> 达 <code>207.99M</code>（+0.85%）与 <strong>IBS KeyGen</strong> 达 <code>184.94M</code>（+0.85%），沿用 <code>v14.6</code> 严格上限（0 项超 100%）实现 <strong>29 项 95.97% / 24 项 96.00%</strong>；Tier-3 纯 GPU 以 4-role <code>k_sm2_sign_messages</code> + 2 MiB 上下文暂存 + 8-warp <code>k_miller_small&lt;true&gt;</code> + 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> 推动 <strong>SM2 Sign 19.68M (1.27×) / Verify 17.80M (1.18×)</strong> 与 <strong>SM9 Decap 506K (1.17×) / Verify 494K (1.10×) / SKeyGen 346K (1.06×)</strong>；SM3/SM4 大批量分页主机接口新增默认开启的可选 <code>GUOMI_ENABLE_HOST_ASSIST</code>（AVX2/GFNI/VPCLMULQDQ 协同，仅用于 Tier-3、可通过 <code>-DGUOMI_ENABLE_HOST_ASSIST=OFF</code> 关闭），推动 <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong>、<strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong>（与纯 CUDA <code>OFF</code> 实测一并披露）；全部 <strong>12 款 NVIDIA GPU（408 行）均已完成 <span class="ver-tag v14">v15.0</span> 全量 10-run 校验复测</strong>（含 RTX 5090 SM2 Sign <code>1.06B op/s</code> / Pairing <code>6.57M op/s</code> / SM3 Multi <code>12.09 Tbps</code>），昇腾 910B2（<code>CANN</code> 分支）与曦云 C550（<code>MACA</code> 分支）如实保留 <span class="ver-tag v13">v13.2</span>。<br>
         • <strong>开源许可与学术引用</strong>：本项目以标准 <strong>MIT License</strong>（见仓库 <code>LICENSE</code> / <code>LICENSE.txt</code>）开源发布，无附加限制条款；如在学术论文或工程基准中使用，欢迎按 <code>README</code> 引用（<code>OpenSMX</code> / <code>guomi-gpu</code> <code>v15.0.0</code>）。<br>
-        • <strong>同卡 RTX 3080 对拍 GAPS 与严格口径隔离</strong>：同款 320W <strong>RTX 3080 (10GB, 68 SMs)</strong> 上以显存自适应档（<code>G1 w=22</code>、<code>G2 w=22</code>、<code>GT25</code>）<code>v15.0</code> 实测 Pairing <code>953,873 op/s</code> vs GAPS Table 4 <code>158,991.15 op/s</code> = <strong>6.00×</strong>（全 7 项 <strong>5.89×–34.29×</strong>，GT fixed <strong>34.29×</strong>）；<code>SM3-HMAC</code>、<code>SM4-GCM</code>、<code>SM4-ECB</code> 与 <code>SM9 Schemes</code> 均严格标为 <code>跨口径 / 模式不同</code>，不混算误导倍率。
+        • <strong>RTX 3080 同型号 GAPS 文献对照</strong>：同款 320W <strong>RTX 3080 (10GB, 68 SMs)</strong> 上以显存自适应档（<code>G1 w=22</code>、<code>G2 w=22</code>、<code>GT25</code>）<code>v15.0</code> 实测 Pairing <code>953,873 op/s</code> vs GAPS Table 4 <code>158,991.15 op/s</code> = <strong>6.00×</strong>（全 7 项 <strong>5.89×–34.29×</strong>，GT fixed <strong>34.29×</strong>）；<code>SM3-HMAC</code>、<code>SM4-GCM</code>、<code>SM4-ECB</code> 与 <code>SM9 Schemes</code> 均严格标为 <code>跨口径 / 模式不同</code>，不混算误导倍率。
       </div>`,
     algoTitle: "四大国密算法 CUDA 引擎与 v15.0 架构升级",
     algoDesc: "点击切换算法族，查看 v15.0 微架构升级（SM9 折叠 mod_inv_divsteps + 8-warp k_miller_small + 6-lane 96-reg k_small_sq40 + 2-lane subgroup_dbl、SM2 4-role 融合签名 + 2 MiB 上下文暂存、SM3/SM4 可选 Host-Assist AVX2/GFNI 协同）与严格屋顶线（29 项 95.97% / 24 项 96.00%）。",
@@ -1229,7 +1231,7 @@ const I18N = {
     srcAll: "全部来源 (14)", srcDed: "自有实测 (7)", srcVast: "Vast.ai 参考 (5)", srcCann: "昇腾 CANN (1)", srcMaca: "曦云 MACA (1)", archAll: "全部架构",
     pkTitle: "双卡实时 PK 对比器（NVIDIA GPU · 昇腾 910B2 · 曦云 C550 跨架构直比）",
     pkDesc: "任选两款加速器对比 SM3 / SM3-HMAC / SM4 / SM4-GCM / SM2 / SM9 多维性能与单核效率；内置「5060 Ti vs C550」「910B2 vs C550」等一键预设。",
-    chartsTitle: "交互式跨域性能与同卡基线对比（含昇腾 910B2 与曦云 C550 数据点）",
+    chartsTitle: "交互式跨域性能与历史基线对比（含昇腾 910B2 与曦云 C550 数据点）",
     chartsDesc: "支持全部 34 项国密算子实时切换（含 SM3-HMAC 共享/多密钥与 SM4-GCM 单流/批量 AEAD），昇腾 910B2（玫瑰红）与曦云 C550（紫罗兰 · 34/34 全覆盖）同屏展示。",
     btnPerSm: "单核归一化", btnSortPerf: "按吞吐降序", btnLogScale: "对数纵轴 (Log Y)", scaleTitle: "核心数 (SM / AIV / AP) vs 吞吐量缩放曲线",
     heatTitle: "全域 14 加速器（12 NVIDIA + 昇腾 910B2 + 曦云 C550）× 34 算子热力矩阵",
@@ -1245,12 +1247,12 @@ const I18N = {
     e2eBoxTitle: "Tier-3 主机到主机端到端（0 MB 常驻表 · v15.0 默认 ON / 含 OFF 对照）",
     coldHtml: `<strong>全新进程真冷启动（<code>--cold</code>, v13.1 三进程中位数, 含 CUDA 上下文初始化, 均 PASS）</strong>：<code>sm3</code> 95.34 ms · <code>sm4_ctr</code> 85.77 ms · <code>sm4_ecb</code> 85.52 ms · <code>sm2_keygen</code> 91.15 ms · <code>sm9_ibs_keygen</code> 130.98 ms · <code>sm9_ibe_keygen</code> 134.13 ms · <code>sm9_ka_keygen</code> 134.60 ms`,
     footerHtml: `<div><strong>OpenSMX (guomi-gpu) v15.0.0</strong> · Multi-Backend Modular CUDA / CANN / MACA · SM4-GCM &amp; SM3-HMAC · C99 ABI (69 syms, SOVERSION 1) · 标准 MIT License</div>
-      <div>同卡开源基线：SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, RTX 3080 68 SMs)</div>`,
+      <div>历史基线与论文：SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["峰值 SM3 哈希吞吐", "峰值 SM4-CTR 加密", "峰值 SM4-GCM AEAD", "峰值 SM2 签名吞吐", "峰值 SM9 最优对运算"],
     kpiHint: "点击看图 →",
     tagDed: "自有实测", tagVast: "Vast 参考", tagCann: "CANN 后端", tagMaca: "MACA 后端", crossTxt: "跨口径",
     jumpChart: "在下方图表查看 14 款加速器实测 →",
-    tblCols: ["加速器型号","版本","测试环境","架构","核心数","算法族","操作算子","对比基线 / UB","同卡/论文基线","实测吞吐","加速比 / UB%","延迟 (ms)","CV%"],
+    tblCols: ["加速器型号","版本","测试环境","架构","核心数","算法族","操作算子","对比基线 / UB","历史/论文基线","实测吞吐","加速比 / UB%","延迟 (ms)","CV%"],
     e2eCols: ["公开 API 任务","批量","稳态均值","吞吐","时延/带宽"],
     ascSecTitle: "华为昇腾 Ascend 910B2（CANN 9.0.0 · v13.2 历史基线）国密 NPU 实测与 Roofline",
     ascSecDesc: "图表保留 CANN v13.2 的实测数据。仅启用 48 个 AIV 向量核（0% AIC 矩阵核），v13.2 新增 SM3-HMAC 与 SM4-GCM AEAD，26 项独立微基准上限均值达 95.60%（全部 ≤97.81%），28/28 全量 10-run 校验通过。",
@@ -1292,12 +1294,13 @@ const I18N = {
   en: {
     navHome: "← Home",
     navBase: "vs Baselines", navAlgo: "Arch", navFleet: "14 Accels", navPK: "Dual PK", navCharts: "Charts", navHeat: "Heatmap", navTable: "470 Rows", navUB: "UB & E2E", navAscend: "Ascend 910B2", navMaca: "MetaX C550",
-    baseTitle: "Head-to-Head vs Open-Source &amp; Paper SOTA Baselines (All 12 NVIDIA GPUs · v15.0)",
-    baseDesc: "Strict same-GPU comparison across all 4 SM families (SM3-HMAC & SM4-GCM AEAD reported strictly as Tier-2 absolute throughput); SM9 Core compares an identical RTX 3080 (sm_86 · 68 SMs) directly against GAPS Table 4.",
-    btnBaseGapsSame: "Same-GPU 3080 vs GAPS",
+    projectCompare: "Compare open-source projects →",
+    baseTitle: "Historical project baselines and published results",
+    baseDesc: "SM2, SM3 and SM4 use archived same-model references. The original third-party build revisions are unavailable. SM9 ratios against GAPS Table 4 are limited to the RTX 3080.",
+    btnBaseGapsSame: "Same-model 3080 vs GAPS",
     btnBasePerSm: "Per-SM Norm",
     baseSpecTitle: "12-GPU Same-Scope Speedup Spectrum (Log Scale · 1.0× Baseline Reference)",
-    baseSpecDesc: "Shows full 12-GPU speedup ranges (incl. same-GPU RTX 3080) and highlights the active card; hover for details or click to jump to the bar chart.",
+    baseSpecDesc: "Shows full 12-GPU speedup ranges (incl. same-model RTX 3080) and highlights the active card; hover for details or click to jump to the bar chart.",
     btnSpecCore: "Core 10 Ops",
     btnSpecAll: "All 19 Same-Scope",
     heroBadgeFleet: "12 NVIDIA GPUs + Ascend 910B2 (CANN) + MetaX C550 (MACA) · 470/470 Verified",
@@ -1309,11 +1312,11 @@ const I18N = {
     heroSub: `Aligned with <strong>GB/T 33560-2026 / GB/T 36624 / RFC 8998</strong>, <code>v15.0</code> holds <code>v14.6</code>&apos;s strictly tightened silicon ceilings (<code>0</code> over <code>100%</code>, zero relaxation) while lifting RTX 5060 Ti <strong>29-op composite UB to 95.97% (24-op hits 96.00%, SM9 reaches 96.05%)</strong>: folded Bernstein-Yang <code>mod_inv_divsteps</code> lifts Tier-1 <strong>G1 fixed PM +0.85% to 207.99M</strong> and <strong>IBS KeyGen +0.85% to 184.94M</strong>; pure-GPU Tier-3 adds 4-role <code>k_sm2_sign_messages</code> + 2 MiB context scratch + 8-warp <code>k_miller_small&lt;true&gt;</code> + 6-lane 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> — propelling <strong>SM2 Sign 19.68M (1.27×) / Verify 17.80M (1.18×)</strong> and <strong>SM9 Decap 506K (1.17×, N=1 2.03 ms) / Verify 494K (1.10×) / SKeyGen 346K (1.06×, N=1 2.18 ms)</strong>; optional <code>GUOMI_ENABLE_HOST_ASSIST</code> (default ON for large pageable Tier-3 SM3/SM4 only; toggleable via <code>OFF</code>, never used by Tier-1/2) reaches <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong> and <strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong> on a 20-thread Core Ultra 7 265K host (pure-CUDA <code>OFF</code> reference reported alongside).`,
     btnExpAll: "⬇ Export Full CSV (470 Rows)", rawCsv: "📄 Raw CSV", ghSrc: "💻 GitHub Repo",
     noticeHtml: `<div><strong>Scope, Vast.ai Reference &amp; License Notice:</strong>
-        The 5 <span class="src-tag vast">Vast.ai Ref</span> GPUs (<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>) ran in rented containers and serve <strong>strictly as same-model relative speedup &amp; same-GPU RTX 3080 vs GAPS references</strong>; the other 7 GPUs (including <code>RTX 4070 SUPER</code>) are dedicated bare-metal runs.</div>
+        The 5 <span class="src-tag vast">Vast.ai Ref</span> GPUs (<code>RTX 3080</code> · <code>RTX 4080 SUPER</code> · <code>RTX 5070</code> · <code>RTX 5090</code> · <code>B200</code>) ran in rented containers and serve <strong>strictly as same-model relative speedup &amp; same-model RTX 3080 vs GAPS references</strong>; the other 7 GPUs (including <code>RTX 4070 SUPER</code>) are dedicated bare-metal runs.</div>
       <div class="vn-sub">
         • <strong>v15.0 Full-Stack Tier-3 Surge, Folded Divsteps, Opt-Out Host-Assist &amp; Honest Provenance</strong>: <code>v15.0.0</code> (backward-compatible <code>SOVERSION 1</code>) folds Bernstein-Yang <code>mod_inv_divsteps</code> on Tier-1 (<strong>G1 fixed PM 207.99M</strong> [+0.85%], <strong>IBS KeyGen 184.94M</strong> [+0.85%]), reaching <strong>95.97% 29-op / 96.00% 24-op</strong> strictly under <code>v14.6</code> ceilings (0 over 100%); pure-GPU Tier-3 adds 4-role <code>k_sm2_sign_messages</code> + 2 MiB context scratch + 8-warp <code>k_miller_small&lt;true&gt;</code> + 96-reg <code>k_small_sq40</code> + 2-lane <code>subgroup_dbl</code> (<strong>SM2 Sign 19.68M [1.27×] / Verify 17.80M [1.18×]</strong>, <strong>SM9 Decap 506K [1.17×] / Verify 494K [1.10×] / SKeyGen 346K [1.06×]</strong>); optional <code>GUOMI_ENABLE_HOST_ASSIST</code> (default ON for large pageable Tier-3 SM3/SM4 only, disable via <code>OFF</code>, never used on Tier-1/2) reaches <strong>SM3-HMAC 208.0 / Full 202.2 Gbps</strong> and <strong>SM4-ECB 199.4 / CTR 162.5 / GCM 137.2 Gbps</strong> (pure-CUDA <code>OFF</code> controls disclosed alongside). All <strong>12 NVIDIA GPUs (408 rows) are freshly measured and verified on <span class="ver-tag v14">v15.0</span></strong> (RTX 5090 reaches SM2 Sign <code>1.06B op/s</code>, Pairing <code>6.57M op/s</code>, SM3 Multi <code>12.09 Tbps</code>); Ascend 910B2 (<code>CANN</code>) and MetaX C550 (<code>MACA</code>) honestly retain <span class="ver-tag v13">v13.2</span>.<br>
         • <strong>License &amp; Citation</strong>: Released under the standard <strong>MIT License</strong> (see <code>LICENSE</code> / <code>LICENSE.txt</code>); academic citation is appreciated when referencing benchmark results (<code>OpenSMX</code> / <code>guomi-gpu</code> <code>v15.0.0</code>).<br>
-        • <strong>Same-GPU RTX 3080 vs GAPS &amp; Scope Isolation</strong>: On an identical 320W <strong>RTX 3080 (10 GB, 68 SMs)</strong> running VRAM-adaptive <code>G1 w=22</code> / <code>G2 w=22</code> / <code>GT25</code>, OpenSMX v15.0 measures Pairing <code>953,873</code> vs <code>158,991.15 op/s</code> = <strong>6.00×</strong> (all 7 primitives <strong>5.89×–34.29×</strong>, GT fixed <strong>34.29×</strong>). <code>SM3-HMAC</code>, <code>SM4-GCM</code>, <code>SM4-ECB</code>, and <code>SM9 Schemes</code> report absolute values without cross-scope ratios.
+        • <strong>RTX 3080 vs published GAPS results &amp; Scope Isolation</strong>: On an identical 320W <strong>RTX 3080 (10 GB, 68 SMs)</strong> running VRAM-adaptive <code>G1 w=22</code> / <code>G2 w=22</code> / <code>GT25</code>, OpenSMX v15.0 measures Pairing <code>953,873</code> vs <code>158,991.15 op/s</code> = <strong>6.00×</strong> (all 7 primitives <strong>5.89×–34.29×</strong>, GT fixed <strong>34.29×</strong>). <code>SM3-HMAC</code>, <code>SM4-GCM</code>, <code>SM4-ECB</code>, and <code>SM9 Schemes</code> report absolute values without cross-scope ratios.
       </div>`,
     algoTitle: "Four SM Algorithm CUDA Engines & v15.0 Architecture Upgrades",
     algoDesc: "Switch algorithm tabs to inspect v15.0 upgrades (SM9 folded mod_inv_divsteps + 8-warp k_miller_small + 6-lane 96-reg k_small_sq40 + 2-lane subgroup_dbl, SM2 4-role fused signing + 2 MiB context scratch, SM3/SM4 optional Host-Assist AVX2/GFNI split) and strict 29-op UBs (95.97% / 24-op 96.00%).",
@@ -1338,7 +1341,7 @@ const I18N = {
     e2eBoxTitle: "Tier-3 Host-to-Host End-to-End (0 MB Resident Tables · v15.0 Default ON + OFF Controls)",
     coldHtml: `<strong>Fresh-Process True Cold Start (<code>--cold</code>, v13.1 3-proc median, incl. CUDA init, all PASS)</strong>: <code>sm3</code> 95.34 ms · <code>sm4_ctr</code> 85.77 ms · <code>sm4_ecb</code> 85.52 ms · <code>sm2_keygen</code> 91.15 ms · <code>sm9_ibs_keygen</code> 130.98 ms · <code>sm9_ibe_keygen</code> 134.13 ms · <code>sm9_ka_keygen</code> 134.60 ms`,
     footerHtml: `<div><strong>OpenSMX (guomi-gpu) v15.0.0</strong> · Multi-Backend Modular CUDA / CANN / MACA · SM4-GCM &amp; SM3-HMAC · C99 ABI (69 syms, SOVERSION 1) · Standard MIT License</div>
-      <div>Same-GPU Open-Source Baselines: SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, RTX 3080 68 SMs)</div>`,
+      <div>Archived and published references: SM2 <code>CGCL-codes/gECC</code> (ACM TACO 2025) · SM3 <code>firefrogliu/sm3_gpu_cpu</code> · SM4 <code>caixianzhang/SM4-GCM</code> &amp; <code>BESTICSP</code> · SM9 <code>GAPS</code> (<em>Cybersecurity</em> 2024, RTX 3080 68 SMs)</div>`,
     kpiLabels: ["Peak SM3 Hash", "Peak SM4-CTR Cipher", "Peak SM4-GCM AEAD", "Peak SM2 Sign", "Peak SM9 Pairing"],
     kpiHint: "Jump to chart →",
     tagDed: "Bare-Metal", tagVast: "Vast Ref", tagCann: "CANN Backend", tagMaca: "MACA Backend", crossTxt: "Cross-scope",
@@ -1398,7 +1401,7 @@ const ALGO_SPECS = {
         ["透明 Full-from-ID 口径", "同时实测 cached P_ver/Q_B 与计时内从零计算 H1(ID)+[H1]P+P_pub，杜绝隐式捷径。"],
       ],
       metrics: [
-        ["RTX 3080 同卡 vs GAPS T4 (v15.0)", "Pairing 953.9K (6.00×) · GT fixed 34.29×"],
+        ["RTX 3080 同型号 vs GAPS T4 (v15.0)", "Pairing 953.9K (6.00×) · GT fixed 34.29×"],
         ["G1 Fix / G2 Fix / Pairing (v15.0)", "207.99M (+0.85%) / 72.73M / 1.532M (SM9 96.05%)"],
         ["SM9 E2E Decap / Ver / KA (v15.0)", "506K (1.17×) / 494K (1.10×) / 4.30M (1.03×)"],
         ["RTX 5090 Pairing 峰值 (v15.0)", "6.57M op/s (跨卡不混算倍率)"],
@@ -1414,7 +1417,7 @@ const ALGO_SPECS = {
         ["Transparent Full-from-ID", "Separately reports cached public points and timed from-ID H1(ID)+[H1]P+P_pub computation."],
       ],
       metrics: [
-        ["Same-GPU RTX 3080 vs GAPS T4 (v15.0)", "Pairing 953.9K (6.00×) · GT fixed 34.29×"],
+        ["RTX 3080 vs published GAPS results T4 (v15.0)", "Pairing 953.9K (6.00×) · GT fixed 34.29×"],
         ["G1 Fix / G2 Fix / Pairing (v15.0)", "207.99M (+0.85%) / 72.73M / 1.532M (SM9 96.05%)"],
         ["SM9 E2E Decap / Ver / KA (v15.0)", "506K (1.17×) / 494K (1.10×) / 4.30M (1.03×)"],
         ["RTX 5090 Peak Pairing (v15.0)", "6.57M op/s (cross-GPU ratio omitted)"],
@@ -1436,7 +1439,7 @@ const ALGO_SPECS = {
         ["SM2 Sign Tier-1 (5060 Ti v15.0)", "279.51M op/s · 98.67% UB · 37.61× gECC"],
         ["SM2 Raw Sign / +DER E2E (v15.0)", "19.68M (1.27×) / 16.11M (1.21×) · 0.21 ms"],
         ["SM2 Raw Ver / DER+ E2E (v15.0)", "17.80M (1.18×) / 16.91M (1.15×) · 0.23 ms"],
-        ["RTX 5090 SM2 Sign 峰值 (v15.0)", "1.06B op/s (1057.9M) · 44.3× vs 同卡 gECC"],
+        ["RTX 5090 SM2 Sign 峰值 (v15.0)", "1.06B op/s (1057.9M) · 44.3× vs 历史 gECC"],
       ],
     },
     en: {
@@ -1452,7 +1455,7 @@ const ALGO_SPECS = {
         ["SM2 Sign Tier-1 (5060 Ti v15.0)", "279.51M op/s · 98.67% UB · 37.61× gECC"],
         ["SM2 Raw Sign / +DER E2E (v15.0)", "19.68M (1.27×) / 16.11M (1.21×) · 0.21 ms"],
         ["SM2 Raw Ver / DER+ E2E (v15.0)", "17.80M (1.18×) / 16.91M (1.15×) · 0.23 ms"],
-        ["RTX 5090 Peak SM2 Sign (v15.0)", "1.06B op/s (1057.9M) · 44.3× vs same-GPU gECC"],
+        ["RTX 5090 Peak SM2 Sign (v15.0)", "1.06B op/s (1057.9M) · 44.3× vs archived gECC"],
       ],
     },
   },
@@ -1619,6 +1622,10 @@ function animateValue(el, target, fmtFn, dur = 680) {
 }
 
 // Apply static i18n text
+function referenceLabel(label) {
+  return label.replace(" (same GPU)", state.lang === "en" ? " (archived)" : "（历史）");
+}
+
 function applyStaticText() {
   document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
   document.title = state.lang === "en"
@@ -1629,6 +1636,7 @@ function applyStaticText() {
     const k = el.dataset.i18n;
     if (I18N[state.lang][k] != null) el.innerHTML = I18N[state.lang][k];
   });
+  document.getElementById("projectCompare").href = "fleet.html?lang=" + state.lang;
   document.getElementById("heroBadgeFleet").textContent = T("heroBadgeFleet");
   document.getElementById("heroBadgeRoof").textContent = T("heroBadgeRoof");
   document.getElementById("heroBadgeTests").textContent = T("heroBadgeTests");
@@ -1680,7 +1688,7 @@ function applyStaticText() {
     <span class="leg-item"><span class="leg-sw" style="background:var(--dc)"></span>B200 (sm_100)</span>
     <span class="leg-item"><span class="leg-sw" style="background:#f43f5e"></span>Ascend 910B2 (dav-2201 · CANN)</span>
     <span class="leg-item"><span class="leg-sw" style="background:#a855f7"></span>MetaX C550 (xcore1002 · MACA)</span>
-    <span class="leg-item"><span class="leg-sw" style="background:#475569;border:1px dashed #94a3b8"></span>${en ? "Same-GPU Baseline / GAPS" : "同卡开源基线 / GAPS"}</span>
+    <span class="leg-item"><span class="leg-sw" style="background:#475569;border:1px dashed #94a3b8"></span>${en ? "Archive / GAPS" : "历史基线与论文 / GAPS"}</span>
     <span class="leg-item"><span class="leg-sw" style="background:rgba(245,158,11,0.22);border:1px dashed #f59e0b"></span>${en ? "Dashed Amber = Vast.ai Ref" : "琥珀虚框 = Vast.ai 参考"}</span>`;
   document.getElementById("scaleLegend").innerHTML = `
     <span class="leg-item"><span class="leg-sw" style="background:var(--amp);border-radius:50%"></span>RTX 30 (sm_86)</span>
@@ -1759,7 +1767,7 @@ function renderKPIs() {
         ? `${pPair.gpu} · <span class="kpi-x" style="color:#fda4af">${pPair.imp}</span> (48 AIV)`
         : ((pPair.gpu === "RTX 3080" && pPair.x != null)
           ? `${pPair.gpu} · <span class="kpi-x cyan">${pPair.x.toFixed(2)}×</span> GAPS T4`
-          : `${pPair.gpu} · ${en ? "RTX 3080 lit.: 6.00× GAPS T4" : "RTX 3080 文献同卡：6.00× GAPS T4"}`));
+          : `${pPair.gpu} · ${en ? "RTX 3080 lit.: 6.00× GAPS T4" : "RTX 3080 文献同型号：6.00× GAPS T4"}`));
     kpis.push({ fam: "SM9 Core", op: "Pairing", label: labels[4], tag: tagOf(pPair), num: pPair.v12, fmt: fmtOps, sub: pairSub });
   }
 
@@ -1816,8 +1824,8 @@ function renderBaselineFocus() {
     : `<span class="src-tag dedicated">✓ ${T("tagDed")}</span>`;
   const sm9ModeTxt = sm9IsSameGpu
     ? (en
-        ? `SM9 Core: <strong style="color:#38bdf8">Same-GPU RTX 3080 (68 SMs) vs GAPS Table 4</strong>`
-        : `SM9 Core：<strong style="color:#38bdf8">同卡 RTX 3080 (68 SM) 直接对拍 GAPS Table 4</strong>`)
+        ? `SM9 Core: <strong style="color:#38bdf8">RTX 3080 literature (68 SMs) vs GAPS Table 4</strong>`
+        : `SM9 Core：<strong style="color:#38bdf8">RTX 3080 (68 SM) 对照 GAPS 论文表 4</strong>`)
     : (en
         ? `SM9 Core: <strong style="color:#fbbf24">${gSm9.short} (${gSm9.sms} SMs) vs GAPS RTX 3080 (68 SMs)</strong>`
         : `SM9 Core：<strong style="color:#fbbf24">${gSm9.short} (${gSm9.sms} SM) 对照 GAPS RTX 3080 (68 SM)</strong>`);
@@ -1868,13 +1876,13 @@ function renderBaselineFocus() {
 
   const sm9RibbonMeta = sm9IsSameGpu
     ? `${en ? "Literature, same GPU model (RTX 3080) · GT fixed" : "文献同型号 RTX 3080 (68SM) · GT fixed"} <strong style="color:#67e8f9">${sm9GtF.ratio.toFixed(2)}×</strong>`
-    : `${en ? "Cross-GPU literature ratio omitted; toggle Same-GPU 3080 above" : "跨卡文献不混算倍率；开启上方同卡 3080 直比"}`;
+    : `${en ? "Cross-GPU literature ratio omitted; toggle Same-model 3080 above" : "跨卡文献不混算倍率；开启上方同型号 3080 直比"}`;
 
   const ribbonCards = [
     {
       accent: "#10b981", fam: "SM2", op: "SM2 Sign",
       tag: "SM2 vs gECC (TACO'25)",
-      scope: `${en ? "Same GPU" : "同卡"} · ${g.short.replace("RTX ", "")}`,
+      scope: `${en ? "Same model" : "同型号"} · ${g.short.replace("RTX ", "")}`,
       xTxt: `${sm2Sign.ratio.toFixed(1)}×`,
       sub: `Sign: ${fmtNum(sm2Sign.v, "op/s")}${sm2Sign.uSuf} vs ${fmtNum(sm2Sign.b, "op/s")}${sm2Sign.uSuf}`,
       meta: `${en ? "Fixed PMul up to" : "固定基点乘最高"} <strong style="color:#6ee7b7">${sm2Fix.ratio.toFixed(1)}×</strong> · Verify ${ops["SM2 Verify"].x.toFixed(2)}×`,
@@ -1968,8 +1976,8 @@ function renderBaselineFocus() {
     { item: evalRow(sm4CtrBest, g, g.besticsp, "BEST."), lbl: `${sm4CtrBest.op} vs BESTICSP` },
     { item: evalRow(ops["SM4-CTR (Bitsliced-32)"], g, null, "caix."), lbl: "SM4-CTR (Bitsliced-32) vs caix." },
     { item: evalRow(ops["SM4-CTR (0-BC 32KB)"], g, null, "caix."), lbl: "SM4-CTR (0-BC 32KB) vs caix." },
-    { item: evalRow(ops["SM4-GCM Single-Stream (AEAD)"], g, null, null), lbl: "SM4-GCM Single AEAD (v13.2 · abs.)" },
-    { item: evalRow(ops["SM4-GCM Batch (1024B)"], g, null, null), lbl: "SM4-GCM Batch 1KB (v13.2 · abs.)" },
+    { item: evalRow(ops["SM4-GCM Single-Stream (AEAD)"], g, null, null), lbl: "SM4-GCM Single AEAD (abs.)" },
+    { item: evalRow(ops["SM4-GCM Batch (1024B)"], g, null, null), lbl: "SM4-GCM Batch 1KB (abs.)" },
   ];
 
   const sm9CardSub = sm9IsSameGpu
@@ -1981,8 +1989,8 @@ function renderBaselineFocus() {
         ? "On an identical <strong>RTX 3080 (68 SMs, 10 GB)</strong> running the VRAM-adaptive <code>G1 w=22</code> / <code>G2 w=22</code> / <code>GT25</code> tier, OpenSMX v15.0 beats GAPS Table 4 (published literature on RTX 3080) across all 7 primitives by <strong>5.89×–34.29×</strong> (Pairing 953.9K vs 159.0K op/s = 6.00×). All 12 <code>SM9 Schemes</code> vs Table 2 (E2E incl. PCIe) remain isolated as <code>Cross-scope</code>."
         : "在同型号 <strong>RTX 3080 (68 SMs, 10 GB)</strong> 上（自动运行 <code>G1 w=22</code> / <code>G2 w=22</code> / <code>GT25</code> 显存档），OpenSMX v15.0 相对 GAPS Table 4（文献 RTX 3080 实测）全部 7 项原语提升 <strong>5.89×–34.29×</strong>（Pairing 953.9K vs 159.0K op/s = 6.00×）；12 项 <code>SM9 Schemes</code> 因 Table 2 含 PCIe 与主机分配时延仍严格标为 <code>跨口径</code>。")
     : (en
-        ? "Cross-GPU ratios against GAPS Table 4 (RTX 3080 literature) are withheld on non-3080 GPUs to match <code>scripts/compare_baselines.py</code>. Enable <code>Same-GPU 3080 vs GAPS</code> above for matched-model RTX 3080 ratios."
-        : "为与 <code>scripts/compare_baselines.py</code> 严格一致，非 RTX 3080 显卡仅展示 SM9 绝对吞吐、不混算对照 RTX 3080 文献的跨卡倍率；开启上方 <code>GAPS 同卡 3080</code> 可查看同型号直比。");
+        ? "Cross-GPU ratios against GAPS Table 4 (RTX 3080 literature) are withheld on non-3080 GPUs to match <code>scripts/compare_baselines.py</code>. Enable <code>Same-model 3080 vs GAPS</code> above for matched-model RTX 3080 ratios."
+        : "为与 <code>scripts/compare_baselines.py</code> 严格一致，非 RTX 3080 显卡仅展示 SM9 绝对吞吐、不混算对照 RTX 3080 文献的跨卡倍率；开启上方 <code>GAPS 同型号 3080</code> 可查看同型号直比。");
 
   const sm3PeakPill = `${sm3_64.ratio.toFixed(2)}× (64B)`;
   const sm9PeakPill = sm9IsSameGpu
@@ -1993,29 +2001,29 @@ function renderBaselineFocus() {
     <div class="base-card">
       <div class="base-card-head">
         <div>
-          <div class="base-card-title"><span class="badge green">SM2</span> ${en ? "vs CGCL-codes/gECC" : "对照 CGCL-codes/gECC（同卡实测）"}</div>
-          <div class="base-card-src"><a href="https://github.com/CGCL-codes/gECC" target="_blank" rel="noopener">github.com/CGCL-codes/gECC</a> · ACM TACO 2025 · ${g.short} (${en ? "Same GPU" : "同卡实测"})</div>
+          <div class="base-card-title"><span class="badge green">SM2</span> ${en ? "vs CGCL-codes/gECC" : "对照 CGCL-codes/gECC（历史基线）"}</div>
+          <div class="base-card-src"><a href="https://github.com/CGCL-codes/gECC" target="_blank" rel="noopener">github.com/CGCL-codes/gECC</a> · ACM TACO 2025 · ${g.short} (${en ? "Archived baseline" : "历史基线"})</div>
         </div>
         <span class="base-peak-pill">${en ? "Up to" : "最高"} ${Math.max(...sm2Items.map(i => i.ratio)).toFixed(1)}×</span>
       </div>
       <div class="base-duel-list">${sm2Items.map(i => duelRowHtml(i, "ours-sm2")).join("")}</div>
       <div class="base-card-foot">${en
-        ? "Powered by <code>divsteps2</code> constant-time inversion, <code>w=24</code> fixed-base tables, and zero-inv projective verify (with <code>p-n</code> forgery guard) — outperforming gECC across Ampere, Ada, and Blackwell."
-        : "凭借 <code>divsteps2</code> 常量时间模逆、<code>w=24</code> 固定基表与零模逆射影验签（含 <code>p-n</code> 伪造拦截），固定基签验领先 26–43×（RTX 3080 Sign 达 35.21×），未知基验签与点乘稳定领先 2.6–4.9×。"}</div>
+        ? "These device-resident numbers exclude transfers. The sign path uses precomputed data and a 5 GiB table. See the project comparison for host-side verification against OpenSSL."
+        : "此处为显存内算子，签名使用预计算数据和约 5 GiB 固定基表。主机端摘要验签与 OpenSSL 的对照见开源项目实测页。"}</div>
     </div>
 
     <div class="base-card">
       <div class="base-card-head">
         <div>
           <div class="base-card-title"><span class="badge amber">SM4</span> ${en ? "CTR vs caixianzhang & BESTICSP" : "SM4-CTR 对照 caixianzhang & BESTICSP（同模式）"}</div>
-          <div class="base-card-src"><a href="https://github.com/caixianzhang/SM4-GCM" target="_blank" rel="noopener">caixianzhang/SM4-GCM</a> &amp; <a href="https://github.com/BESTICSP/SM4-CTR" target="_blank" rel="noopener">BESTICSP/SM4-CTR</a> · ${g.short} (${en ? "Same GPU · CTR only" : "同卡 · 仅 CTR 模式"})</div>
+          <div class="base-card-src"><a href="https://github.com/caixianzhang/SM4-GCM" target="_blank" rel="noopener">caixianzhang/SM4-GCM</a> &amp; <a href="https://github.com/BESTICSP/SM4-CTR" target="_blank" rel="noopener">BESTICSP/SM4-CTR</a> · ${g.short} (${en ? "Archive · CTR only" : "历史 · 仅 CTR 模式"})</div>
         </div>
         <span class="base-peak-pill">${sm4Caix.ratio.toFixed(2)}× / ${sm4Besticsp.ratio.toFixed(1)}×</span>
       </div>
       <div class="base-duel-list">${sm4Items.map(x => duelRowHtml(x.item, "ours-sm4", x.lbl)).join("")}</div>
       <div class="base-card-foot">${en
-        ? "Matched CTR-only comparison beats <code>BESTICSP</code> by <strong>19.0–29.8×</strong> and outperforms shared T-table <code>caixianzhang</code> CTR by up to <strong>1.81×</strong>; <code>SM4-ECB</code> reports absolute throughput only (<code>N/A (mode differs)</code>)."
-        : "严格同模式 CTR 对拍：相对 <code>BESTICSP</code> 领先 <strong>19.0–29.8×</strong>，相对强基线 <code>caixianzhang</code> CTR 最高领先 <strong>1.81×</strong>；<code>SM4-ECB</code> 因模式不同仅显示绝对吞吐。"}</div>
+        ? "Only CTR kernels have archived references. For full ciphertext checks and host API timings see the new sydnash comparison. GCM and ECB have different workloads."
+        : "历史数据仅对照 CTR 内核。逐字节核对密文和计入主机接口的结果见新测 sydnash 对照。GCM 和 ECB 分开统计。"}</div>
     </div>
 
     <div class="base-card full">
@@ -2054,7 +2062,7 @@ function renderBaselineFocus() {
 
   // 12-GPU Log-Scale Speedup Spectrum SVG
   const selLabel = (sm9IsSameGpu && g.short !== "RTX 3080")
-    ? (en ? `Selected: ${g.short} (SM9: RTX 3080)` : `当前：${g.short}（SM9：同卡 3080）`)
+    ? (en ? `Selected: ${g.short} (SM9: RTX 3080)` : `当前：${g.short}（SM9：同型号 3080）`)
     : (en ? `Selected: ${g.short}` : `当前选中：${g.short}`);
   document.getElementById("baseSpecLegend").innerHTML = `
     <span class="leg-item"><span class="leg-sw" style="background:transparent;border:2px dashed #f59e0b"></span>${en ? "Baseline = 1.0×" : "基线参考线 = 1.0×"}</span>
@@ -2170,7 +2178,7 @@ function renderBaselineFocus() {
     const p = d.cur;
     el.addEventListener("mousemove", ev => showTip(ev, `
       <div class="tt-title">${d.lbl} · ${d.activeShort} (${p.gpu.ver})</div>
-      <div>${en ? "Baseline" : "对照基线"}: <b>${p.baseName}</b></div>
+      <div>${en ? "Baseline" : "对照基线"}: <b>${referenceLabel(p.baseName)}</b></div>
       <div>guomi-gpu: <span class="tt-mono">${fmtFull(p.r.v12, p.r.unit)}</span> vs <span class="tt-mono">${fmtFull(p.baseVal, p.r.unit)}</span></div>
       <div>${en ? "Highlighted GPU Ratio" : "当前高亮卡加速比"}: <b style="color:#34d399">${p.x.toFixed(2)}×${(perSm && d.fam === "SM9 Core" && !sm9IsSameGpu) ? "/SM" : ""}</b></div>
       <div>${en ? "12-GPU Fleet Range" : "12 卡加速比区间"}: <span class="tt-mono">${d.minX.toFixed(2)}× – ${d.maxX.toFixed(2)}×</span></div>
@@ -2253,7 +2261,7 @@ function renderGpuCards() {
       : (g.isAscend
         ? `<div class="gpu-env-note asc">${g.sourceEnv} · ${en ? "28 Ops · 26-op 95.60% 48-AIV UB" : "28 算子实测 · 26 项 95.60% 48-AIV UB"}</div>`
         : (g.isVast
-          ? `<div class="gpu-env-note">${g.vastMeta} · ${en ? "Relative ref only" : "仅作同卡倍率参考"}</div>`
+          ? `<div class="gpu-env-note">${g.vastMeta} · ${en ? "Relative ref only" : "仅作同型号倍率参考"}</div>`
           : `<div class="gpu-env-note ded">${g.sourceEnv}</div>`));
     const pkTag = (state.pkA === g.short) ? "PK·A" : ((state.pkB === g.short) ? "PK·B" : (en ? "+ PK" : "加入 PK"));
     const sm2Badge = g.isMaca
@@ -2594,7 +2602,7 @@ function renderCharts() {
         ? `<div>${en ? "Backend" : "后端"}: <span class="tt-mono">Ascend C · CANN 9.0.0</span></div>`
         : (r.base == null
           ? `<div>${en ? "Measurement Tier" : "测量口径"}: <span class="tt-mono">${r.baseSrc}</span></div>`
-          : `<div>${en ? "Baseline" : "基线"} (${r.baseSrc}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>`));
+          : `<div>${en ? "Baseline" : "基线"} (${referenceLabel(r.baseSrc)}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>`));
     el.addEventListener("mousemove", ev => showTip(ev, `
       <div class="tt-title">${r.gpuFull} (${r.sm}, ${r.sms} ${coreUnit(r)}${r.isAscend ? "" : "s"} · ${r.ver})</div>
       <div>${en ? "Operator" : "算子"}: <b>${r.op}</b></div>
@@ -2798,7 +2806,7 @@ function renderHeatmap() {
         ? `<div>${en ? "Backend" : "后端"}: <span class="tt-mono">Ascend C · CANN 9.0.0</span></div>`
         : (r.base == null
           ? `<div>${en ? "Measurement Tier" : "测量口径"}: <span class="tt-mono">${r.baseSrc}</span></div>`
-          : `<div>${en ? "Baseline" : "基线"} (${r.baseSrc}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>`));
+          : `<div>${en ? "Baseline" : "基线"} (${referenceLabel(r.baseSrc)}): <span class="tt-mono">${fmtFull(r.base, r.unit)}</span></div>`));
     el.addEventListener("mouseenter", () => {
       el.parentElement.classList.add("hm-row-hi");
       if (ths[ci]) ths[ci].classList.add("hm-col-hi");
@@ -2909,11 +2917,11 @@ function renderTable() {
       .replace("MetaX C550 Roofline UB (MACA 3.10.2)", en ? "MetaX C550 UB (MACA)" : "曦云 C550 硅片 UB")
       .replace("Ascend 910B2 Hardware UB (CANN 9.0.0)", en ? "Ascend 910B2 UB (CANN)" : "昇腾 910B2 硬件 UB")
       .replace("GAPS Table 2 (End-to-End req; scope differs)", en ? "GAPS T2 (Cross)" : "GAPS T2 (跨口径)")
-      .replace("GAPS Table 4 (Cybersecurity 2024; literature, same GPU model)", en ? "GAPS T4 (lit., 3080)" : "GAPS T4 (文献·同卡)")
+      .replace("GAPS Table 4 (Cybersecurity 2024; literature, same GPU model)", en ? "GAPS T4 (lit., 3080)" : "GAPS T4 (文献·同型号)")
       .replace("GAPS Table 4 (Cybersecurity 2024)", en ? "GAPS T4 (lit., 3080)" : "GAPS T4 (文献·3080)")
-      .replace("CGCL-codes/gECC (same GPU)", "gECC (same GPU)")
-      .replace("firefrogliu/sm3_gpu_cpu (same GPU)", "firefrogliu (same GPU)")
-      .replace("caixianzhang/SM4-GCM (same GPU)", "caixianzhang (same GPU)")
+      .replace("CGCL-codes/gECC (same GPU)", "gECC (" + (en ? "archive" : "历史") + ")")
+      .replace("firefrogliu/sm3_gpu_cpu (same GPU)", "firefrogliu (" + (en ? "archive" : "历史") + ")")
+      .replace("caixianzhang/SM4-GCM (same GPU)", "caixianzhang (" + (en ? "archive" : "历史") + ")")
       .replace("N/A (Tier-2 SM3-HMAC; no matched CUDA baseline)", en ? "Tier-2 SM3-HMAC (abs.)" : "Tier-2 SM3-HMAC (绝对)")
       .replace("N/A (Tier-2 SM4-GCM AEAD; mode differs vs CTR-only)", en ? "Tier-2 SM4-GCM (abs.)" : "Tier-2 SM4-GCM (绝对)");
     const rowCls = r.isMaca ? "maca-row" : (r.isAscend ? "asc-row" : (r.isVast ? "vast-row" : ""));
@@ -2926,7 +2934,7 @@ function renderTable() {
       <td class="num">${r.sms}${coreSuf}</td>
       <td><span class="fam-tag">${r.fam}</span></td>
       <td>${r.op}</td>
-      <td style="color:var(--muted);font-size:11px;" title="${r.baseSrc}">${shortBase}</td>
+      <td style="color:var(--muted);font-size:11px;" title="${referenceLabel(r.baseSrc)}">${shortBase}</td>
       <td class="num" style="color:var(--muted)">${r.base == null ? "—" : fmtFull(r.base, r.unit)}</td>
       <td class="num"><strong>${fmtFull(r.v12, r.unit)}</strong></td>
       <td class="num">${spdCell}</td>

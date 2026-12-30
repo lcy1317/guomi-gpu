@@ -1,0 +1,5 @@
+CUDA=NVIDIA GeForce RTX 5060 Ti sm=120 OpenCL=NVIDIA GeForce RTX 5060 Ti bus=2 version=OpenCL 3.0 CUDA driver=595.84 OpenSSL 3.0.13 30 Jan 2024
+full1024 PASS
+full1024_copy PASS
+compress64 PASS
+GmSSL OpenCL SM3 PASS

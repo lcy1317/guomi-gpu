@@ -1,0 +1,6 @@
+OpenSSL 3.0.13 30 Jan 2024 dynamic=0 warmups=3 samples=10
+Both CPU checks passed N=256 valid=256 mixed_reject=128 mixed_accept=128
+PASS N=256 OpenSSL_1t=37.192408ms 6883/s OpenSSL_20t=5.784575ms 44256/s
+Both CPU checks passed N=4096 valid=4096 mixed_reject=2048 mixed_accept=2048
+PASS N=4096 OpenSSL_1t=597.461175ms 6856/s OpenSSL_20t=47.556763ms 86129/s
+ALL CHECKS PASSED

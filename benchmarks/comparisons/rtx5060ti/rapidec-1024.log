@@ -1,0 +1,2 @@
+device=NVIDIA GeForce RTX 5060 Ti SM=12.0 RapidEC TPI=4 bits=512 warmups=3 samples=10
+FAIL RapidEC mismatch at n=1024 index=504 tamper=1 raw=0

@@ -1,0 +1,5 @@
+NVIDIA GeForce RTX 5060 Ti, torch 2.13.0+cu130, triton 3.7.1, numpy 2.5.5
+compress64 PASS
+full1024 PASS
+full1024_copy PASS
+SM3 Triton PASS

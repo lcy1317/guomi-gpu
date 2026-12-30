@@ -1,0 +1,4 @@
+SM4-ECB, NVIDIA GeForce RTX 5060 Ti sm=120, OpenSSL 3.0.13 30 Jan 2024, trial=1 MiB=64 warmups=4 runs=12 OpenSMX grid=432x512 upstream grid=4096x1024
+plaintext.sha256=707c97f1ae32aca74959987b0f992bac21b76863c8e762f9b975ef9b8d6066ba
+expected.sha256=c9875cbf22bf6e6e89912297f01b54f15970187bab58868f9235bbc29d98cbc6
+SM4-ECB PASS: every byte checked against OpenSSL.

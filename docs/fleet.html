@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OpenSMX v15 · 跨机 GPU 对照</title>
+  <link rel="stylesheet" href="compare.css">
+  <link rel="stylesheet" href="fleet.css">
+  <script defer src="fleet-data.js"></script>
+  <script defer src="fleet.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <a class="brand" id="home" href="index.html"><b>OpenSMX</b> / v15</a>
+    <nav>
+      <a id="local" href="compare.html" data-en="5060 Ti study">5060 Ti 专项</a>
+      <a href="#overview" data-en="Grid">全景表</a>
+      <a href="#recheck" data-en="Retests">专项复测</a>
+      <a href="#details" data-en="All pairs">逐项实测</a>
+      <a href="#method" data-en="Method">测试方法</a>
+      <button type="button" id="lang">EN</button>
+    </nav>
+  </header>
+  <div class="intro">
+    <div>
+      <div class="eyebrow">OPENSMX / GPU BENCHMARKS</div>
+      <h1 data-en="SM3 and SM4 across GPUs">SM3 与 SM4 跨机 GPU 实测</h1>
+      <p data-en="Each row pairs OpenSMX and a peer on the same GPU. Select a workload to compare throughput under the same timing rules.">每行在同一张 GPU 上分别测量 OpenSMX 和开源实现。选择工作负载，按相同计时口径比较各张卡的吞吐。</p>
+    </div>
+    <div class="hardware" id="coverage"></div>
+  </div>
+  <section class="panel" id="comparison" aria-labelledby="chart-title">
+    <div class="top">
+      <h2 id="chart-title" data-en="Paired throughput">同卡吞吐对照</h2>
+      <div id="shortcuts" role="group" aria-label="算法 / Algorithm"></div>
+    </div>
+    <div class="choices">
+      <label><span data-en="Workload and timing">负载与计时范围</span><select id="task"></select></label>
+      <label><span data-en="Comparison project">对照项目</span><select id="peer"></select></label>
+    </div>
+    <p id="context" class="note"></p>
+    <div class="legend">
+      <span data-en="Top · OpenSMX">上条 · OpenSMX</span><span data-en="Bottom · Peer">下条 · 对照项目</span>
+      <small data-en="Ratio = OpenSMX throughput ÷ peer throughput">倍率 = OpenSMX 吞吐量 ÷ 对照吞吐量</small>
+      <small id="coverage-task" aria-live="polite"></small>
+    </div>
+    <div id="chart"><p data-en="No results loaded. Open this file with fleet-data.js in the same folder.">尚未加载实测数据，请确认同目录中有 fleet-data.js。</p></div>
+    <div class="chart-foot">
+      <small data-en="Select a GPU for details. Watts indicate power limits. The main grid keeps the original 810 MHz memory lock on the 4070 SUPER.">点击显卡名查看明细。瓦数表示功率上限。主表保留 4070 SUPER 最初的 810 MHz 显存锁频成绩。</small>
+      <a href="#recheck" id="see-retest" data-en="Memory and host retests for this workload ↓">查看该负载的解锁与换机复测 ↓</a>
+      <a href="#details" id="match" data-en="All pairs for this workload ↓">本负载全部对照 ↓</a>
+    </div>
+  </section>
+  <section id="overview" aria-labelledby="overview-title">
+    <div class="top">
+      <h2 id="overview-title" data-en="Throughput vs the fastest measured peer">各负载相对最快实测对手的吞吐比</h2>
+      <a href="fleet-best.csv" download="opensmx-v15-fastest.csv" data-en="Fastest peers · CSV ↓">最快对照 CSV ↓</a>
+    </div>
+    <p data-en="Select a cell to view its paired results. Gold marks a faster peer. An asterisk means the lead changed between processes.">点击倍率查看该卡、该负载的实测明细。金色表示对照方更快。星号表示不同进程间胜负有变化。</p>
+    <div class="scroll"><table class="overview" id="heatmap"></table></div>
+    <p id="outcomes" class="note"></p>
+  </section>
+  <section id="recheck" aria-labelledby="recheck-title">
+    <div class="top">
+      <h2 id="recheck-title" data-en="Memory clock and host retests">显存解锁与换机复测</h2>
+      <a href="fleet-recheck.csv" download="opensmx-v15-recheck.csv" data-en="Retest CSV ↓">复测 CSV ↓</a>
+    </div>
+    <p data-en="The 4070 SUPER retest removed the 810 MHz memory lock on the same board at 145 W. The 4080 SUPER retest used a different machine. Each row retains its own fastest paired peer. These 48 retests are separate from the main grid.">4070 SUPER 在同一张卡上解除 810 MHz 显存锁，功率上限仍为 145 W。4080 SUPER 换了一台主机。各行保留该环境最快的同轮对照，48 组复测均单列。</p>
+    <select id="retask" aria-label="复测负载 / Retest workload"></select>
+    <div class="scroll">
+      <table>
+        <thead><tr>
+          <th data-en="GPU / Source">显卡 / 来源</th>
+          <th data-en="CPUs / PCIe">逻辑 CPU / PCIe</th>
+          <th data-en="Peak memory clock">最高显存频率</th>
+          <th data-en="Peer">对照项目</th>
+          <th>OpenSMX<small>Gb/s</small></th>
+          <th><span data-en="Peer">对照</span><small>Gb/s</small></th>
+          <th data-en="Ratio">吞吐比</th>
+        </tr></thead>
+        <tbody id="rechecks"></tbody>
+      </table>
+    </div>
+    <p class="note" data-en="On the original 4080 SUPER, OpenSMX won 17/36 unassisted and 16/36 assisted 108 MiB CTR32 host API rounds. The last process won only 1/12 and 0/12. The second machine won 36/36 in both modes. CPU, PCIe, driver and power limits all varied.">4080 SUPER 原机上，108 MiB CTR32 主机接口关、开协同分别领先 17/36 和 16/36 轮，第三个进程仅领先 1/12 和 0/12 轮。换机后两组各领先 36/36 轮。CPU、PCIe、驱动及功率上限同时变化，无法单独归因。</p>
+    <a href="fleet-ctr32.csv" download="opensmx-v15-ctr32.csv" data-en="Host API timings by process and execution order · CSV ↓">各卡主机接口按进程和执行顺序拆分 · CSV ↓</a>
+  </section>
+  <section id="details" aria-labelledby="detail-title">
+    <div class="top">
+      <h2 id="detail-title" data-en="All measurements">逐项实测</h2>
+      <a href="fleet.csv" download="opensmx-v15-fleet.csv" data-en="All pairs · CSV ↓">全部对照 CSV ↓</a>
+    </div>
+    <div class="filters">
+      <select id="environment" aria-label="环境 / Environment"></select>
+      <select id="gpu" aria-label="显卡 / GPU"></select>
+      <select id="workload" aria-label="负载 / Workload"></select>
+      <select id="project" aria-label="项目 / Project"></select>
+      <button id="reset" type="button" data-en="Reset">重置</button>
+      <small id="count" aria-live="polite"></small>
+    </div>
+    <div id="grid" class="scroll" tabindex="0" role="region" aria-labelledby="detail-title">
+      <table>
+        <thead><tr>
+          <th data-en="GPU / Driver">显卡 / 驱动</th>
+          <th data-en="Workload">负载</th>
+          <th data-en="Peer">对照项目</th>
+          <th data-en="Runs">轮数</th>
+          <th>OpenSMX<small>Gb/s</small></th>
+          <th><span data-en="Peer">对照</span><small>Gb/s</small></th>
+          <th data-en="Ratio">吞吐比</th>
+          <th data-en="Process range">进程倍率范围</th>
+        </tr></thead>
+        <tbody id="records"></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="method">
+    <h2 data-en="Reading these measurements">如何解读数据</h2>
+    <div class="method">
+      <div>
+        <h3 data-en="Timing boundaries">计时范围</h3>
+        <p data-en="Device timings exclude transfers. Copy tests include uploads and downloads with preallocated buffers. Host API calls include setup and cleanup. Host assist adds CPU computation on the OpenSMX side. Host hardware and PCIe links vary across machines.">显存内计时排除传输。含拷贝组复用预分配缓冲区，计入上传和下载。公开接口组还计入准备与清理。开启协同时，OpenSMX 的计算包含 CPU 参与。各机器的 CPU 和 PCIe 条件不同。</p>
+      </div>
+      <div>
+        <h3 data-en="Throughput ratios">吞吐比</h3>
+        <p data-en="Each ratio divides OpenSMX throughput by the peer throughput from its paired trial. Both rates use median batch times. Below 1× the peer was faster. The range shows the smallest and largest process-level ratios. Peer availability can differ by GPU.">每行吞吐比为 OpenSMX 吞吐除以同轮对照吞吐。两侧分别按批耗时中位数计算。低于 1× 表示对照方更快。范围表示各进程单独计算的倍率最小值与最大值。每张卡可用的对照项目可能不同。</p>
+      </div>
+    </div>
+    <p class="note" data-en="The 5060 Ti results use the local CUDA 13.2 build. The other GPUs ran the same CUDA 12.9 kit. GmSSL OpenCL SM3 and firefrogliu use our batch wrappers. Cloud instances and bare-metal hosts are labeled separately.">5060 Ti 使用本机 CUDA 13.2 专项记录，其他 GPU 统一使用 CUDA 12.9 多架构构建。GmSSL OpenCL SM3 和 firefrogliu 使用本项目的批量入口。Vast 实例和裸机分别标注。</p>
+    <div class="links">
+      <a id="guide" href="../benchmarks/comparisons/fleet/README.md" data-en="Raw data and reproduction ↗">原始记录与复现方法 ↗</a>
+      <a id="reference" href="../benchmarks/comparisons/fleet/reference/v15_fleet.csv" data-en="Separate v15 archive · OpenSMX only · 12 GPUs × 36 operations ↗">历史 v15 单项目实测 · 12 款 GPU × 36 项 ↗</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

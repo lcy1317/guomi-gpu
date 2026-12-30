@@ -1,0 +1,5 @@
+plaintext.sha256=707c97f1ae32aca74959987b0f992bac21b76863c8e762f9b975ef9b8d6066ba
+expected.sha256=275582df7a822dca2bbc56352a1dc6a5ae6e13711e1750b22253a7f2b00b3f5b
+SM4-CTR32 CUDA=NVIDIA GeForce RTX 5060 Ti sm=120 OpenCL=NVIDIA GeForce RTX 5060 Ti type=GPU vendor=0x10de bus=2 version=OpenCL 3.0 CUDA driver=595.84 OpenSSL 3.0.13 30 Jan 2024
+trial=2 MiB=64 warmups=4 runs=12 CUDA=432x512 CL=131072x32
+SM4-CTR32 OpenCL PASS: every byte checked against OpenSSL.

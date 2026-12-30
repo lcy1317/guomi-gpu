@@ -1,6 +1,6 @@
 # OpenSMX (`guomi-gpu`)
 
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** · [Open-source comparisons](#open-source-comparisons)
 
 Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-standardized ShangMi algorithms (**SM2 / SM3 / SM4 / SM9**), featuring independently buildable per-algorithm components, standard CMake installation (`find_package(OpenSMX)`, `pkg-config`), a stable C99 ABI (`OpenSMX::c_api`), reusable multi-stream GPU workspaces (`GpuWorkspace`), a per-machine calibrated CPU/GPU dynamic dispatcher (`DynamicDispatcher`), and always-available CPU reference implementations. The same source tree supports CUDA, Ascend CANN, MetaX MACA and [KUDA on Linux with NVIDIA GPUs](src/backends/kuda/README.md). See the [build matrix](docs/backends.md).
 
@@ -17,6 +17,63 @@ Modular C++17, C99, and CUDA batch cryptography library for ISO/IEC- and GB/T-st
   - **Compliance, Cross-Library & Stability Verification**: A full CUDA build registers `cpu_smoke`, `v13_engineering` (including SM2 sparse/empty span fallback, DER boundary/overlap, `511/512/513` & `2047/2048/2049` parallel CSPRNG boundaries, SM2 128–4,608 pubkey cache rotation & invalid-key rejection, SM3 `Packed32` multi-key pipelining & `>= 32 MiB` overlapping tail output checks, SM4 32 MiB+ full-duplex/segmented CTR32/CTR128 carry & exhaustion guards, dense `8,197 × 1 KiB` batch GCM tamper & rejected-record wipes, uneven GCM partitions plus `batch_workspace_size` overflow guards, SM9 30-pair cooperative block-boundary rejection bitmaps, KA `1..1024` vs `1025` 2-pass G1 overlap agreement, IBS/IBE master-key alternation & in-place switch checks, IBE decapsulation `2048/2049` cutoff & invalid tail-point/privkey exposure guards, plus first-verify MPK-hit assertions), `compliance_all` (**`41`** internal checks including RFC 8998 / Wycheproof / arbitrary IV·AAD·Tag·RUP guards), `v13_stability_soak` (4-stream multi-algorithm soak with `0` steady-state workspace pool allocs, `0 bytes` sampled free VRAM net drop, and 16-lifecycle create/destroy churn check; exits `77` = CTest `Skipped` when no GPU is visible), `integration_demo`, and `baseline_comparator_controls` (41 integrity checks including Tier-1/Tier-2 payload-byte semantics); optional targets add `gmssl_interop` ([GmSSL 3.x](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d), **`24`** checks including bidirectional SM3-HMAC and SM4-GCM interop) and `openssl_diff` (OpenSSL 3.x differential suite verified under both `GUOMI_ENABLE_HOST_ASSIST=ON` and `OFF`).
 - **Host-to-Host Tier-3 Summary (RTX 5060 Ti + 20-thread Core Ultra 7 265K, `v15.0`; `OFF` = pure-CUDA `-DGUOMI_ENABLE_HOST_ASSIST=OFF` control)**: **`202.25 Gb/s`** padded 1 KiB SM3 (`OFF 159.72`), **`207.96 Gb/s`** shared-key SM3-HMAC (`OFF 162.53`) / **`187.10 Gb/s`** multi-key SM3-HMAC (`OFF 142.11`, `N=65,536 × 1 KiB`), **`162.46 Gb/s`** SM4-CTR128 (`OFF 68.94`, `64 MiB`), **`199.44 Gb/s`** SM4-ECB (`OFF 76.53`, `64 MiB`), **`137.20 / 133.32 Gb/s`** single-stream SM4-GCM encrypt/decrypt (`OFF 73.67 / 67.00`, `64 MiB`), **`111.35 / 137.69 Gb/s`** batched multi-key SM4-GCM encrypt/decrypt (`OFF 61.20 / 61.84`, `16,384 × 1 KiB`); SM2 & SM9 execute **strictly on GPU**: **`19.68M op/s`** SM2 64B raw signing (**`1.27×`**, Sign+DER **`16.11M op/s`** = **`1.21×`**, `N=1` `178 µs`), **`17.80M op/s`** SM2 verification (**`1.18×`**, DER+Verify **`16.91M op/s`** = **`1.15×`**, `N=1` `607 µs`), **`6.59M op/s`** SM9-IBS KeyGen (**`1.05×`**, `N=1` **`142 µs`**), **`911.2K op/s`** SM9-IBS Sign (`OFF 975.0K`, `N=1` `0.86 ms`), **`494.2K op/s`** SM9-IBS Verify (**`1.10×`**, `N=1` **`1.95 ms`** = **`1.14×`**), **`1.58M op/s`** SM9-IBE Encap (`1.02×`, `N=1` **`0.41 ms`**), **`506.0K op/s`** SM9-IBE Decap (**`1.17×`**, `N=1` **`2.03 ms`** = **`1.21×`**), **`4.30M op/s`** SM9-KA MsgExch (`1.03×`, `N=1` **`192 µs`**), **`342.9K / 346.0K op/s`** SM9-KA SKeyGen (**`1.06× / 1.06×`**, `N=1` **`2.19 / 2.18 ms`** = **`1.21× / 1.22×`**), and paired 1 KiB SM3 GPU-vs-8-thread OpenSSL 3 first median crossover at **`N=256–512`** (`33/33` GPU wins at `N=512`) peaking at **`4.22×`** (`N=16,384`) on an Intel Core Ultra 7 265K host.
 - **14-Accelerator Matrix & Dual-Frontend Dashboard (All 12 NVIDIA GPUs `v15.0` · Ascend 910B2 / MetaX C550 `v13.2`)**: 408 verified rows across all **12 NVIDIA GPUs** (`sm_86`–`sm_120`; `204` Tier-1 primitive rows + `204` Tier-2 device-resident scheme/AEAD/HMAC rows — **all 12 freshly measured and verified on `v15.0`**, reaching **1,057.9M op/s** SM2 Sign, **12,085.4 Gbps** SM3 Multi-Block, and **6.57M op/s** Pairing on RTX 5090, and **5.89×–34.29×** [Pairing **6.00×**] vs GAPS Table 4 on an identical RTX 3080; full-fleet validation also caught and fixed a CUDA 13.2 `sm_86`/`sm_89` `ptxas` prologue stack-sinking codegen bug in `k_sm9_miller_v6`), **Huawei Ascend 910B2** (28 verified 10-run rows on the historical `CANN` `v13.2` build, utilizing only the 48 AIV vector cores with 0% AIC matrix-core usage, **95.60%** 26-op measured-UB empirical roofline mean including SM3-HMAC `97.57% / 96.99%` UB plus SM4-GCM `125.45 / 32.41 Gbps`), and **MetaX C550** (34 verified 10-run rows on the historical `MACA` `v13.2` build, **94.89%** 26-op first-principles silicon roofline mean with **97.26%** SM4-GCM mean — **14 accelerators / 470 verified rows** in the interactive dashboard) · **[Interactive Dashboard](https://lcy1317.github.io/guomi-gpu/)** · [NVIDIA 12-GPU Matrix CSV](benchmarks/results/guomi_v12_gpu_matrix.csv) · [Ascend 910B2 historical report](benchmarks/results/v13_2_ascend910b2_report.md) · [MetaX C550 historical report](benchmarks/results/v13_2_metax_c550_report.md).
+
+## Open-source comparisons
+
+### Same-device measurements on 12 GPUs
+
+[Interactive grid](docs/fleet.html) · [288 measured pairs](docs/fleet.csv) · [Fastest peer per workload](docs/fleet-best.csv) · [Per-GPU results, raw samples and reproduction](benchmarks/comparisons/fleet/README.md)
+
+On 2026-12-28 we compared OpenSMX v15 with seven open-source projects on **seven bare-metal GPUs and five Vast.ai instance GPUs**. Each pair used the same GPU for 36 measured rounds with full output checks. For each workload on each GPU we selected the fastest measured peer and retained the OpenSMX timing from that pair. OpenSMX led in **154 of 156** such comparisons and **286 of 288** individual pairs.
+
+| Device-resident workload | Fastest measured peer on all 12 GPUs | Ratio range | Median ratio |
+|---|---|---:|---:|
+| SM3 full digest, 65,536 × 1 KiB | GmSSL OpenCL | 1.69–5.03× | **3.31×** |
+| SM4-ECB, 64 MiB | sunm1996/SM4cuda | 1.13–1.61× | **1.46×** |
+| SM4-CTR32, 64 MiB | caixianzhang/SM4-GCM encryption kernel with big-endian adapter | 1.16–1.52× | **1.43×** |
+
+OpenSMX led in all 192 device-resident pairs. Both losses came from the 108 MiB SM4-CTR32 host API on the RTX 4080 SUPER. Throughput relative to sydnash was 0.79× with host assist off and 0.70× with it on. A second host measured 1.55× and 1.56×. Removing the 810 MHz memory lock on the same bare-metal 4070 SUPER at 145 W raised full SM3 digest throughput from 239.89 to 2,896.62 Gb/s. The original grid and the [48 retest pairs](benchmarks/comparisons/fleet/README.md#显存解锁与换机复测) are reported separately.
+
+### RTX 5060 Ti local study
+
+[Interactive comparison](https://lcy1317.github.io/guomi-gpu/compare.html?lang=en) · [Local page](docs/compare.html) · [27 GPU comparisons](docs/compare-gpu.csv) · [All 163 measurements](docs/compare.csv) · [Revisions, raw samples and reproduction](benchmarks/comparisons/README.md)
+
+We compared 10 external projects on one **RTX 5060 Ti 16 GB + Core Ultra 7 265K** host. Eight ran on the same GPU and three supplied CPU baselines. GmSSL ran on both. The ratio is OpenSMX throughput divided by the paired baseline throughput.
+
+### Same-GPU comparisons
+
+The fastest peer in each workload appears first. Each pair ran for 36 measured rounds with host assist off and full output checks against OpenSSL. SM3 hashes 65,536 independent 1 KiB messages. SM4 encrypts 64 MiB under one key. These timings cover device work only.
+
+| GPU project | Workload | OpenSMX v15 | Peer | Ratio |
+|---|---|---:|---:|---:|
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM3 full digest | 2,203.32 Gb/s | 585.47 Gb/s | 3.76× |
+| [lwzhenglittle/triton-crypto-kernels](https://github.com/lwzhenglittle/triton-crypto-kernels/tree/958272eef7084aca21523e70ff2d73a2a87caaa4) · Triton/CUDA | SM3 full digest | 2,171.95 Gb/s | 484.78 Gb/s | 4.48× |
+| [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu/tree/f7bccb3340c159a23a344cfae2d9fb971a0ed771) · CUDA | SM3 full digest | 2,221.12 Gb/s | 348.09 Gb/s | 6.38× |
+| [sunm1996/SM4cuda](https://github.com/sunm1996/SM4cuda/tree/1c6f79685ac9a1b082b89582153a80235afda610) · CUDA | SM4-ECB | 1,492.24 Gb/s | 928.30 Gb/s | 1.61× |
+| [BESTICSP/SM4-CTR](https://github.com/BESTICSP/SM4-CTR/tree/f265433f88926d99e3c55311c4ab9c311d9cc2d2) · CUDA | SM4-ECB | 1,492.24 Gb/s | 53.74 Gb/s | 27.77× |
+| [waderwu/guomi](https://github.com/waderwu/guomi/tree/0b78526ea42913a95ce4152ed6a59d01fd875f9d) · CUDA | SM4-ECB | 1,507.73 Gb/s | 24.92 Gb/s | 60.49× |
+| [caixianzhang/SM4-GCM](https://github.com/caixianzhang/SM4-GCM/tree/b271885bcc42de2a965f8384025465828a9bc61a) · CUDA | SM4-CTR32 BE adapter | 1,504.21 Gb/s | 1,007.67 Gb/s | 1.49× |
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM4-CTR32 | 1,462.83 Gb/s | 55.35 Gb/s | 26.43× |
+| [sydnash/sm4_cuda_ctr](https://github.com/sydnash/sm4_cuda_ctr/tree/e2d29f0869500518aaf62c4e5e3ce34f9e8ca576) · CUDA | SM4-CTR32 | 1,506.71 Gb/s | 54.85 Gb/s | 27.47× |
+
+We wrote batch wrappers for the GmSSL SM3 device functions and firefrogliu. BESTICSP and sunm1996 have similar ECB kernels and share the same OpenSMX samples. The caixianzhang test times CTR32 encryption including byte-order conversion and excludes GCM authentication. After rebuilding six drivers, OpenSMX led all 18 [repeated comparisons](benchmarks/comparisons/rtx5060ti/repeat/). The largest relative change in the throughput ratio was 1.37%.
+
+### Transfers and host APIs
+
+| Reference | Workload and configuration | OpenSMX v15 | Reference rate | Ratio |
+|---|---|---:|---:|---:|
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM3 full digest, 65,536 × 1 KiB with transfers | 114.09 Gb/s | 99.10 Gb/s | 1.15× |
+| [lwzhenglittle/triton-crypto-kernels](https://github.com/lwzhenglittle/triton-crypto-kernels/tree/958272eef7084aca21523e70ff2d73a2a87caaa4) · Triton/CUDA | Same batch with PyTorch transfers | 130.23 Gb/s | 107.39 Gb/s | 1.21× |
+| [firefrogliu/sm3_gpu_cpu](https://github.com/firefrogliu/sm3_gpu_cpu/tree/f7bccb3340c159a23a344cfae2d9fb971a0ed771) · CUDA | SM3 full digest, 65,536 × 1 KiB, shared copy harness | 130.38 Gb/s | 99.71 Gb/s | 1.31× |
+| [guanzhi/GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · OpenCL | SM4-CTR32, 64 MiB, preallocated, with transfers | 56.54 Gb/s | 28.40 Gb/s | 1.99× |
+| [sydnash/sm4_cuda_ctr](https://github.com/sydnash/sm4_cuda_ctr/tree/e2d29f0869500518aaf62c4e5e3ce34f9e8ca576) · CUDA | SM4-CTR32, 64 MiB, host assist off | 64.02 Gb/s | 27.76 Gb/s | 2.31× |
+| [OpenSSL 3.0.13](https://github.com/openssl/openssl/tree/openssl-3.0.13) · 20 CPU threads | SM2 digest verification, 65,536 items | 9,438,538/s | 92,242/s | 102.32× |
+| [GmSSL](https://github.com/guanzhi/GmSSL/tree/24ae482701a7b124826c382fffc55c19f76d475d) · 20 CPU threads | SM4-GCM, 16,384 × 1 KiB, independent keys | 55.76 Gb/s | 6.47 Gb/s | 8.62× |
+| [gmsm v0.45.7](https://github.com/emmansun/gmsm/tree/v0.45.7) · 20 Go workers | Same SM4-GCM input sequence | 55.15 Gb/s | 31.39 Gb/s | 1.76× |
+| GmSSL · 20 CPU threads | SM9-IBS verification, fixed master public key, 1,024 items | 495,014/s | 1,436/s | 344.60× |
+| OpenSSL · 1 CPU thread | SM3, 64 × 1 KiB, default build | 3.51 Gb/s | 4.09 Gb/s | 0.86× |
+
+Each GCM comparison remeasured OpenSMX and checked every ciphertext and tag. The SM9 result includes reuse of a public pairing across the batch. A single CPU thread won the small SM3 case. [Archived references, literature and excluded checks](benchmarks/comparisons/README.md#references) are listed separately.
 
 ---
 

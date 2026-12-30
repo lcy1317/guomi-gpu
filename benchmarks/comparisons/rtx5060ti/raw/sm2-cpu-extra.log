@@ -1,0 +1,18 @@
+OpenSSL 3.0.13 30 Jan 2024 dynamic=0 warmups=3 samples=10
+Both CPU checks passed N=2 valid=2 mixed_reject=1 mixed_accept=1
+PASS N=2 OpenSSL_1t=0.395900ms 5052/s OpenSSL_20t=0.657977ms 3040/s
+Both CPU checks passed N=4 valid=4 mixed_reject=2 mixed_accept=2
+PASS N=4 OpenSSL_1t=0.771496ms 5185/s OpenSSL_20t=0.399575ms 10011/s
+Both CPU checks passed N=8 valid=8 mixed_reject=4 mixed_accept=4
+PASS N=8 OpenSSL_1t=1.540692ms 5192/s OpenSSL_20t=0.421556ms 18977/s
+Both CPU checks passed N=16 valid=16 mixed_reject=8 mixed_accept=8
+PASS N=16 OpenSSL_1t=2.714396ms 5894/s OpenSSL_20t=0.976851ms 16379/s
+Both CPU checks passed N=32 valid=32 mixed_reject=16 mixed_accept=16
+PASS N=32 OpenSSL_1t=4.636155ms 6902/s OpenSSL_20t=1.061265ms 30153/s
+Both CPU checks passed N=64 valid=64 mixed_reject=32 mixed_accept=32
+PASS N=64 OpenSSL_1t=9.237717ms 6928/s OpenSSL_20t=1.920076ms 33332/s
+Both CPU checks passed N=128 valid=128 mixed_reject=64 mixed_accept=64
+PASS N=128 OpenSSL_1t=18.511851ms 6914/s OpenSSL_20t=3.707180ms 34528/s
+Both CPU checks passed N=1024 valid=1024 mixed_reject=512 mixed_accept=512
+PASS N=1024 OpenSSL_1t=149.157728ms 6865/s OpenSSL_20t=14.015508ms 73062/s
+ALL CHECKS PASSED
