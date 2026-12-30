@@ -156,6 +156,8 @@ int32_t opensmx_has_component(const char* component_name) {
     if (std::strcmp(component_name, "c_api") == 0) return 1;
 #ifdef GUOMI_ENABLE_CUDA
     if (std::strcmp(component_name, "cuda") == 0) return 1;
+#elif defined(GUOMI_ENABLE_KUDA)
+    if (std::strcmp(component_name, "kuda") == 0) return 1;
 #elif defined(GUOMI_ENABLE_CANN)
     if (std::strcmp(component_name, "cann") == 0) return 1;
 #elif defined(GUOMI_ENABLE_MACA)

@@ -23,16 +23,16 @@ include(CMakePackageConfigHelpers)
 # ----------------------------------------------------------------------------
 # Build & Component Options
 # ----------------------------------------------------------------------------
-option(GUOMI_ENABLE_HOST_ASSIST    "Split large pageable SM3 and SM4 batches across CUDA and host SIMD workers" ON)
+option(GUOMI_ENABLE_HOST_ASSIST    "Split large pageable SM3 and SM4 batches across CUDA or KUDA and host SIMD workers" ON)
 option(GUOMI_ENABLE_CANN           "Enable Huawei Ascend CANN (Ascend C and ACL)" OFF)
 option(GUOMI_ENABLE_MACA           "Enable MetaX MACA (mxcc)" OFF)
+option(GUOMI_ENABLE_KUDA           "Enable the KUDA backend (NVIDIA Driver API)" OFF)
 set(_OPENSMX_CUDA_DEFAULT ON)
-if(GUOMI_ENABLE_CANN OR GUOMI_ENABLE_MACA)
+if(GUOMI_ENABLE_CANN OR GUOMI_ENABLE_MACA OR GUOMI_ENABLE_KUDA)
     set(_OPENSMX_CUDA_DEFAULT OFF)
 endif()
 option(GUOMI_ENABLE_CUDA           "Enable NVIDIA CUDA backend" ${_OPENSMX_CUDA_DEFAULT})
 option(GUOMI_ENABLE_OPENCL         "Enable OpenCL backend [Planned]" OFF)
-option(GUOMI_ENABLE_KUDA           "Also build the isolated KUDA Driver API compatibility library and tools" OFF)
 
 option(GUOMI_ENABLE_SM2            "Build SM2 (GB/T 32918.2) component (requires SM3)" ON)
 option(GUOMI_ENABLE_SM3            "Build SM3 (GB/T 32905) component" ON)
@@ -63,7 +63,7 @@ endif()
 # The v15 library exports a single set of accelerator entry points. Keep
 # the different SDKs out of each other's include paths and link interfaces.
 set(_OPENSMX_ACCELERATOR "")
-foreach(backend CUDA CANN MACA)
+foreach(backend CUDA CANN MACA KUDA)
     if(GUOMI_ENABLE_${backend})
         if(_OPENSMX_ACCELERATOR)
             message(FATAL_ERROR "Conflicting backends ${_OPENSMX_ACCELERATOR} and ${backend}. Use separate build directories with only one enabled per v15 library.")
@@ -82,14 +82,29 @@ find_package(Threads REQUIRED)
 # Keep generic binaries portable. Per-function targets and runtime CPU
 # feature checks are used only when the compiler supports the intrinsics.
 set(_OPENSMX_HOST_ASSIST OFF)
-if(GUOMI_ENABLE_CUDA AND GUOMI_ENABLE_HOST_ASSIST AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+if((GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA) AND GUOMI_ENABLE_HOST_ASSIST AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
    AND ((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 11)
      OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)))
     set(_OPENSMX_HOST_ASSIST ON)
 endif()
 
-if(GUOMI_ENABLE_CUDA)
+if(GUOMI_ENABLE_KUDA)
+    if(GUOMI_KUDA_EXTERNAL_DIR OR GUOMI_KUDA_BSP_LIB OR GUOMI_KUDA_PREFIXED_TARGETS
+       OR (DEFINED GUOMI_KUDA_EMBED_MODULES AND NOT GUOMI_KUDA_EMBED_MODULES))
+        message(FATAL_ERROR "OpenSMX v15 KUDA uses the bundled NVIDIA BSP, embedded modules and standard OpenSMX targets. Remove obsolete KUDA options or use a fresh build directory.")
+    endif()
+    enable_language(C)
+    set(CMAKE_CUDA_RUNTIME_LIBRARY None)
+    if(GUOMI_KUDA_NVCC AND NOT CMAKE_CUDA_COMPILER)
+        set(CMAKE_CUDA_COMPILER "${GUOMI_KUDA_NVCC}")
+    endif()
+    if(GUOMI_KUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES "${GUOMI_KUDA_ARCHITECTURES}")
+    endif()
+endif()
+
+if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
     # Record whether caller explicitly supplied CMAKE_CUDA_ARCHITECTURES or CUDAARCHS
     # BEFORE enable_language(CUDA), because CMake populates a compiler default during enable_language.
     set(_GUOMI_USER_CUDA_ARCHS FALSE)
@@ -117,6 +132,13 @@ if(GUOMI_ENABLE_CUDA)
                 message(STATUS "[OpenSMX] CUDA ${CUDAToolkit_VERSION} < 13.0: defaulting to sm_80;86;89;90 "
                                "(use CUDA >= 13.0 for verified Blackwell sm_100/sm_120 builds, or pass -DCMAKE_CUDA_ARCHITECTURES=...)")
             endif()
+        endif()
+    endif()
+    if(GUOMI_ENABLE_KUDA)
+        # The KUDA loader selects a native cubin. PTX has no execution path.
+        list(TRANSFORM CMAKE_CUDA_ARCHITECTURES APPEND "-real" REGEX "^[0-9]+$")
+        if(CMAKE_CUDA_ARCHITECTURES MATCHES "-virtual")
+            message(FATAL_ERROR "KUDA requires native GPU targets, e.g. -DCMAKE_CUDA_ARCHITECTURES=120-real")
         endif()
     endif()
     message(STATUS "[OpenSMX] CUDA ${CUDAToolkit_VERSION} | Target SM architectures: ${CMAKE_CUDA_ARCHITECTURES}")
@@ -156,7 +178,7 @@ add_library(opensmx_core STATIC
     src/core/workspace.cpp
     src/core/dispatcher.cpp
     src/backends/opencl/opencl_stub.cpp
-    src/backends/kuda/kuda_stub.cpp
+    $<$<NOT:$<BOOL:${GUOMI_ENABLE_KUDA}>>:src/backends/kuda/kuda_stub.cpp>
 )
 add_library(OpenSMX::core ALIAS opensmx_core)
 opensmx_configure_lib(opensmx_core core)
@@ -164,6 +186,9 @@ target_link_libraries(opensmx_core PUBLIC Threads::Threads)
 if(GUOMI_ENABLE_CUDA)
     target_compile_definitions(opensmx_core PUBLIC GUOMI_ENABLE_CUDA)
     target_link_libraries(opensmx_core PUBLIC CUDA::cudart)
+elseif(GUOMI_ENABLE_KUDA)
+    include(cmake/OpenSMXKUDA.cmake)
+    opensmx_configure_kuda_core(opensmx_core)
 elseif(GUOMI_ENABLE_CANN)
     opensmx_configure_cann_core(opensmx_core)
 elseif(GUOMI_ENABLE_MACA)
@@ -190,7 +215,7 @@ if(GUOMI_ENABLE_SM3)
         src/backends/cpu/sm3_cpu.cpp
         src/backends/cpu/sm3_dispatch.cpp
     )
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         list(APPEND _SM3_SOURCES
             src/backends/cuda/sm3/sm3_api_cuda.cu
             src/backends/cuda/sm3/sm3_host_avx2.cpp
@@ -218,7 +243,7 @@ if(GUOMI_ENABLE_SM4)
         src/backends/cpu/sm4_dispatch.cpp
     )
     set(_OPENSMX_SM4_C90_ARCHS "")
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         list(APPEND _SM4_SOURCES
             src/backends/cuda/sm4/sm4_api_cuda.cu
             src/backends/cuda/sm4/sm4_host_blocks.cpp
@@ -293,7 +318,7 @@ if(GUOMI_ENABLE_SM2)
     set(_SM2_SOURCES
         src/backends/cpu/sm2_cpu.cpp
     )
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         list(APPEND _SM2_SOURCES src/backends/cuda/sm2/sm2_api_cuda.cu)
     endif()
     add_library(opensmx_sm2 STATIC ${_SM2_SOURCES})
@@ -305,7 +330,7 @@ if(GUOMI_ENABLE_SM2)
     endif()
     target_compile_definitions(opensmx_sm2 PUBLIC GUOMI_ENABLE_SM2)
     target_link_libraries(opensmx_sm2 PUBLIC opensmx_sm3)
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         # Keep the generated 1,507,840-byte fixed-base table out of the source tree.
         find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
@@ -339,7 +364,7 @@ if(GUOMI_ENABLE_SM9)
     set(_SM9_SOURCES
         src/backends/cpu/sm9_cpu_stubs.cpp
     )
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         list(APPEND _SM9_SOURCES
             src/backends/cuda/sm9/sm9_api_cuda.cu
             src/backends/cuda/sm9/sm9_small_pairing.cu
@@ -354,7 +379,7 @@ if(GUOMI_ENABLE_SM9)
     opensmx_add_vendor_api(opensmx_sm9 sm9)
     target_compile_definitions(opensmx_sm9 PUBLIC GUOMI_ENABLE_SM9)
     target_link_libraries(opensmx_sm9 PUBLIC opensmx_core)
-    if(GUOMI_ENABLE_CUDA)
+    if(GUOMI_ENABLE_CUDA OR GUOMI_ENABLE_KUDA)
         find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             set(_SM9_TABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/sm9")
@@ -481,6 +506,13 @@ endif()
 # 10. Tests (gated by GUOMI_BUILD_TESTS; OFF by default when used as subproject)
 # ----------------------------------------------------------------------------
 if(GUOMI_BUILD_TESTS)
+    if(GUOMI_ENABLE_KUDA AND GUOMI_BUILD_C_API AND GUOMI_ENABLE_SM3)
+        add_executable(test_kuda_v15 tests/test_kuda_v15.cpp)
+        target_link_libraries(test_kuda_v15 PRIVATE opensmx opensmx_c)
+        add_test(NAME kuda_v15_dispatch COMMAND test_kuda_v15)
+        set_tests_properties(kuda_v15_dispatch PROPERTIES
+            ENVIRONMENT "GUOMI_GPU_BACKEND=kuda" SKIP_RETURN_CODE 77)
+    endif()
     # CPU-only reference & registry smoke test
     if(GUOMI_ENABLE_SM2 AND GUOMI_ENABLE_SM3 AND GUOMI_ENABLE_SM4)
         add_executable(test_cpu_smoke tests/test_cpu_smoke.cpp)
@@ -505,6 +537,11 @@ if(GUOMI_BUILD_TESTS)
             $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3 -Wall -Wextra>
         )
         add_test(NAME v13_engineering COMMAND test_v13_engineering)
+        if(GUOMI_ENABLE_KUDA)
+            # This test checks batch crossover. Only the dedicated dispatch
+            # test above should force KUDA for small batches.
+            set_tests_properties(v13_engineering PROPERTIES ENVIRONMENT "GUOMI_GPU_BACKEND=auto")
+        endif()
     endif()
 
     # Scope-safe baseline comparator negative-control regression test
@@ -640,6 +677,12 @@ endif()
 # 12. Standard CMake Install, find_package(OpenSMX), and pkg-config Export
 # ----------------------------------------------------------------------------
 if(GUOMI_INSTALL)
+    if(GUOMI_ENABLE_KUDA)
+        install(FILES src/backends/kuda/LICENSE
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/OpenSMX/kuda)
+        install(FILES third_party/kuda/LICENSE third_party/kuda/UPSTREAM.md
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/OpenSMX/libkuda)
+    endif()
     install(TARGETS ${_OPENSMX_EXPORT_TARGETS}
         EXPORT OpenSMXTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -664,7 +707,7 @@ if(GUOMI_INSTALL)
     )
 
     # Boolean literals for OpenSMXConfig.cmake
-    foreach(_OPT GUOMI_ENABLE_CUDA GUOMI_ENABLE_CANN GUOMI_ENABLE_MACA GUOMI_ENABLE_SM2 GUOMI_ENABLE_SM3 GUOMI_ENABLE_SM4 GUOMI_ENABLE_SM9 GUOMI_BUILD_C_API GUOMI_BUILD_SHARED_C_API)
+    foreach(_OPT GUOMI_ENABLE_CUDA GUOMI_ENABLE_KUDA GUOMI_ENABLE_CANN GUOMI_ENABLE_MACA GUOMI_ENABLE_SM2 GUOMI_ENABLE_SM3 GUOMI_ENABLE_SM4 GUOMI_ENABLE_SM9 GUOMI_BUILD_C_API GUOMI_BUILD_SHARED_C_API)
         if(${_OPT})
             set(${_OPT}_BOOL TRUE)
         else()
@@ -715,6 +758,9 @@ if(GUOMI_INSTALL)
     if(GUOMI_ENABLE_CUDA)
         string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_CUDA")
         set(OPENSMX_PC_LIBS_PRIVATE "-L${CUDAToolkit_LIBRARY_DIR} -Wl,-rpath,${CUDAToolkit_LIBRARY_DIR} -lcudart -lpthread -lm")
+    elseif(GUOMI_ENABLE_KUDA)
+        string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_KUDA")
+        set(OPENSMX_PC_LIBS_PRIVATE "-lcuda -ldl -lpthread -lm")
     elseif(GUOMI_ENABLE_CANN)
         string(APPEND OPENSMX_PC_CFLAGS " -DGUOMI_ENABLE_CANN")
         set(OPENSMX_PC_LIBS_PRIVATE "-L${GUOMI_ASCEND_HOME}/lib64 -Wl,-rpath,${GUOMI_ASCEND_HOME}/lib64")
@@ -752,12 +798,6 @@ if(GUOMI_INSTALL)
     endif()
 endif()
 
-
-# KUDA has its own v12 ABI and module loader. Its optional native CUDA
-# companion does not override or link with the v15 OpenSMX components.
 if(GUOMI_ENABLE_KUDA)
-    if(_OPENSMX_ACCELERATOR)
-        set(GUOMI_KUDA_PREFIXED_TARGETS ON)
-    endif()
-    add_subdirectory(src/backends/kuda)
+    opensmx_configure_kuda_targets()
 endif()

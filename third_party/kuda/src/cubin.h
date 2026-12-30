@@ -21,7 +21,8 @@
 #define KUBIN_MAX_KERNELS 128
 #define KUBIN_MAX_PARAMS  32
 #define KUBIN_MAX_EXITS   32
-#define KUBIN_NAME_MAX    128
+/* OpenSMX template kernels have long mangled names. */
+#define KUBIN_NAME_MAX    512
 #define KUBIN_NUM_CBANKS  8
 #define KUBIN_MAX_RELOCS  64
 

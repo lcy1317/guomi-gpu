@@ -32,11 +32,12 @@ int main() {
     reg_ok &= !AlgorithmRegistry::parse_name("unknown", parsed);
     auto cpu_dev = BackendSelector::query_device(BackendType::Cpu);
     reg_ok &= cpu_dev.available && !BackendSelector::enumerate_all().empty();
-#if !defined(GUOMI_ENABLE_CUDA) && !defined(GUOMI_ENABLE_CANN) && !defined(GUOMI_ENABLE_MACA)
+#if !defined(GUOMI_ENABLE_CUDA) && !defined(GUOMI_ENABLE_CANN) && !defined(GUOMI_ENABLE_MACA) && !defined(GUOMI_ENABLE_KUDA)
     // CPU-only build must return false cleanly (unsupported) rather than failing to link
     reg_ok &= !BackendSelector::is_available(BackendType::Cuda);
     reg_ok &= !BackendSelector::is_available(BackendType::Cann);
     reg_ok &= !BackendSelector::is_available(BackendType::Maca);
+    reg_ok &= !BackendSelector::is_available(BackendType::Kuda);
     reg_ok &= !AlgorithmRegistry::verify(AlgorithmType::Sm2, false);
 #endif
     printf("[CPU Smoke] Registry & BackendSelector metadata : %s\n", reg_ok ? "PASS" : "FAIL");

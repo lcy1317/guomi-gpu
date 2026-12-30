@@ -32,7 +32,8 @@
  * the cap must stay above it or kuModuleLoadData rejects the whole table. */
 #define KUDA_MAX_KERNELS 128
 #define KUDA_MAX_PARAMS  32
-#define KUDA_NAME_MAX    128
+/* OpenSMX template kernels have long mangled names. */
+#define KUDA_NAME_MAX    512
 
 /* One launch parameter: byte offset/size within the kernel's parameter
  * window (the BSP decides where that window lives in device memory). */

@@ -824,6 +824,9 @@ const char* DynamicDispatcher::workspace_path() noexcept {
     switch (BackendSelector::primary_gpu_backend()) {
         case BackendType::Cann: return "workspace_cann";
         case BackendType::Maca: return "workspace_maca";
+#ifdef GUOMI_ENABLE_KUDA
+        case BackendType::Kuda: return "workspace_kuda";
+#endif
         default:                return "workspace_cuda";
     }
 }

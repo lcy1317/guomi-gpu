@@ -15,7 +15,7 @@
 #include "guomi_gpu/sm9.h"
 #endif
 
-#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA) || defined(GUOMI_ENABLE_KUDA)
 #include <cuda_runtime.h>
 #elif defined(GUOMI_ENABLE_CANN)
 #include <acl/acl.h>
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
     }
 
     size_t vram_free_start = 0, vram_total = 0;
-#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA) || defined(GUOMI_ENABLE_KUDA)
     cudaMemGetInfo(&vram_free_start, &vram_total);
 #elif defined(GUOMI_ENABLE_CANN)
     (void)aclrtGetMemInfo(ACL_HBM_MEM, &vram_free_start, &vram_total);
@@ -277,7 +277,7 @@ int main(int argc, char** argv) {
     }
 
     size_t vram_free_end = 0;
-#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA) || defined(GUOMI_ENABLE_KUDA)
     cudaMemGetInfo(&vram_free_end, &vram_total);
 #elif defined(GUOMI_ENABLE_CANN)
     (void)aclrtGetMemInfo(ACL_HBM_MEM, &vram_free_end, &vram_total);
@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
     // Release workspaces and run workspace create/destroy churn check
     for (int k = 0; k < num_streams; ++k) workspaces[k].release();
     size_t vram_after_release = 0;
-#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA) || defined(GUOMI_ENABLE_KUDA)
     cudaMemGetInfo(&vram_after_release, &vram_total);
 #elif defined(GUOMI_ENABLE_CANN)
     (void)aclrtGetMemInfo(ACL_HBM_MEM, &vram_after_release, &vram_total);
@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
         }
     }
     size_t vram_after_churn = 0;
-#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA)
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_MACA) || defined(GUOMI_ENABLE_KUDA)
     cudaMemGetInfo(&vram_after_churn, &vram_total);
 #elif defined(GUOMI_ENABLE_CANN)
     (void)aclrtGetMemInfo(ACL_HBM_MEM, &vram_after_churn, &vram_total);

@@ -60,7 +60,7 @@ def read_cmake_cache(build_dir):
 
 
 def cached_backend(cache):
-    for name in ("CANN", "MACA", "CUDA"):
+    for name in ("CANN", "MACA", "CUDA", "KUDA"):
         value = cache.get("GUOMI_ENABLE_" + name, "").upper()
         if value in ("ON", "YES", "TRUE", "Y", "1"):
             return name
@@ -69,7 +69,7 @@ def cached_backend(cache):
 
 def sm3_build_options(cache, args):
     # Rebuild the same v15 accelerator package, including an explicit SDK
-    # outside the system search path. KUDA is a separate v12 compatibility ABI.
+    # outside the system search path.
     vendor_settings = {
         "CANN": ("GUOMI_ASCEND_HOME", "GUOMI_CANN_ARCH", "GUOMI_BISHENG_EXECUTABLE"),
         "MACA": ("GUOMI_MACA_PATH", "GUOMI_MACA_ARCH", "GUOMI_MXCC"),
@@ -81,14 +81,19 @@ def sm3_build_options(cache, args):
             if cache.get(key):
                 options.append("-D{}={}".format(key, cache[key]))
         return backend, options
-    if args.no_cuda or (backend == "CPU" and not (args.cuda_arch or args.cuda_compiler)):
+    if backend == "KUDA":
+        options = ["-DGUOMI_ENABLE_CUDA=OFF", "-DGUOMI_ENABLE_KUDA=ON"]
+    elif args.no_cuda or (backend == "CPU" and not (args.cuda_arch or args.cuda_compiler)):
         return "CPU", ["-DGUOMI_ENABLE_CUDA=OFF"]
+    else:
+        backend = "CUDA"
+        options = ["-DGUOMI_ENABLE_CUDA=ON"]
     arch = args.cuda_arch or cache.get("CMAKE_CUDA_ARCHITECTURES") or "native"
-    options = ["-DGUOMI_ENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=" + arch]
+    options.append("-DCMAKE_CUDA_ARCHITECTURES=" + arch)
     compiler = args.cuda_compiler or cache.get("CMAKE_CUDA_COMPILER")
     if compiler:
         options.append("-DCMAKE_CUDA_COMPILER=" + compiler)
-    return "CUDA", options
+    return backend, options
 
 
 def check_sm3_only_symbols(lib_path, exe_path):
@@ -169,7 +174,7 @@ def check_installed_headers_linkable(prefix, components, work_parent, backend):
         "find_package(OpenSMX 15.0 CONFIG REQUIRED COMPONENTS " + " ".join(components) + ")",
     ]
     if backend:
-        for name in ("CANN", "MACA", "CUDA"):
+        for name in ("CANN", "MACA", "CUDA", "KUDA"):
             expected = "TRUE" if name == backend else "FALSE"
             cmake_lines.extend([
                 'if(NOT "${OPENSMX_%s_ENABLED}" STREQUAL "%s")' % (name, expected),
@@ -347,7 +352,7 @@ def main():
     ap.add_argument("--cuda-compiler", default="",
                     help="Explicit nvcc path for SM3-only sub-build (auto-detected from --build-dir/CMakeCache.txt if omitted)")
     ap.add_argument("--no-cuda", action="store_true",
-                    help="Disable CUDA for the SM3-only build while preserving a cached CANN or MACA backend")
+                    help="Disable CUDA for the SM3-only build while preserving a cached CANN, MACA or KUDA backend")
     ap.add_argument("--skip-sm3-only", action="store_true")
     args = ap.parse_args()
 
@@ -355,7 +360,7 @@ def main():
     backend, options = sm3_build_options(cache, args)
     full_backend = cached_backend(cache)
     cuda_compiler = args.cuda_compiler or cache.get("CMAKE_CUDA_COMPILER")
-    if cuda_compiler and (backend == "CUDA" or full_backend == "CUDA"):
+    if cuda_compiler and (backend in ("CUDA", "KUDA") or full_backend in ("CUDA", "KUDA")):
         bindir = os.path.dirname(os.path.abspath(cuda_compiler))
         os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
         os.environ["CUDAToolkit_ROOT"] = os.path.dirname(bindir)

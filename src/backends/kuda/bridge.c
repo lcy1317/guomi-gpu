@@ -1,5 +1,5 @@
 /*
- * kuda_bsp_nvdriver.c - Linux NVIDIA CUDA Driver API BSP for EwokOS libkuda.
+ * OpenSMX v15 bridge and Linux NVIDIA Driver API BSP for EwokOS libkuda.
  *
  * Implements the official upstream `struct kuda_backend` (kuda_backend_bsp)
  * contract from MisaZhu/ewokos.projects/kuda over dynamically loaded
@@ -8,13 +8,11 @@
  * Execution path:
  *   guomi-gpu host -> libkuda (handle validation, fatbin/kfatbin/cubin ELF
  *   parsing via cubin.c, parameter window packing via launch.c) ->
- *   kuda_bsp_nvdriver -> libcuda.so.1 (cuModuleLoadData / cuLaunchKernel with
+ *   nvdriver BSP -> libcuda.so.1 (cuModuleLoadData / cuLaunchKernel with
  *   CU_LAUNCH_PARAM_BUFFER_POINTER consuming libkuda's packed param window).
- *
- * On EwokOS boards or non-NVIDIA KUDA platforms, link the platform's own
- * libkudabsp.a instead of this file (-DGUOMI_KUDA_BSP_LIB=...).
  */
 #define _GNU_SOURCE
+#include "bridge.h"
 #include "internal.h"
 #include "cubin.h"
 
@@ -23,6 +21,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+_Static_assert(KUDA_NAME_MAX >= KUBIN_NAME_MAX, "KUDA kernel names must fit without truncation");
+_Static_assert(KUDA_MAX_PARAMS >= KUBIN_MAX_PARAMS, "KUDA kernel parameter table is too small");
 
 /* Opaque NVIDIA Driver API handles (kept separate from kuda.h types). */
 typedef void *nv_ctx_t;
@@ -240,12 +241,7 @@ static CUresult nv_ctx_create(CUcontext ctx)
         free(cs);
         return map_nv_err(rc);
     }
-    rc = g_nv.cuCtxSetCurrent(cs->drv_ctx);
-    if (rc != 0) {
-        g_nv.cuDevicePrimaryCtxRelease_v2(cs->nv_dev);
-        free(cs);
-        return map_nv_err(rc);
-    }
+    /* ScopedContext binds the retained primary context around each use. */
     ctx->be_priv = cs;
     return KUDA_SUCCESS;
 }
@@ -324,8 +320,7 @@ static CUresult nv_module_load_image(CUmodule mod, const void *image, size_t siz
     for (int i = 0; i < img->nkernels; i++) {
         const struct cubin_kernel *k = &img->kernels[i];
         struct kuda_kernel_info *ki = &mod->kernels[i];
-        strncpy(ki->name, k->name, KUDA_NAME_MAX - 1);
-        ki->name[KUDA_NAME_MAX - 1] = '\0';
+        memcpy(ki->name, k->name, strlen(k->name) + 1);
         ki->nparams = k->nparams;
         for (unsigned p = 0; p < k->nparams; p++) {
             ki->params[p].ordinal = k->params[p].ordinal;
@@ -475,9 +470,11 @@ static CUresult nv_launch_one(CUcontext ctx, CUfunction f, const struct kuda_lau
     unsigned dyn_smem = (cfg->smem > f->kernel->shared_size)
                         ? (cfg->smem - f->kernel->shared_size) : 0u;
     if (f->dyn_smem_set && ms->dyn_smem_applied[f->be_id] != (int)f->max_dyn_smem) {
-        (void)g_nv.cuFuncSetAttribute(
+        int rc = g_nv.cuFuncSetAttribute(
             drv_fn, (int)KU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
             (int)f->max_dyn_smem);
+        if (rc != 0)
+            return map_nv_err(rc);
         ms->dyn_smem_applied[f->be_id] = (int)f->max_dyn_smem;
     }
 
@@ -682,4 +679,116 @@ static const struct kuda_backend k_nvdriver_backend = {
 const struct kuda_backend *kuda_backend_bsp(void)
 {
     return nv_load_driver() > 0 ? &k_nvdriver_backend : NULL;
+}
+
+static CUcontext context;
+
+int osmx_ku_init(int ordinal, void **native_context)
+{
+    if (!native_context)
+        return KUDA_ERROR_INVALID_VALUE;
+    *native_context = NULL;
+    CUresult result = kuInit(0);
+    if (result != KUDA_SUCCESS)
+        return result;
+    /* kuInit can succeed on a CPU simulator. Only this BSP owns a retained
+     * NVIDIA primary context for the native streams used by v15. */
+    if (kuda_be != &k_nvdriver_backend)
+        return KUDA_ERROR_NO_DEVICE;
+    CUdevice device;
+    result = kuDeviceGet(&device, ordinal);
+    if (result != KUDA_SUCCESS)
+        return result;
+    if (context) {
+        if (context->dev != device)
+            return KUDA_ERROR_INVALID_DEVICE;
+        result = kuCtxSetCurrent(context);
+    } else {
+        result = kuCtxCreate(&context, 0, device);
+    }
+    if (result == KUDA_SUCCESS)
+        *native_context = ((struct nv_ctx_state *)context->be_priv)->drv_ctx;
+    return result;
+}
+
+void osmx_ku_shutdown(void)
+{
+    if (context) {
+        /* Context destruction also unloads all its modules and functions. */
+        (void)kuCtxDestroy(context);
+        context = NULL;
+    }
+    if (g_nv.handle) {
+        dlclose(g_nv.handle);
+        g_nv.handle = NULL;
+    }
+}
+
+int osmx_ku_load(const void *image, void **module)
+{
+    if (!module || !image)
+        return KUDA_ERROR_INVALID_VALUE;
+    *module = NULL;
+    if (!context || kuda_ctx_current != context)
+        return KUDA_ERROR_INVALID_CONTEXT;
+    CUmodule loaded = NULL;
+    CUresult result = kuModuleLoadData(&loaded, image);
+    if (result == KUDA_SUCCESS)
+        *module = loaded;
+    return result;
+}
+
+int osmx_ku_function(void *module, const char *name, void **function)
+{
+    if (!function)
+        return KUDA_ERROR_INVALID_VALUE;
+    *function = NULL;
+    CUfunction resolved = NULL;
+    CUresult result = kuModuleGetFunction(&resolved, module, name);
+    if (result == KUDA_SUCCESS)
+        *function = resolved;
+    return result;
+}
+
+int osmx_ku_set_dynamic_shared(void *function, int bytes)
+{
+    return kuFuncSetAttribute(function, KU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, bytes);
+}
+
+void *osmx_ku_native_module(void *module)
+{
+    CUmodule mod = module;
+    if (!kuda_mod_live(mod) || mod->ctx != context)
+        return NULL;
+    return ((struct nv_mod_state *)mod->be_priv)->drv_mod;
+}
+
+void *osmx_ku_native_function(void *function)
+{
+    CUfunction fn = function;
+    if (!kuda_func_live(fn) || fn->mod->ctx != context)
+        return NULL;
+    /* be_id remains -1 until the first launch. Attributes are set earlier. */
+    const struct nv_mod_state *state = fn->mod->be_priv;
+    return state->drv_funcs[fn->kernel - fn->mod->kernels];
+}
+
+int osmx_ku_launch(void *function, unsigned gx, unsigned gy, unsigned gz,
+                   unsigned bx, unsigned by, unsigned bz, unsigned shared,
+                   void *native_stream, void **params)
+{
+    if (!context || kuda_ctx_current != context)
+        return KUDA_ERROR_INVALID_CONTEXT;
+    /* libkuda validates stream ownership and the BSP unwraps be_priv at
+     * submission. Borrow the driver's stream strictly for this call, leaving
+     * creation, synchronization and destruction to the workspace owner. */
+    struct CUstream_st borrowed = {
+        .ctx = context, .be_priv = native_stream, .next = context->streams
+    };
+    if (native_stream)
+        context->streams = &borrowed;
+    CUresult result = kuLaunchKernel(function, gx, gy, gz, bx, by, bz, shared,
+                                    native_stream ? &borrowed : NULL, params, NULL);
+    context->streams = borrowed.next;
+    return result;
 }

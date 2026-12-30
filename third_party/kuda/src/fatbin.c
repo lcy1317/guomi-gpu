@@ -38,7 +38,9 @@ size_t fatbin_image_size(const void *image)
         return 0;
     uint64_t payload = rd64(p + 8);
     unsigned hs = rd16(p + 6);
-    if (payload > (64u << 20))
+    /* Multi-architecture v15 modules can hold six 30 MiB cubins.
+     * The individual image and entry sizes remain bounded by 64 MiB. */
+    if (payload > (512u << 20))
         return 0;
     return hs + (size_t)payload;
 }

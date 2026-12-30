@@ -12,7 +12,9 @@
 namespace guomi {
 
 extern bool opencl_backend_available();
+#ifndef GUOMI_ENABLE_KUDA
 extern bool kuda_backend_available();
+#endif
 
 const char* BackendSelector::backend_name(BackendType type) {
     switch (type) {
@@ -32,12 +34,17 @@ BackendType BackendSelector::primary_gpu_backend() noexcept {
     return BackendType::Cann;
 #elif defined(GUOMI_ENABLE_MACA)
     return BackendType::Maca;
+#elif defined(GUOMI_ENABLE_KUDA)
+    return BackendType::Kuda;
 #else
     return BackendType::Cuda;
 #endif
 }
 
 bool BackendSelector::is_gpu_backend(BackendType type) noexcept {
+#ifdef GUOMI_ENABLE_KUDA
+    if (type == BackendType::Kuda) return true;
+#endif
     return type == BackendType::Cuda || type == BackendType::Maca || type == BackendType::Cann;
 }
 
@@ -65,6 +72,9 @@ bool BackendSelector::is_available(BackendType type) {
 #else
             return false;
 #endif
+#ifdef GUOMI_ENABLE_KUDA
+        case BackendType::Kuda:
+#endif
         case BackendType::Maca:
         case BackendType::Cuda: {
 #ifdef GUOMI_HAS_CUDA_RUNTIME
@@ -79,8 +89,10 @@ bool BackendSelector::is_available(BackendType type) {
         }
         case BackendType::OpenCL:
             return opencl_backend_available();
+#ifndef GUOMI_ENABLE_KUDA
         case BackendType::Kuda:
             return kuda_backend_available();
+#endif
         case BackendType::Cpu:
             return true;
         default:
@@ -125,7 +137,7 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
                 info.sm_count = p.multiProcessorCount;
                 info.max_threads_per_sm = p.maxThreadsPerMultiProcessor;
                 info.l2_cache_bytes = p.l2CacheSize;
-#ifdef GUOMI_ENABLE_CUDA
+#if defined(GUOMI_ENABLE_CUDA) || defined(GUOMI_ENABLE_KUDA)
                 info.persisting_l2_max_bytes = p.persistingL2CacheMaxSize;
 #endif
                 info.global_mem_bytes = p.totalGlobalMem;
@@ -139,9 +151,11 @@ DeviceInfo BackendSelector::query_device(BackendType type) {
     } else if (type == BackendType::OpenCL) {
         info.name = "OpenCL Backend [Planned]";
         info.available = opencl_backend_available();
+#ifndef GUOMI_ENABLE_KUDA
     } else if (type == BackendType::Kuda) {
-        info.name = "KUDA [Separate compatibility build]";
+        info.name = "KUDA [disabled]";
         info.available = kuda_backend_available();
+#endif
     } else if (type == BackendType::Cpu) {
         info.name = "CPU Reference Helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)";
         info.available = true;

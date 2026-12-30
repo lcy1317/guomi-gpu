@@ -11,7 +11,7 @@ enum class BackendType : int {
     Auto   = 0,
     Cuda   = 1,
     OpenCL = 2,  // [Planned]
-    Kuda   = 3,  // Separate compatibility build
+    Kuda   = 3,  // KUDA Driver API
     Cpu    = 4,  // Host reference helpers (SM3, SM4 block/CTR init, SM2 ZA/DER)
     Cann   = 5,  // Huawei Ascend CANN
     Maca   = 6   // MetaX MACA
